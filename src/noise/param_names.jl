@@ -22,6 +22,18 @@ function noise_param_names(m::ActivityDecorrelation, instruments::InstrumentConf
                                    eachindex(ind_vals))
                     has_data || continue
                 end
+                if m.phase
+                    # phase term: a = C cos φ, b = C sin φ (src/noise/activity.jl).
+                    # An instrument whose indicator has too few points for a
+                    # GP smooth gets no slot.
+                    if data !== nothing && haskey(data.indicators, ind) &&
+                       !_ad_has_smooth(data, m, ind, ins_idx)
+                        continue
+                    end
+                    push!(names, "Ccos_$(ind)_$(ins)$suf")
+                    push!(names, "Csin_$(ind)_$(ins)$suf")
+                    continue
+                end
                 push!(names, "C_$(ind)_$(ins)$suf")
                 # FF'-style: companion derivative coefficient per inst.
                 m.derivative && push!(names, "Cdot_$(ind)_$(ins)$suf")
@@ -29,6 +41,10 @@ function noise_param_names(m::ActivityDecorrelation, instruments::InstrumentConf
         end
     else
         for ind in m.indicators
+            if m.phase
+                push!(names, "Ccos_$(ind)$suf"); push!(names, "Csin_$(ind)$suf")
+                continue
+            end
             push!(names, "C_$(ind)$suf")
             m.derivative && push!(names, "Cdot_$(ind)$suf")
         end

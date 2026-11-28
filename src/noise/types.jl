@@ -128,13 +128,58 @@ struct ActivityDecorrelation <: MeanModifier
     # activity-RV coupling is instantaneous or needs the derivative term.
     # Empty (default) ⇒ bare `C_<ind>_<ins>` names, fully back-compatible.
     label::String
+    # Phase-lag term (spot RV is in quadrature with flux-like indicators,
+    # RV ∝ F·F′): per indicator, pred += C·[cos φ · Î(t) + sin φ · τ_s · dÎ/dt],
+    # sampled as (a, b) = (C cos φ, C sin φ) in `Ccos_<ind>_<ins>` and
+    # `Csin_<ind>_<ins>`; C and φ are reported as derived rows. Î and dÎ/dt are
+    # the smooth GP model of the indicator (src/indicator_smooth.jl). It
+    # REPLACES the zero-lag `C_<ind>` term and cannot be combined with
+    # `derivative`.
+    phase::Bool
+    # `:gp` (default): the Cdot term of `derivative=true` uses the analytic
+    # derivative of the indicator's smooth GP model. `:finite_diff`: the old
+    # central difference between neighbouring RV epochs (`data.indicator_derivs`).
+    derivative_method::Symbol
+    # τ_s [d] of the phase term, the timescale that puts Î and dÎ/dt in the
+    # same units. `nothing` (default): the indicator GP's period / 2π, per
+    # instrument.
+    tau_s::Union{Nothing, Float64}
+    # Fixed GP hyperparameters per indicator (any of :amp, :period, :lambda_e,
+    # :lambda_p, :noise; the rest are fitted once). Empty: all fitted.
+    gp_hyper::Dict{String, Dict{Symbol, Float64}}
 end
 
-ActivityDecorrelation(; indicators::Vector{String},
+_ad_hyper_dict(h::AbstractDict) = Dict{String, Dict{Symbol, Float64}}(
+    String(k) => Dict{Symbol, Float64}(Symbol(kk) => Float64(vv) for (kk, vv) in v)
+    for (k, v) in h)
+
+function ActivityDecorrelation(indicators::Vector{String}, per_instrument::Bool,
+                               derivative::Bool, label::String)
+    return ActivityDecorrelation(indicators, per_instrument, derivative, label,
+                                 false, :gp, nothing,
+                                 Dict{String, Dict{Symbol, Float64}}())
+end
+
+function ActivityDecorrelation(; indicators::Vector{String},
                        per_instrument::Bool=true,
                        derivative::Bool=false,
-                       label::String="") =
-    ActivityDecorrelation(indicators, per_instrument, derivative, label)
+                       label::String="",
+                       phase::Bool=false,
+                       derivative_method::Union{Symbol, AbstractString}=:gp,
+                       tau_s::Union{Nothing, Real}=nothing,
+                       gp_hyper::AbstractDict=Dict{String, Dict{Symbol, Float64}}())
+    dm = Symbol(derivative_method)
+    dm in (:gp, :finite_diff) || throw(ArgumentError(
+        "ActivityDecorrelation: derivative_method must be :gp or :finite_diff, got :$dm"))
+    phase && derivative && throw(ArgumentError(
+        "ActivityDecorrelation: phase=true already carries the time-derivative " *
+        "term (sin φ · τ_s · dÎ/dt); do not combine it with derivative=true"))
+    tau_s === nothing || tau_s > 0 || throw(ArgumentError(
+        "ActivityDecorrelation: tau_s must be positive"))
+    return ActivityDecorrelation(indicators, per_instrument, derivative, label,
+                                 phase, dm, tau_s === nothing ? nothing : Float64(tau_s),
+                                 _ad_hyper_dict(gp_hyper))
+end
 
 """Suffix appended to an ActivityDecorrelation's coefficient names so two
 models can coexist with disjoint params. Empty label ⇒ bare names."""
