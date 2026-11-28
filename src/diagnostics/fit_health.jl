@@ -982,14 +982,30 @@ end
 
 const _TEMPERED_KEYS = ("ti", "ti_plus", "ss_plus", "hybrid")
 
+# The tempered estimators in the order the headline quotes them
+# (`_EVIDENCE_REPORT_ORDER`): H+, then TI+, SS+ and plain TI.
+const _TEMPERED_QUOTE_ORDER = ("hybrid", "ti_plus", "ss_plus", "ti")
+
 function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
                                    evidence_disagree_nsigma, laplace_bridge_max)
     ev isa AbstractDict || return FitHealthCheck(:evidence_precision, :ok,
         "no evidence block — not assessed")
     est = Pair{String, Tuple{Float64, Float64}}[]
-    for k in ("bridge", "nested", _TEMPERED_KEYS...)
+    for k in ("bridge", "nested")
         e = _ev_entry(_sget(ev, k))
         e === nothing || push!(est, k => e)
+    end
+    # Only the tempered value the run would quote is checked. H+ integrates TI
+    # below its crossover β* and stepping stones above it, so whole-ladder TI
+    # and TI+ are the estimators it replaces: on a ladder that spans many
+    # decades down to β = 0 their quadrature error is tens of nats (HD 32564
+    # bcde, 39 rungs to β = 0: plain TI 8.2 nats below a bridge that H+ and
+    # SS+ match within 0.2) and says nothing about the posterior.
+    for k in _TEMPERED_QUOTE_ORDER
+        e = _ev_entry(_sget(ev, k))
+        e === nothing && continue
+        push!(est, k => e)
+        break
     end
     problems = String[]
     details = Pair{String, Float64}[]

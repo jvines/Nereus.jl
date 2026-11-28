@@ -22,6 +22,11 @@ git history (`git log --first-parent develop`).
   P_rot timescales). `derivative_method = :finite_diff` keeps the old behaviour. Fits with `derivative = true`
   give different Cdot coefficients than before.
 - The activity-RV plot decomposition now zeroes `Cdot_` coefficients too when removing the decorrelation.
+- **The `evidence_precision` health check compares the bridge with the tempered value the run quotes** (H+ when
+  present, else TI+, SS+, plain TI), not with every tempered estimator. On a ladder that runs to β = 0 across many
+  decades, whole-ladder TI and TI+ carry quadrature errors of tens of nats that H+ (TI below β*, stepping stones
+  above) avoids; comparing against them warned of a trapped cold chain on fits whose bridge, H+ and SS+ agreed
+  within 0.2 nats.
 
 ## 0.9.14
 
