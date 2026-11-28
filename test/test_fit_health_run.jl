@@ -127,6 +127,19 @@ end
         # Agreeing within the tolerance is fine.
         s["evidence"]["ti_plus"] = Dict("log_z" => -143.5, "se" => 0.2)
         @test _rcheck(assess_run_summary(s), :evidence_precision).status === :ok
+        # With H+ present only H+ is checked against the bridge: whole-ladder TI
+        # and TI+ are what it replaces (HD 32564 bcde, 39 rungs to β = 0).
+        s = _healthy_summary()
+        s["evidence"]["hybrid"]  = Dict("log_z" => -142.98, "se" => 0.04)
+        s["evidence"]["ss_plus"] = Dict("log_z" => -142.66, "se" => 0.19)
+        s["evidence"]["ti_plus"] = Dict("log_z" => -144.8, "se" => 20.2)
+        s["evidence"]["ti"]      = Dict("log_z" => -151.06, "se" => 0.0)
+        @test _rcheck(assess_run_summary(s), :evidence_precision).status === :ok
+        s["evidence"]["hybrid"]  = Dict("log_z" => -150.0, "se" => 0.04)
+        c = _rcheck(assess_run_summary(s), :evidence_precision)
+        @test c.status === :warn
+        @test occursin("hybrid", c.message)
+        @test !occursin("ti_plus", c.message)
         # A bare-number bridge (before the bootstrap) is read, not an error.
         s = _healthy_summary()
         s["evidence"]["bridge"] = -142.81
