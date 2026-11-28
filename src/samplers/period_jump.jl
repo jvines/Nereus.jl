@@ -255,6 +255,10 @@ the tempered ratio β·Δlog L + Δlog π − ΔΣy + log q-ratio (see the heade
 scale; `flat_shift` its per-dimension log-scale shift (`nothing` for walkers
 on the raw parameters). `rngs` holds one stream per (rung, walker), `bufs` and
 `thetas` one scratch each per chunk slot (never the Theta `eval!` writes).
+`eligible(t, w, k)` gates planet `k` of walker (t, w) (the trans-dim sampler
+offers the jump only while the slot is active; the bit never changes under
+the jump, so the gate keeps it reversible), and `load_td!(theta, t, w)` puts
+the walker's trans-dim state into the scratch Theta before the proposal.
 """
 function _period_jump_sweep!(eval!::F, state::Array{Float64,3},
                              logπ_arr::Matrix{Float64}, logL_arr::Matrix{Float64},
@@ -265,7 +269,9 @@ function _period_jump_sweep!(eval!::F, state::Array{Float64,3},
                              thetas::Vector{Theta{Float64}},
                              unfrozen_idx::AbstractVector{Int}, flat_shift,
                              proposed::Vector{Threads.Atomic{Int}},
-                             accepted::Vector{Threads.Atomic{Int}}) where {F}
+                             accepted::Vector{Threads.Atomic{Int}};
+                             eligible = (t, w, k) -> true,
+                             load_td! = (theta, t, w) -> nothing) where {F}
     n_t, n_w, n_dim = size(state)
     n_evals = Threads.Atomic{Int}(0)
     chunks = _chunk_ranges(n_t * n_w, length(bufs))
@@ -278,7 +284,9 @@ function _period_jump_sweep!(eval!::F, state::Array{Float64,3},
             theta = thetas[slot]
             for i in eachindex(plan.planets)
                 rand(rng) < prob || continue
+                eligible(t, w, plan.planets[i]) || continue
                 _pj_load!(theta, state, t, w, unfrozen_idx, flat_shift)
+                load_td!(theta, t, w)
                 Threads.atomic_add!(proposed[t], 1)
                 lq = _period_jump_propose!(theta, i, plan, data, rng)
                 isfinite(lq) || continue
