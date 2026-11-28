@@ -1,3 +1,4 @@
+| `ActivityDecorrelation(..., phase=true)` | `Ccos_<ind>_<INST>`, `Csin_<ind>_<INST>` replace `C_` (a = C cos φ, b = C sin φ) | `NormalPrior(0, b/√3)` truncated at 8σ, so φ is uniform |
 # Priors
 
 Every unfrozen parameter in Nereus has a `PriorSpec` — a distribution

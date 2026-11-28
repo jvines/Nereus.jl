@@ -155,6 +155,7 @@ function _noise_param_unit(s::AbstractString, nm::NoiseModel)
             ("Bc", ""), ("Br", ""), ("Fc", ""), ("Fr", ""),
             ("Lc", ""), ("Hc", ""), ("Hr", ""),
             ("Cdot_", "m/s*day"), ("C_", "m/s"),
+            ("Ccos_", "m/s"), ("Csin_", "m/s"),
             ("jit_base_", "m/s"), ("jit_act_", "m/s"),
             ("ind_floor_period", "d"), ("ind_floor_lambda_e", "d"),
             ("ind_floor_lambda_p", ""), ("ind_floor_", ""),
@@ -482,6 +483,9 @@ const _DERIVED_UNITS = Dict{String, String}(
 function _derived_unit_lookup(key::AbstractString)
     haskey(_DERIVED_UNITS, key) && return _DERIVED_UNITS[key]
     (startswith(key, "u1_") || startswith(key, "u2_")) && return ""
+    # ActivityDecorrelation(phase=true): amplitude C and phase φ of the term
+    startswith(key, "Camp_") && return "m/s"
+    startswith(key, "phi_deg_") && return "deg"
     return nothing
 end
 derived_unit(key::AbstractString) = something(_derived_unit_lookup(key), "")

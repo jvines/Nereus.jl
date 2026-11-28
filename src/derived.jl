@@ -1389,6 +1389,25 @@ function compute_derived_system(chains, params::Params;
         out["M_s_rho"] = m
         out["logg_s"] = log10.(G_CGS .* m .* M_SUN_G ./ (rs .* R_SUN_CM) .^ 2)
     end
+
+    # --- ActivityDecorrelation(phase=true): amplitude and phase of the term ----
+    # The chain holds (a, b) = (C cos φ, C sin φ); C = hypot(a, b) and
+    # φ = atan(b, a) are reported per (indicator, instrument). φ is a circular
+    # quantity: relabelled into the one-period window whose seam sits in the
+    # emptiest arc of its draws, so its median is meaningful.
+    for nm in config.noise_models
+        nm isa ActivityDecorrelation && nm.phase || continue
+        for pn in noise_param_names(nm, config.instruments)
+            startswith(pn, "Ccos_") || continue
+            tail = pn[6:end]
+            sn = "Csin_" * tail
+            (Symbol(pn) in syms && Symbol(sn) in syms) || continue
+            a = _draws(chains, Symbol(pn)); b = _draws(chains, Symbol(sn))
+            out["Camp_" * tail] = hypot.(a, b)
+            out["phi_deg_" * tail] = circular_contiguous(rad2deg.(atan.(b, a));
+                                                         period = 360.0, lo_ref = -180.0)
+        end
+    end
     return out
 end
 

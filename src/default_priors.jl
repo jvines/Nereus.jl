@@ -623,8 +623,35 @@ function _default_noise_priors!(dic, m::ActivityDecorrelation,
     _rvsc_all() = max(_mad_scatter(data.rv), 1.0)
     _bound(vals, sc) = (isc = _mad_scatter(filter(isfinite, vals)); κ * sc / (isc > 0 ? isc : 1.0))
     _bound_inst(vals, iidx) = _bound(vals[data.rv_inst .== iidx], _rvsc(iidx))
-    dv(ind) = (isdefined(data, :indicator_derivs) && haskey(data.indicator_derivs, ind)) ?
+    dv(ind) = m.derivative_method === :gp ? _ad_smooth(data, m, ind).deriv_fb :
+              (isdefined(data, :indicator_derivs) && haskey(data.indicator_derivs, ind)) ?
               data.indicator_derivs[ind] : data.indicators[ind]
+    # Phase term (a, b) = (C cos φ, C sin φ): independent Normal(0, s) on each
+    # makes the prior on φ uniform (to the 8σ truncation) and C Rayleigh; s = b/√3 gives each
+    # coefficient the variance of the zero-lag C's Uniform(-b, b).
+    _phase_prior(bd) = (s = bd / sqrt(3.0); NormalPrior(0.0, s, -8s, 8s))   # 8σ walls: finite bounds, 1e-15 of the mass
+    _sc(vals) = (isc = _mad_scatter(filter(isfinite, vals)); isc > 0 ? isc : 1.0)
+    if m.phase
+        for ind in m.indicators
+            haskey(data.indicators, ind) || continue
+            sm = _ad_smooth(data, m, ind)
+            if m.per_instrument
+                for (ins_idx, ins) in enumerate(instruments.rv_names)
+                    (ins_idx <= length(sm.tau_s) && isfinite(sm.tau_s[ins_idx])) || continue
+                    msk = data.rv_inst .== ins_idx
+                    # τ_s·dÎ/dt has the amplitude of Î by construction: one bound
+                    bd = κ * _rvsc(ins_idx) / _sc(sm.value[msk])
+                    dic["Ccos_$(ind)_$(ins)$suf"] = _phase_prior(bd)
+                    dic["Csin_$(ind)_$(ins)$suf"] = _phase_prior(bd)
+                end
+            else
+                bd = κ * _rvsc_all() / _sc(sm.value)
+                dic["Ccos_$(ind)$suf"] = _phase_prior(bd)
+                dic["Csin_$(ind)$suf"] = _phase_prior(bd)
+            end
+        end
+        return
+    end
     if m.per_instrument
         for (ins_idx, ins) in enumerate(instruments.rv_names)
             for ind in m.indicators

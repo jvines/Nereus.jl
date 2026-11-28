@@ -92,7 +92,8 @@ function plot_rv_timeseries(chains, params, data;
                 for nm in params.config.noise_models
                     nm isa ActivityDecorrelation || continue
                     for cnm in noise_param_names(nm, params.config.instruments)
-                        startswith(cnm, "C_") || continue
+                        # zero-lag, FF' derivative and phase-lag coefficients
+                        any(p -> startswith(cnm, p), ("C_", "Cdot_", "Ccos_", "Csin_")) || continue
                         idx = get(params.layout.name_to_idx, cnm, 0)
                         idx == 0 || (theta_noad.values[idx] = 0.0)
                     end

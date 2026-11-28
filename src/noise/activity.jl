@@ -12,6 +12,91 @@ _ad_coef_name(m::ActivityDecorrelation, ind, ins) =
 _ad_cdot_name(m::ActivityDecorrelation, ind, ins) =
     m.per_instrument ? "Cdot_$(ind)_$(ins)$(_ad_suffix(m))" : "Cdot_$(ind)$(_ad_suffix(m))"
 _errscale_name(ins) = "errscale_$(ins)"
+# Phase model: the two sampled coefficients a = C cos φ, b = C sin φ
+_ad_ccos_name(m::ActivityDecorrelation, ind, ins) =
+    m.per_instrument ? "Ccos_$(ind)_$(ins)$(_ad_suffix(m))" : "Ccos_$(ind)$(_ad_suffix(m))"
+_ad_csin_name(m::ActivityDecorrelation, ind, ins) =
+    m.per_instrument ? "Csin_$(ind)_$(ins)$(_ad_suffix(m))" : "Csin_$(ind)$(_ad_suffix(m))"
+
+# =====================================================================
+# Smooth model of an indicator (cached per Data)
+# =====================================================================
+#
+# The GP smooth (src/indicator_smooth.jl) is fitted once per (data, indicator,
+# hyperparameter override) the first time a model asks for it -- at layout /
+# prior construction, before any sampler runs -- and held fixed. The cache is
+# keyed on the identity of `data.indicators` (and checked against `data.t_rv`),
+# not stored in `Data`, so it never enters a checkpoint hash.
+
+const _SMOOTH_CACHE = IdDict{Any, Dict{Any, Any}}()
+const _SMOOTH_LOCK = ReentrantLock()
+
+"""
+    indicator_smooth(data, ind; hyper = nothing, tau_s = nothing) -> IndicatorSmooth
+
+Smooth GP model of indicator `ind` per RV instrument: conditional mean `value`
+and analytic derivative `deriv` at every RV epoch, and the timescale
+`tau_s = period/2π` (or the given `tau_s` in days). `hyper` holds fixed GP
+hyperparameters (see `qp_smooth`). An instrument with fewer than
+`SMOOTH_MIN_POINTS` finite points has no fit: NaN `value`, `deriv_fb` falls back
+to the central-difference derivative `data.indicator_derivs`.
+"""
+function indicator_smooth(data::Data, ind::AbstractString; hyper = nothing, tau_s = nothing)
+    hk = hyper === nothing ? nothing : Tuple(sort!(collect(pairs(hyper)); by = first))
+    key = (String(ind), hk, tau_s)
+    lock(_SMOOTH_LOCK) do
+        length(_SMOOTH_CACHE) > 32 && empty!(_SMOOTH_CACHE)
+        inner = get!(() -> Dict{Any, Any}(), _SMOOTH_CACHE, data.indicators)
+        if get(inner, :t, nothing) !== data.t_rv
+            empty!(inner); inner[:t] = data.t_rv
+        end
+        return get!(inner, key) do
+            _build_indicator_smooth(data, String(ind), hyper, tau_s)
+        end
+    end
+end
+
+function _build_indicator_smooth(data::Data, ind::String, hyper, tau_s)
+    n = length(data.t_rv)
+    nq = max(maximum(data.rv_inst; init = 1), 1)
+    val = fill(NaN, n); dv = fill(NaN, n)
+    per = fill(NaN, nq); tau = fill(NaN, nq); hp = Any[nothing for _ in 1:nq]
+    y = data.indicators[ind]
+    e = get(data.indicator_errs, ind, zeros(n))
+    fixed = hyper === nothing ? NamedTuple() : NamedTuple(Symbol(k) => v for (k, v) in hyper)
+    for q in 1:nq
+        idx = findall(==(q), data.rv_inst)
+        isempty(idx) && continue
+        r = qp_smooth(data.t_rv[idx], y[idx], e[idx], data.t_rv[idx]; fixed = fixed)
+        if r === nothing
+            @warn("ActivityDecorrelation: indicator \"$ind\" has fewer than " *
+                  "$(SMOOTH_MIN_POINTS) finite points for RV instrument $q (or no spread); " *
+                  "no GP smooth. Its derivative term falls back to central differences " *
+                  "and a phase term is switched off there.", maxlog = 3)
+            continue
+        end
+        val[idx] .= r[1]; dv[idx] .= r[2]
+        hp[q] = r[3]; per[q] = r[3].period
+        tau[q] = tau_s === nothing ? r[3].period / (2π) : Float64(tau_s)
+    end
+    fb = copy(dv)
+    d0 = get(data.indicator_derivs, ind, nothing)
+    d0 === nothing || (for i in 1:n; isfinite(fb[i]) || (fb[i] = d0[i]); end)
+    return IndicatorSmooth(val, dv, per, tau, hp, fb)
+end
+
+_ad_smooth(data::Data, m::ActivityDecorrelation, ind::AbstractString) =
+    indicator_smooth(data, ind; hyper = get(m.gp_hyper, String(ind), nothing),
+                     tau_s = m.tau_s)
+
+# Does RV instrument `ins_idx` have a GP smooth of `ind` (enough finite points)?
+_ad_has_smooth(data::Data, m::ActivityDecorrelation, ind::AbstractString, ins_idx::Int) =
+    (sm = _ad_smooth(data, m, ind); ins_idx <= length(sm.tau_s) && isfinite(sm.tau_s[ins_idx]))
+
+# The derivative vector the Cdot term reads (`derivative=true`).
+_ad_deriv_vec(data::Data, m::ActivityDecorrelation, ind::AbstractString) =
+    m.derivative_method === :gp ? _ad_smooth(data, m, ind).deriv_fb :
+    get(data.indicator_derivs, ind, _NO_INDICATOR)
 
 """
     apply_activity_jitter(variance, theta, data, model, ins_idx, obs_idx) -> variance
@@ -56,6 +141,16 @@ slots resolved once (`RVModifierSlots`).
     layout = theta.params.layout
     instruments = theta.params.config.instruments
     for ind_name in model.indicators
+        if model.phase
+            sm = _ad_smooth(data, model, ind_name)
+            iname = instruments.rv_names[ins_idx]
+            a = theta.values[layout.name_to_idx[_ad_ccos_name(model, ind_name, iname)]]
+            b = theta.values[layout.name_to_idx[_ad_csin_name(model, ind_name, iname)]]
+            Ih = sm.value[obs_idx]; dI = sm.deriv[obs_idx]; ts = sm.tau_s[ins_idx]
+            (isfinite(Ih) && isfinite(dI) && isfinite(ts)) || continue
+            pred += a * T(Ih) + b * T(ts * dI)
+            continue
+        end
         ind_val = data.indicators[ind_name][obs_idx]
         isfinite(ind_val) || continue  # skip NaN/missing indicators
         pname = _ad_coef_name(model, ind_name, instruments.rv_names[ins_idx])
@@ -67,7 +162,7 @@ slots resolved once (`RVModifierSlots`).
         # The per-instrument central-difference derivative is precomputed
         # at Data construction; NaN at endpoints/gaps is skipped.
         if model.derivative
-            d_val = data.indicator_derivs[ind_name][obs_idx]
+            d_val = _ad_deriv_vec(data, model, ind_name)[obs_idx]
             isfinite(d_val) || continue
             pdname = _ad_cdot_name(model, ind_name, instruments.rv_names[ins_idx])
             Cdot = theta.values[layout.name_to_idx[pdname]]
@@ -110,13 +205,14 @@ mutable struct RVModifierSlots
     # indicator vectors, refreshed on every call
     ad_vals::Vector{Vector{Vector{Float64}}}
     ad_dvals::Vector{Vector{Vector{Float64}}}
+    ad_tau::Vector{Vector{Vector{Float64}}}   # phase models: per indicator, tau_s per instrument
     aj_vals::Vector{Vector{Float64}}
 end
 
 RVModifierSlots() = RVModifierSlots(nothing, nothing, nothing,
     Matrix{Int}[], Matrix{Int}[], Vector{Int}[], Vector{Int}[], Vector{Bool}[],
     Vector{Int}[], Vector{Vector{Float64}}[], Vector{Vector{Float64}}[],
-    Vector{Float64}[])
+    Vector{Vector{Float64}}[], Vector{Float64}[])
 
 """
     _modifier_slots!(sl, theta, data, models = theta.params.config.noise_models) -> sl
@@ -138,9 +234,16 @@ function _modifier_slots!(sl::RVModifierSlots, theta::Theta, data::Data,
             v = sl.ad_vals[m]
             dv = sl.ad_dvals[m]
             for k in eachindex(nm.indicators)
+                if nm.phase
+                    haskey(data.indicators, nm.indicators[k]) || continue
+                    # the smooth is fitted here once, then cached on `data`
+                    sm = _ad_smooth(data, nm, nm.indicators[k])
+                    v[k] = sm.value; dv[k] = sm.deriv; sl.ad_tau[m][k] = sm.tau_s
+                    continue
+                end
                 v[k] = get(data.indicators, nm.indicators[k], _NO_INDICATOR)
-                nm.derivative &&
-                    (dv[k] = get(data.indicator_derivs, nm.indicators[k], _NO_INDICATOR))
+                nm.derivative && haskey(data.indicators, nm.indicators[k]) &&
+                    (dv[k] = _ad_deriv_vec(data, nm, nm.indicators[k]))
             end
         elseif nm isa ActivityJitter
             sl.aj_vals[m] = get(data.indicators, nm.indicator, _NO_INDICATOR)
@@ -160,21 +263,29 @@ function _resolve_modifier_slots!(sl::RVModifierSlots, idx, models, inst)
     sl.es_f     = [Int[] for _ in 1:nm_]
     sl.ad_vals  = [Vector{Float64}[] for _ in 1:nm_]
     sl.ad_dvals = [Vector{Float64}[] for _ in 1:nm_]
+    sl.ad_tau   = [Vector{Float64}[] for _ in 1:nm_]
     sl.aj_vals  = [_NO_INDICATOR for _ in 1:nm_]
     for (m, nm) in enumerate(models)
         if nm isa ActivityDecorrelation
             ni = length(nm.indicators)
             c = zeros(Int, ni, nq)
-            d = zeros(Int, nm.derivative ? ni : 0, nm.derivative ? nq : 0)
+            wd = nm.derivative || nm.phase    # Cdot slots, or the Csin slots of a phase model
+            d = zeros(Int, wd ? ni : 0, wd ? nq : 0)
             for k in 1:ni, q in 1:nq
-                c[k, q] = get(idx, _ad_coef_name(nm, nm.indicators[k], inst[q]), 0)
-                nm.derivative &&
-                    (d[k, q] = get(idx, _ad_cdot_name(nm, nm.indicators[k], inst[q]), 0))
+                if nm.phase
+                    c[k, q] = get(idx, _ad_ccos_name(nm, nm.indicators[k], inst[q]), 0)
+                    d[k, q] = get(idx, _ad_csin_name(nm, nm.indicators[k], inst[q]), 0)
+                else
+                    c[k, q] = get(idx, _ad_coef_name(nm, nm.indicators[k], inst[q]), 0)
+                    nm.derivative &&
+                        (d[k, q] = get(idx, _ad_cdot_name(nm, nm.indicators[k], inst[q]), 0))
+                end
             end
             sl.ad_c[m] = c
             sl.ad_d[m] = d
             sl.ad_vals[m]  = fill(_NO_INDICATOR, ni)
-            sl.ad_dvals[m] = fill(_NO_INDICATOR, nm.derivative ? ni : 0)
+            sl.ad_dvals[m] = fill(_NO_INDICATOR, (nm.derivative || nm.phase) ? ni : 0)
+            sl.ad_tau[m]   = [Float64[] for _ in 1:ni]
         elseif nm isa ActivityJitter
             sl.aj_base[m] = [get(idx, _aj_base_name(nm, inst[q]), 0) for q in 1:nq]
             sl.aj_act[m]  = [get(idx, _aj_act_name(nm, inst[q]), 0) for q in 1:nq]
@@ -202,6 +313,23 @@ end
         vk = vals[k]
         vk === _NO_INDICATOR && _missing_slot(model.indicators[k])
         ind_val = vk[obs_idx]
+        if model.phase
+            # Ccos/Csin on the GP smooth of the indicator, which is defined at
+            # every RV epoch (also where the raw indicator is missing)
+            dk = sl.ad_dvals[m][k]
+            dk === _NO_INDICATOR && _missing_slot(model.indicators[k])
+            dI = dk[obs_idx]
+            ts = sl.ad_tau[m][k][ins_idx]
+            (isfinite(ind_val) && isfinite(dI) && isfinite(ts)) || continue
+            ai = cidx[k, ins_idx]
+            bi = sl.ad_d[m][k, ins_idx]
+            ai == 0 && _missing_slot(_ad_ccos_name(model, model.indicators[k],
+                                     theta.params.config.instruments.rv_names[ins_idx]))
+            bi == 0 && _missing_slot(_ad_csin_name(model, model.indicators[k],
+                                     theta.params.config.instruments.rv_names[ins_idx]))
+            pred += theta.values[ai] * T(ind_val) + theta.values[bi] * T(ts * dI)
+            continue
+        end
         isfinite(ind_val) || continue  # skip NaN/missing indicators
         ci = cidx[k, ins_idx]
         ci == 0 && _missing_slot(_ad_coef_name(model, model.indicators[k],
