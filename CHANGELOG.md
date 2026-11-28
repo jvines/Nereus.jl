@@ -3,6 +3,26 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+### Added
+
+- **Phase-lag activity decorrelation.** `ActivityDecorrelation(phase = true)` adds, per indicator,
+  `C [cos φ Î(t) + sin φ τ_s dÎ/dt]`: spot RV is roughly in quadrature with flux-like indicators
+  (RV ∝ F·F′), which the zero-lag `C·I(t)` misses. Î and dÎ/dt are the conditional mean and analytic
+  derivative of a quasi-periodic GP fitted once to the indicator (per instrument, hyperparameters held fixed;
+  `gp_hyper` fixes any of them), τ_s = P_GP/2π by default (`tau_s` overrides). Sampled as
+  `Ccos_`/`Csin_` = (C cos φ, C sin φ) with a rotation-invariant Normal prior (uniform φ); `Camp_` and
+  `phi_deg_` are derived rows. `plot_rv_activity_corr` adds best-lag rows. See `docs/src/noise_models.md`.
+
+### Changed
+
+- **`ActivityDecorrelation(derivative = true)` uses the GP derivative of the indicator by default**, not the
+  central difference between neighbouring RV epochs (a chord across seasonal gaps, not a derivative at
+  P_rot timescales). `derivative_method = :finite_diff` keeps the old behaviour. Fits with `derivative = true`
+  give different Cdot coefficients than before.
+- The activity-RV plot decomposition now zeroes `Cdot_` coefficients too when removing the decorrelation.
+
 ## 0.9.14
 
 ### Added

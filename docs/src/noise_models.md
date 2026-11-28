@@ -84,6 +84,10 @@ ActivityDecorrelation(;
     indicators::Vector{String},      # required
     per_instrument::Bool = true,
     derivative::Bool     = false,
+    derivative_method::Symbol = :gp,       # :gp | :finite_diff
+    phase::Bool          = false,
+    tau_s                = nothing,        # days; default: indicator GP period / 2π
+    gp_hyper             = Dict(),         # fixed GP hyperparameters per indicator
 )
 ```
 
@@ -99,6 +103,49 @@ ActivityDecorrelation(;
   is auto-computed at `Data` construction; `NaN` at endpoints/gaps and
   non-finite indicator values are skipped in the sum
   (`src/noise/activity.jl:59,70`).
+  The derivative is, by default (`derivative_method = :gp`), the analytic
+  time derivative of the **smooth GP model of the indicator** (below). With
+  irregular, seasonal sampling the old central difference between neighbouring
+  RV epochs is a chord across a gap of days to months, not a derivative at
+  $P_{\rm rot}\sim 100$50$ d; `derivative_method = :finite_diff` keeps it
+  (`data.indicator_derivs`). An instrument with fewer than 6 finite indicator
+  points has no GP smooth and falls back to central differences.
+- `phase = true` — a phase-lag term, replacing the zero-lag `C`. Spot-driven
+  RV is roughly in quadrature (π/2) with flux-like indicators (FWHM, S-index,
+  Hα): RV ∝ F·F′, which a zero-lag `C·I(t)` misses. Per indicator and
+  instrument,
+  `pred += C [cos φ · Î(t) + sin φ · τ_s · dÎ/dt]`, with Î and dÎ/dt the
+  smooth GP model of the indicator and τ_s = P_GP/2π (or `tau_s`), so the two
+  components share units. φ = 0 is in phase with the indicator, φ = ±π/2 is
+  quadrature. Cannot be combined with `derivative = true`. Unlike the zero-lag
+  term it is evaluated at epochs where the raw indicator is missing (the smooth
+  interpolates there).
+
+**Smooth model of an indicator** (`src/indicator_smooth.jl`). Per instrument,
+the conditional mean of a quasi-periodic GP (the Rajpaul+ 2015 kernel, with
+white noise plus the indicator errors) fitted to that indicator alone, at the
+RV epochs, with its analytic derivative from the same GP. Hyperparameters
+(amplitude, period, λ_e, λ_p, noise) are fitted once, by marginal likelihood
+(Nelder-Mead from the best of a period grid; the shorter period is preferred
+when P/2 fits as well), on first use and held fixed, so the sampler pays
+nothing. `gp_hyper = Dict("fwhm" => Dict("period" => 23.0))` holds any of
+`amp`, `period`, `lambda_e`, `lambda_p`, `noise` and fits the rest. The kernel
+is C^∞ at zero lag (the celerite rotation kernel is not), so the derivative
+exists.
+
+**Phase parametrisation.** The sampler sees `(a, b) = (C cos φ, C sin φ)` as
+`Ccos_<ind>_<INST>` and `Csin_<ind>_<INST>`, not `(C, φ)`. The model is linear
+in (a, b), so the likelihood is Gaussian in them and they mix well; in
+`(C, φ)` the phase is undefined at C = 0 (a funnel exactly where "no
+correlation" lives) and φ needs a circular seam. The default prior is an
+independent `Normal(0, s)` on each, `s = b/√3` with `b` the existing
+scale-adaptive bound of the zero-lag `C` (same variance as its
+`Uniform(-b, b)`, truncated at 8σ): it is rotation-invariant, so φ is uniform
+and C ≥ 0 is Rayleigh. `compute_derived_system` reports `Camp_<ind>_<INST>`
+(C, m/s) and `phi_deg_<ind>_<INST>` (φ, degrees, in the window whose seam sits
+in the emptiest arc of its draws). `plot_rv_activity_corr` adds two rows, RV
+and residuals against the best-lag combination `cos φ Î + sin φ τ_s dÎ/dt`
+of the reference draw, with the usual band.
 
 Parameter names (`src/noise/param_names.jl:11`):
 - `C_<ind>_<INST>` per (indicator, instrument) — coefficient on `Ind(t)`.
@@ -107,6 +154,7 @@ Parameter names (`src/noise/param_names.jl:11`):
 - `Cdot_<ind>_<INST>` per (indicator, instrument), iff `derivative = true`
   — coefficient on `∂Ind/∂t`.
 - With `per_instrument = false`: bare `C_<ind>` / `Cdot_<ind>`.
+- `phase = true`: `Ccos_<ind>_<INST>` and `Csin_<ind>_<INST>` instead of `C_<ind>_<INST>`.
 
 run_job form: `{"kind": "ActivityDecorrelation", "kwargs":
 {"indicators": ["bisector_span"], "per_instrument": true, "derivative":
