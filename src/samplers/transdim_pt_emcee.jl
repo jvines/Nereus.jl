@@ -612,7 +612,26 @@ selection on planet count.
 - `inclusion_prior::Float64 = 0.5` — Bernoulli prior P(γ_k = 1).
 - `moms_init_scale::Float64 = 1.0` — initial scale multiplier for the
   MoMS Gaussian RW proposal in active-component dimensions.
-- `informed_birth_fraction::Float64 = 0.5` — fraction of births that use a
+- `likelihood_off::Bool = false` — a check of the sampler, not a fit: every
+  likelihood evaluation returns 0 (or -Inf where the state cannot be scored),
+  while every move, the β ladder and its gates run as in a fit. The cold chain
+  must then sample the prior, so its planet-set and noise-state occupancies and
+  every active slot's marginals are known exactly. Unlike a ladder at β = 0, the
+  data-informed births (gated on β > 0.3) and every cold-side move are
+  exercised. `test/test_transdim_likelihood_off.jl` runs it.
+- Planet births and deaths use `td.birth_strategies` with `td.birth_weights`:
+  `InformedBirth`/`JointInformedBirth` are the data-informed births below,
+  `PriorBirth` draws from the prior and `MoMSBirth` is the native MoMS Gaussian
+  RW (`DonorBirth` needs a population and is refused). Each strategy's birth
+  pairs with its own death, and the strategy is drawn with the same weights for
+  both, so each pair keeps detailed balance. Informed births run only at
+  β > 0.3 (below); on hotter rungs their weight goes to the other strategies,
+  or to MoMS if there are none. These fields used to be ignored: every run drew
+  MoMS or informed births half and half whatever the config said.
+- `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
+  informed share of `td.birth_weights` (the rest then goes to the config's
+  other strategies, or to MoMS). `nothing` keeps the config's weights.
+  The informed births are a
   data-informed proposal (`JointInformedBirth`: BLS photometry peaks + RV
   Lomb-Scargle, with depth→radius→mass→K and BLS-t0 anchoring; auto-falls back
   to RV-only `InformedBirth` when there is no photometry) instead of the native
@@ -811,13 +830,50 @@ selection on planet count.
   Same-mode planet slots share one window per angle, unified at the start when
   an earlier fit on the same target left them apart.
 """
+# The planet-birth mixture of `td`: (blind strategies, their normalised
+# weights, informed share). Informed = InformedBirth/JointInformedBirth (both run
+# as JointInformedBirth, which falls back to the RV-only birth without
+# photometry); MoMSBirth stands for the sampler's own MoMS strategy, so it is
+# kept as the type. `frac` overrides the informed share.
+function _td_birth_mix(td, frac)
+    blind = Any[]; w = Float64[]; winf = 0.0
+    for (s, wi) in zip(td.birth_strategies, td.birth_weights)
+        if s isa Union{InformedBirth, JointInformedBirth}
+            winf += wi
+        elseif s isa Union{PriorBirth, MoMSBirth}
+            push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
+        else
+            throw(ArgumentError("transdim_pt_emcee: birth strategy " *
+                "$(typeof(s)) is not supported (PriorBirth, MoMSBirth, " *
+                "InformedBirth, JointInformedBirth)"))
+        end
+    end
+    tot = winf + sum(w; init = 0.0)
+    f = frac === nothing ? (tot > 0 ? winf / tot : 0.0) : Float64(frac)
+    0.0 <= f <= 1.0 || throw(ArgumentError("informed_birth_fraction must be in [0, 1]; got $f"))
+    w = isempty(w) ? w : w ./ sum(w)
+    return (blind, w, f)
+end
+
+# One blind strategy by weight; MoMS (the sampler's `moms`) when the config
+# lists none, or when it lists MoMSBirth.
+function _pick_blind_birth(blind, w, moms, rng)
+    isempty(blind) && return moms
+    s = blind[length(blind) == 1 ? 1 : something(findfirst(>=(rand(rng)), cumsum(w)), length(w))]
+    return s === MoMSBirth ? moms : s
+end
+
+# `likelihood_off`: a scored state counts 0; an unscorable one stays -Inf.
+_ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
+
 function sample_transdim_pt_emcee(
     target::NereusTarget,
     data::Data;
     td::TransDimConfig,
     inclusion_prior::Real = 0.5,
     moms_init_scale::Real = 1.0,
-    informed_birth_fraction::Real = 0.5,
+    informed_birth_fraction::Union{Nothing,Real} = nothing,
+    likelihood_off::Bool = false,
     target_birth_accept::Real = 0.234,
     n_birth_refine::Int = 0,
     n_birth_tries::Int = 1,
@@ -893,7 +949,10 @@ function sample_transdim_pt_emcee(
         "lambda_slide_sigma must be positive; got $lambda_slide_sigma"))
     inclusion_prior         = Float64(inclusion_prior)
     moms_init_scale         = Float64(moms_init_scale)
-    informed_birth_fraction = Float64(informed_birth_fraction)
+    # Birth strategies from the config: the informed share and the blind
+    # strategies with their weights (`_td_birth_mix`).
+    blind_births, blind_w, informed_birth_fraction =
+        _td_birth_mix(td, informed_birth_fraction)
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
     p_de                    = _de_check(de_move)
@@ -990,6 +1049,7 @@ function sample_transdim_pt_emcee(
                            for g in td.noise_exclusion_groups],
               transdim_fraction = td.transdim_fraction),
         inclusion_prior, moms_init_scale, informed_birth_fraction,
+        birth_mix = (string.(blind_births), blind_w),
         target_birth_accept, n_birth_refine, n_birth_tries, n_noise_bridge,
         n_noise_relax, noise_swap, noise_swap_rate = Float64(noise_swap_rate),
         ((noise_state_swap && noise_swap && td.noise && !isempty(td.noise_exclusion_groups)) ?
@@ -997,7 +1057,8 @@ function sample_transdim_pt_emcee(
                noise_state_inflate = Float64(noise_state_inflate),
                noise_state_share = Float64(noise_state_share), noise_state_tries,
                noise_state_seed_steps) : (;))...,
-        _burnin_hold_fp(hold, params)..., _de_fp(p_de)...)
+        _burnin_hold_fp(hold, params)..., _de_fp(p_de)...,
+        (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
@@ -1417,6 +1478,7 @@ function sample_transdim_pt_emcee(
         # The residual maps (Doppler tomography) are data: tempered with the RV.
         ll_rv = rv_log_likelihood(theta, data, wb) + tomogram_log_likelihood(theta, data, wb)
         ll_tr = transit_log_likelihood(theta, data, wb)
+        likelihood_off && ((ll_rv, ll_tr) = (_ll_off(ll_rv), _ll_off(ll_tr)))
         # UNTEMPERED TRANSIT (see `untemper_transit`): fold the transit term into
         # the untempered reference, so the tempered path is
         #     π_β ∝ prior · L_transit · L_RV^β
@@ -1439,6 +1501,7 @@ function sample_transdim_pt_emcee(
         ll_rv = rv_log_likelihood(th, data, thread_ws[slot]) +
                 tomogram_log_likelihood(th, data, thread_ws[slot])
         ll_tr = transit_log_likelihood(th, data, thread_ws[slot])
+        likelihood_off && ((ll_rv, ll_tr) = (_ll_off(ll_rv), _ll_off(ll_tr)))
         return untemper_transit ? (lp0 + ll_tr, ll_rv) : (lp0, ll_rv + ll_tr)
     end
 
@@ -2546,7 +2609,8 @@ function sample_transdim_pt_emcee(
                 # kernels, so detailed balance within each temp is unaffected.
                 use_informed = informed_birth_fraction > 0.0 && βs[t] > 0.3 &&
                                 rand(trng) < informed_birth_fraction
-                chosen_strategy = use_informed ? JointInformedBirth() : strategy
+                chosen_strategy = use_informed ? JointInformedBirth() :
+                    _pick_blind_birth(blind_births, blind_w, strategy, trng)
                 # A death's reverse density can fill the entry of the state it
                 # leads to, so those keys are recorded as well.
                 if track_informed && use_informed
