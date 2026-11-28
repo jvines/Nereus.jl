@@ -44,6 +44,7 @@ include("astrometry/data.jl")  # RelAstromData, HGCAData (no deps; needed by Dat
 include("tomography_data.jl") # TomoNight (needed by Data)
 include("transit_times_data.jl") # TransitTimeSet (needed by Data)
 include("ccf_data.jl")       # CCFSet, CCFComponent, CCFIndices (needed by Data and the layout)
+include("indicator_smooth.jl") # QP-GP smooth + analytic derivative of an activity indicator (ActivityDecorrelation)
 include("data.jl")           # Data struct (no deps on model.jl)
 include("noise/types.jl")    # abstract types + concrete structs
 include("model.jl")          # ParamsConfig, ParamsLayout, Params (needs Data for constructor)
