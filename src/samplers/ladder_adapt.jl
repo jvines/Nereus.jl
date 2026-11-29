@@ -71,3 +71,75 @@ function _ladder_vousden(βs::AbstractVector{<:Real}, acc::AbstractVector{<:Real
 end
 
 const _LADDER_ADAPT_METHODS = (:barrier, :vousden)
+
+"""
+    _ladder_phase_transition(βs, acc; acc_floor = 0.05, crowd = 0.6, share = 0.5)
+        -> nothing | (; pairs, β_x)
+
+A phase transition in the tempered target: below some β the walkers leave the
+cold-side state for one whose log-likelihood is far lower and far broader (on a
+joint RV + transit fit, the hot rungs below β ≈ 0.065 lose the transit of
+HD 18599 b: log L drops by ~1.5 × 10⁴ and spreads by 10⁴ between rungs a few
+per cent apart in β). The barrier update keeps moving rungs into that region and
+its pairs keep swapping at ≈ 0: more rungs do not bridge it. Flagged when
+  - one pair swaps below `acc_floor` and carries more than `share` of the
+    cumulative rejection Λ, or
+  - at least two adjacent pairs swap below `acc_floor` with their rungs crowded:
+    each gap in log β below `crowd` times the geometric gap of the ladder,
+    log(β₁/β_end)/(n - 1). An evenly starved ladder, which more rungs do fix,
+    keeps its gaps near the geometric one and is not flagged.
+`pairs` is the crowded run, `β_x` the rung just colder than it: the transition
+is at or above β_x, so a run that needs no evidence can start its ladder at a
+`beta_min` of about 2 β_x.
+"""
+function _ladder_phase_transition(βs::AbstractVector{<:Real}, acc::AbstractVector{<:Real};
+                                  acc_floor::Real = 0.05, crowd::Real = 0.6, share::Real = 0.5)
+    n = length(βs)
+    (n >= 3 && all(>(0), βs)) || return nothing
+    a = Float64.(acc)
+    rej = clamp.(1 .- a, 1e-3, 1.0)
+    k = argmax(rej)
+    a[k] < acc_floor && rej[k] > share * sum(rej) && return (; pairs = k:k, β_x = Float64(βs[k]))
+    x = log.(Float64.(βs))
+    g0 = (x[1] - x[end]) / (n - 1)
+    flag = [a[i] < acc_floor && (x[i] - x[i + 1]) < crowd * g0 for i in 1:(n - 1)]
+    best = 0:-1; i = 1
+    while i <= n - 1
+        if flag[i]
+            j = i
+            while j < n - 1 && flag[j + 1]; j += 1; end
+            length(i:j) > length(best) && (best = i:j)
+            i = j + 1
+        else
+            i += 1
+        end
+    end
+    length(best) >= 2 || return nothing
+    return (; pairs = best, β_x = Float64(βs[max(first(best) - 1, 1)]))
+end
+
+"""
+    _ladder_end_message(βs, acc, n_temps) -> nothing | String
+
+The end-of-burn-in warning for an adapted ladder with a pair below 0.2: a phase
+transition (raise β_min above it when no evidence is needed; more rungs do not
+help), else the number of rungs the measured barrier needs.
+"""
+function _ladder_end_message(βs, acc, n_temps::Integer)
+    minimum(acc) < 0.2 || return nothing
+    pt = _ladder_phase_transition(βs, acc)
+    if pt !== nothing
+        return "the adapted ladder ends burn-in at a phase transition at β ≈ $(round(pt.β_x, sigdigits = 2)) " *
+               "(pairs $(first(pt.pairs))–$(last(pt.pairs)) swap at $(round(minimum(acc[pt.pairs]), digits = 3))): " *
+               "the log-likelihood jumps between states there and adding rungs will not bridge it. " *
+               "When no evidence is needed (a model-selection or menu run), raise beta_min above it " *
+               "(about $(round(2 * pt.β_x, sigdigits = 2)))"
+    end
+    Λ = sum(clamp.(1 .- acc, 1e-3, 1.0))
+    need = ceil(Int, Λ / 0.8) + 1
+    head = "the adapted ladder ends burn-in with a pair swapping at $(round(minimum(acc), digits = 3)) " *
+           "(pair $(argmin(acc))); "
+    need > n_temps && return head * "every pair at ≥ 0.2 needs n_temps ≳ $need (now $n_temps)"
+    return head * "the total barrier fits in $need rungs (now $n_temps), so the ladder had not " *
+           "settled: lengthen n_burnin"
+end

@@ -722,7 +722,11 @@ selection on planet count.
   inside a run of pairs that all swap at ≈ 0: on the WASP-18 b noise menu the
   five coldest pairs swapped at 0.000 while every rung stayed within 0.3% of
   the geometric start. If a pair still swaps below 0.2 at the end of burn-in,
-  a warning gives the number of rungs the measured barrier needs. On by default since 2026-09-23; `sample_pt_hmc` has
+  a warning gives the number of rungs the measured barrier needs, or, when the
+  barrier sits in one gap or in a crowded run of starved pairs, says it is a
+  phase transition at β ≈ β_x (a jump in log L between states, such as a joint
+  transit fit losing the transit on the hot rungs) that more rungs will not
+  bridge, and to raise `beta_min` above β_x when no evidence is needed. On by default since 2026-09-23; `sample_pt_hmc` has
   defaulted it on all along. The static geometric ladder misallocates itself
   badly on a needle-like RV likelihood: measured on the easy 12.3 d target at
   n_temps = 16, beta_min = 1e-4, swap acceptance was 0.138 across
@@ -3049,13 +3053,9 @@ function sample_transdim_pt_emcee(
             lad_prop .+= window_props
             if step % ladder_adapt_window == 0 || step == n_burnin
                 α = [lad_prop[i] > 0 ? lad_acc[i] / lad_prop[i] : 0.0 for i in 1:(n_temps - 1)]
-                if step == n_burnin && minimum(α) < 0.2
-                    # the barrier spread over the pairs: below 0.2 everywhere
-                    # needs about Λ / 0.8 pairs (a saturated pair underestimates Λ)
-                    Λ = sum(clamp.(1 .- α, 1e-3, 1.0))
-                    @warn "transdim_pt_emcee: the adapted ladder ends burn-in with a pair swapping at " *
-                          "$(round(minimum(α), digits = 3)) (pair $(argmin(α))); every pair at ≥ 0.2 needs " *
-                          "n_temps ≳ $(ceil(Int, Λ / 0.8) + 1) (now $n_temps)"
+                if step == n_burnin
+                    msg = _ladder_end_message(βs, α, n_temps)
+                    msg === nothing || @warn "transdim_pt_emcee: " * msg
                 end
                 βs .= ladder_adapt_method === :barrier ? _ladder_barrier(βs, α) :
                       _ladder_vousden(βs, α, ladder_adapt_K /
