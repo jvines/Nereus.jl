@@ -789,16 +789,6 @@ selection on planet count.
   against the 1.1 gate. Every seed still passed, but the margin is most of what
   was spent. Turn it on for a target where the (Mo, ω) ridge is the binding
   constraint and you are watching the diagnostics; leave it off otherwise.
-- `period_jump_prob::Real = 0.0` — opt-in, as in `sample_pt_emcee`: per
-  walker, step and ACTIVE eligible planet, the probability of a period jump
-  (an independence redraw of (P, K, time anchor) from the planet's residual
-  periodogram peaks and their aliases, or an alias/harmonic ratio). It lets an
-  active planet cross between period modes, which the stretch and DE moves
-  cannot: the birth/death moves alone visit a narrow mode only through rare
-  births into it (HD 18599: the second slot's 6.8 d mode held most of the
-  fixed-N posterior but 2-5 % of the menu's draws). The setups are refreshed
-  from the cold rung's best walker through burn-in and fixed for the recorded
-  steps (src/samplers/period_jump.jl).
 - `node_flip::Real = 0.1` — as in `sample_pt_emcee`: the tempered
   (Ω, ω) → (Ω + π, ω + π) move for astrometry-only planets, proposed only to
   walkers in which the planet is active and astrometrically coupled.
@@ -922,7 +912,6 @@ function sample_transdim_pt_emcee(
     max_burnin::Union{Nothing,Real} = nothing,
     trim_burnin::Bool = false,
     node_flip::Real = 0.1,
-    period_jump_prob::Real = 0.0,
     lambda_slide::Real = 0.0,
     lambda_slide_sigma::Real = 0.6,
     burnin_hold = nothing,
@@ -950,7 +939,6 @@ function sample_transdim_pt_emcee(
         "resume = true needs `checkpoint`, the state file to continue from"))
     # JSON may deliver floats-as-Int and arrays-as-JSON3.Array; normalize.
     node_flip               = Float64(node_flip)
-    p_pj                    = _period_jump_check(period_jump_prob)
     0 <= node_flip <= 1 || throw(ArgumentError(
         "node_flip is a probability; got $node_flip"))
     lambda_slide            = Float64(lambda_slide)
@@ -1055,7 +1043,6 @@ function sample_transdim_pt_emcee(
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
         ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
         prune_stranded, node_flip, lambda_slide, lambda_slide_sigma,
-        _period_jump_fp(p_pj)...,
         td = (planets = td.planets, noise = td.noise, max_kplanet = td.max_kplanet,
               toggleable = Int[menu_pos(nm) for nm in td.toggleable],
               exclusion = [Int[menu_pos(nm) for nm in g]
@@ -1900,23 +1887,6 @@ function sample_transdim_pt_emcee(
     slide_proposed  = zeros(Int, n_temps)
     slide_accepted  = zeros(Int, n_temps)
     flip_eval(buf, t, w, slot) = eval_bounded!(buf, td_states[t, w], slot)
-    # Period jump (`period_jump_prob`): planets eligible for it, one stream per
-    # (rung, walker) (stream id 7), a scratch Theta per chunk slot, and the
-    # setups' reference state (the cold rung's best walker, with its active set).
-    pj_plan = p_pj > 0 && td.planets ? period_jump_plan(params, data) : nothing
-    (pj_plan !== nothing && isempty(pj_plan.planets)) && (pj_plan = nothing)
-    rngs_pj = pj_plan === nothing ? MersenneTwister[] :
-        [MersenneTwister(_walker_seed(seed, 7, i)) for i in 1:(n_temps * n_walkers_eff)]
-    pj_thetas = pj_plan === nothing ? Theta{Float64}[] :
-        [Theta{Float64}(params; td = copy(td_states[1, 1])) for _ in 1:n_slots]
-    pj_ref = Theta{Float64}(params; td = copy(td_states[1, 1]))
-    pj_prop_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
-    pj_acc_temp  = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
-    pj_proposed  = zeros(Int, n_temps)
-    pj_accepted  = zeros(Int, n_temps)
-    pj_eligible(t, w, k) = k <= length(td_states[t, w].planet_active) &&
-                           td_states[t, w].planet_active[k]
-    pj_load_td!(th, t, w) = copy_into!(th.td, td_states[t, w])
     # The pruning's own evaluations (`_td_prune_stranded!`), counted, and the
     # full-circle angles it measures on the circle.
     prune_eval(x, tds) = (Threads.atomic_add!(n_evals_atomic, 1);
@@ -2920,15 +2890,6 @@ function sample_transdim_pt_emcee(
     try
     for step in (step0 + 1):n_steps
         cur_step = step; step_keep0 = keep_idx
-        # (a resumed run has no setups until its first step: refreshed there, then fixed)
-        if pj_plan !== nothing && (_period_jump_refresh_due(step, n_burnin) ||
-                                   (step == step0 + 1 && all(isnothing, pj_plan.setups)))
-            bw = argmax(w -> isfinite(logπ_arr[1, w] + logL_arr[1, w]) ?
-                             logπ_arr[1, w] + logL_arr[1, w] : -Inf, 1:n_walkers_eff)
-            _pj_load!(pj_ref, state, 1, bw, unfrozen_idx, nothing)
-            copy_into!(pj_ref.td, td_states[1, bw])
-            _period_jump_refresh!(pj_plan, pj_ref, data)
-        end
         do_half_step!(tasks_h1, :h1); _np_chk("h1", step)
         do_half_step!(tasks_h2, :h2); _np_chk("h2", step)
         if !isempty(flips)
@@ -2955,18 +2916,6 @@ function sample_transdim_pt_emcee(
                 slide_accepted[t] += Threads.atomic_xchg!(slide_acc_temp[t],  0)
             end
             _np_chk("lambda_slide", step)
-        end
-        if pj_plan !== nothing
-            Threads.atomic_add!(n_evals_atomic,
-                _period_jump_sweep!(flip_eval, state, logπ_arr, logL_arr, βs, pj_plan,
-                                    data, p_pj, rngs_pj, thread_proposal, pj_thetas,
-                                    unfrozen_idx, nothing, pj_prop_temp, pj_acc_temp;
-                                    eligible = pj_eligible, load_td! = pj_load_td!))
-            @inbounds for t in 1:n_temps
-                pj_proposed[t] += Threads.atomic_xchg!(pj_prop_temp[t], 0)
-                pj_accepted[t] += Threads.atomic_xchg!(pj_acc_temp[t],  0)
-            end
-            _np_chk("period_jump", step)
         end
         do_transdim_step!(step); _np_chk("transdim", step)
         if sp_on && step <= n_burnin
@@ -3316,8 +3265,6 @@ function sample_transdim_pt_emcee(
     end
     show_progress && _node_flip_info("td-pt_emcee", flips, params, flip_proposed,
                                      flip_accepted)
-    show_progress && pj_plan !== nothing &&
-        _period_jump_info("td-pt_emcee", pj_plan, params, pj_proposed, pj_accepted)
     show_progress && _lambda_slide_info("td-pt_emcee", slides, params,
                                         slide_proposed, slide_accepted)
     show_progress && sum(pruned) > 0 && @info "td-pt_emcee: burn-in moved " *

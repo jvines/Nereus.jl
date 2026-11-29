@@ -61,10 +61,8 @@ using Nereus: Params, Data, InstrumentConfig, NereusTarget, TransDimConfig,
             birth_weights = [1.0]), nothing)
     end
     runs = Dict{String,Any}()
-    # The period jump of active slots must leave the prior invariant too.
-    for (name, bs, bw, pj) in (("prior+informed", Nereus.BirthStrategy[PriorBirth(), InformedBirth()], [0.3, 0.7], 0.0),
-                               ("prior only", Nereus.BirthStrategy[PriorBirth()], [1.0], 0.0),
-                               ("prior+informed, period jump", Nereus.BirthStrategy[PriorBirth(), InformedBirth()], [0.3, 0.7], 0.3))
+    for (name, bs, bw) in (("prior+informed", Nereus.BirthStrategy[PriorBirth(), InformedBirth()], [0.3, 0.7]),
+                           ("prior only", Nereus.BirthStrategy[PriorBirth()], [1.0]))
     @testset "$name" begin
     td = TransDimConfig(; max_kplanet = 2, planets = true, noise = true,
                           toggleable = menu.toggleable,
@@ -72,7 +70,7 @@ using Nereus: Params, Data, InstrumentConfig, NereusTarget, TransDimConfig,
                           birth_strategies = bs, birth_weights = bw)
     r = Nereus.sample_transdim_pt_emcee(NereusTarget(params, data), data; td = td,
             n_temps = 3, n_walkers = 32, n_steps = 6000, n_burnin = 1000, thin = 2,
-            seed = 11, likelihood_off = true, period_jump_prob = pj, show_progress = false)
+            seed = 11, likelihood_off = true, show_progress = false)
     ch = r.chains; runs[name] = ch
     col(n) = vec(Array(ch[Symbol(n)]))
     a1, a2 = col("planet_active_1") .> 0.5, col("planet_active_2") .> 0.5
