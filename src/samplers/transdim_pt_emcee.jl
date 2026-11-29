@@ -2861,6 +2861,8 @@ function sample_transdim_pt_emcee(
             a[] = v::Int
         end
         β_hist[1:step0, :] .= ck.β_hist; swap_hist[1:step0, :] .= ck.swap_hist
+        # swap counts of the ladder window in progress (absent in older checkpoints)
+        hasproperty(ck, :lad_acc) && (lad_acc .= ck.lad_acc; lad_prop .= ck.lad_prop)
         smd_hist[1:step0, :] .= ck.smd_hist
         keep_idx = ck.keep_idx::Int
         samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
@@ -3243,6 +3245,7 @@ function sample_transdim_pt_emcee(
                 swap_diag = Int[a[] for a in (pswap_prop, pswap_acc, pn_prop, pn_acc,
                                                np_prop, np_acc)],
                 β_hist = β_hist[1:step, :], swap_hist = swap_hist[1:step, :],
+                lad_acc = copy(lad_acc), lad_prop = copy(lad_prop),
                 smd_hist = smd_hist[1:step, :], keep_idx,
                 samples = samples[1:keep_idx, :], lp_samples = lp_samples[1:keep_idx],
                 evidence = evidence_acc, windows = circular_windows(params),
