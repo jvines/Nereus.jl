@@ -47,6 +47,13 @@ git history (`git log --first-parent develop`).
 
 ### Fixed
 
+- **`model_average` finishes on fits with many high-k̂ points.** It refitted every RV point above the Pareto k̂
+  threshold one at a time; a joint multi-channel activity GP leaves most points there (84 of 134 for HD 18599,
+  k̂ up to 83), and on CoRoT-7 the averaging had not finished after five hours. When any fit has more than
+  `max_refits` (20) such points, every fit is now scored by `n_folds`-fold (10) cross-validation on the same
+  folds (`kfold_lpd`, `kfold_folds`): one refit per fold. `lpd_method` in the result and in
+  `model_average.json` records the scoring used.
+
 - **`transdim_pt_emcee` adapts its temperature ladder by the swap-rejection barrier** (`ladder_adapt_method =
   :barrier`, the new default): rungs at equal steps of the cumulative swap rejection (Syed et al. 2022),
   from acceptances counted over each adaptation window. The Vousden update it replaces cannot move rungs
