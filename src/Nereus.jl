@@ -183,6 +183,7 @@ include("runner.jl")               # JSON/dict-driven batch entry point
 include("runner_obliquity.jl")     # run_job: RM-night and line-profile data blocks, model.obliquity
 include("api.jl")                  # split-by-functionality public API (fit_*)
 include("features.jl")             # capability registry behind the API
+include("model_average.jl")        # BMA and stacking over fits that differ in the noise model
 
 # Public API — everything else lives in submodules or is internal.
 export
@@ -400,6 +401,8 @@ export
     DetectabilityResult, detectability, plot_detectability,
     # PSIS-LOO / WAIC
     LooResult, compute_loo,
+    bma_weights, stacking_weights, mixture_indices, loo_refit, write_loo_pointwise,
+    load_fit, fit_planet_draws, model_average, ModelAverageResult, plot_model_average,
     # Post-fit health guard
     FitHealthCheck, FitHealthReport, assess_fit,
     # Label-switching (slot-permutation) diagnostic

@@ -3520,6 +3520,8 @@ function _run_loo!(cfg, chains, params::Params, data::Data, result,
     n_draws = Int(_get(out_cfg, :loo_n_draws; default = 500))
     max_dense = Int(_get(out_cfg, :loo_max_dense_obs; default = 2000))
     seed    = Int(_get(cfg, :seed; default = 1))
+    channels = Symbol(_get(out_cfg, :loo_channels; default = "all"))
+    agp_cond = Bool(_get(out_cfg, :loo_agp_conditional; default = false))
 
     # If the result carries a log_z, pass it so loo_compare_log_z lands
     # in the summary.
@@ -3533,7 +3535,9 @@ function _run_loo!(cfg, chains, params::Params, data::Data, result,
                            n_draws = n_draws,
                            rng = MersenneTwister(seed),
                            log_z = log_z_arg,
-                           max_dense_obs = max_dense)
+                           max_dense_obs = max_dense,
+                           channels = channels,
+                           agp_conditional = agp_cond)
         summary["loo"] = Dict{String, Any}(
             "n_draws"            => res.n_draws,
             "n_obs"              => res.n_obs,
@@ -3550,6 +3554,14 @@ function _run_loo!(cfg, chains, params::Params, data::Data, result,
             "status"             => res.status,
             "message"            => res.message,
         )
+        # `output.loo_pointwise = true`: the pointwise PSIS-LOO table and the
+        # per-draw pointwise log-likelihood matrix go next to summary.json, for
+        # model averaging across fits (`model_average`).
+        if Bool(_get(out_cfg, :loo_pointwise; default = false))
+            od = String(_get(cfg, :output_dir; required = true))
+            write_loo_pointwise(od, res, data)
+            summary["loo"]["pointwise_files"] = ["loo_pointwise.csv", "loo_loglik.csv"]
+        end
     catch err
         @warn "LOO/WAIC failed (continuing)" exception = (err, catch_backtrace())
         summary["loo"] = Dict("status" => "skipped",
