@@ -34,6 +34,16 @@ git history (`git log --first-parent develop`).
 
 ### Fixed
 
+- **`transdim_pt_emcee` adapts its temperature ladder by the swap-rejection barrier** (`ladder_adapt_method =
+  :barrier`, the new default): rungs at equal steps of the cumulative swap rejection (Syed et al. 2022),
+  from acceptances counted over each adaptation window. The Vousden update it replaces cannot move rungs
+  inside a run of pairs that all swap at ≈ 0 (WASP-18 b noise menu: five cold pairs at 0.000 after
+  burn-in, ladder unchanged from its geometric start), and it read the acceptances of a single step.
+  `:vousden` keeps the old update. A warning at the end of burn-in gives the number of rungs the measured
+  barrier needs when a pair still swaps below 0.2. Menus run with adaptation give different ladders and
+  swap rates than before.
+- The progress line of a noise-only trans-dim run no longer shows the planet counter (`td_acc=0`, a 0/0
+  that read as a frozen menu); it shows the β = 1 noise-switch rate and count (`ntd_acc1`, `ntd_n1`).
 - **`transdim_pt_emcee` honours `transdim.birth_strategies` and `birth_weights`.** The planet-birth kernel was an
   even mix of its MoMS birth and `JointInformedBirth` whatever the config listed. It now proposes an informed
   birth with probability `informed_birth_fraction` (default: the weight share of the informed strategies in the
