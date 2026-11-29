@@ -14,6 +14,10 @@ git history (`git log --first-parent develop`).
   `gp_hyper` fixes any of them), τ_s = P_GP/2π by default (`tau_s` overrides). Sampled as
   `Ccos_`/`Csin_` = (C cos φ, C sin φ) with a rotation-invariant Normal prior (uniform φ); `Camp_` and
   `phi_deg_` are derived rows. `plot_rv_activity_corr` adds best-lag rows. See `docs/src/noise_models.md`.
+- **`likelihood_off = true` in `transdim_pt_emcee`** scores every state that the likelihood can evaluate as 0,
+  so the run samples the joint prior over planet sets, noise states and parameters with the kernels of a real
+  run. It checks the trans-dimensional moves: planet-set and noise-state frequencies must match their prior
+  odds (`test/test_transdim_likelihood_off.jl`, prior-only and informed births).
 
 ### Changed
 
@@ -27,6 +31,14 @@ git history (`git log --first-parent develop`).
   decades, whole-ladder TI and TI+ carry quadrature errors of tens of nats that H+ (TI below β*, stepping stones
   above) avoids; comparing against them warned of a trapped cold chain on fits whose bridge, H+ and SS+ agreed
   within 0.2 nats.
+
+### Fixed
+
+- **`transdim_pt_emcee` honours `transdim.birth_strategies` and `birth_weights`.** The planet-birth kernel was an
+  even mix of its MoMS birth and `JointInformedBirth` whatever the config listed. It now proposes an informed
+  birth with probability `informed_birth_fraction` (default: the weight share of the informed strategies in the
+  config) and otherwise one of the listed blind strategies (`PriorBirth`, `MoMSBirth`) by weight. Configs that
+  listed other strategies get different proposals and the same target. `DonorBirth` is refused here.
 
 ## 0.9.14
 
