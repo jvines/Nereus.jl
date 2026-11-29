@@ -21,6 +21,7 @@ using LogExpFunctions: logsumexp
 using Random: AbstractRNG, MersenneTwister, randn, rand, randexp
 using Statistics: mean, std, median, quantile
 using DelimitedFiles: writedlm
+using LaTeXStrings: @L_str
 
 # =====================================================================
 # Pointwise LOO files
@@ -495,7 +496,8 @@ function fit_planet_draws(config_path::AbstractString;
     return first(_planet_draws(load_fit(config_path; chains_path = chains_path); rng = rng))
 end
 
-const _MA_QUANTITIES = (("K", "K (m s⁻¹)"), ("Mp", "M_p (M⊕)"), ("e", "e"), ("Tc", "T_c − T₀ (min)"))
+const _MA_QUANTITIES = (("K", L"K\;(\mathrm{m\,s^{-1}})"), ("Mp", L"M_\mathrm{p}\;(M_\oplus)"), ("e", L"e"),
+                        ("Tc", L"T_\mathrm{c} - T_0\;(\mathrm{min})"))
 
 """
     plot_model_average(r::ModelAverageResult; menu = nothing, file = nothing,
