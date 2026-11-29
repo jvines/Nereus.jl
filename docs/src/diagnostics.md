@@ -365,6 +365,9 @@ above `loo_max_dense_obs`), the stage is recorded as
 |---|---|---|
 | `loo`         | `true` | master on/off for the LOO/WAIC stage |
 | `loo_n_draws` | `500`  | posterior draws replayed (capped at chain length) |
+| `loo_channels` | `"all"` | `"rv"` scores the RV points only (photometry left out) |
+| `loo_agp_conditional` | `false` | score a joint `ActivityGP` by log p(y_i \| y_{-i}, indicators, θ) |
+| `loo_pointwise` | `false` | write `loo_pointwise.csv` (per point: channel, instrument, time, elpd_i, Pareto k̂) and `loo_loglik.csv` (per point and draw) to `output_dir` |
 | `loo_max_dense_obs` | `2000` | largest dense covariance solved per draw under correlated noise |
 
 The LOO draw RNG is seeded from the top-level job `seed`.

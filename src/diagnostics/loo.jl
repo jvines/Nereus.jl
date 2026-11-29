@@ -65,6 +65,12 @@ Fields:
   prefers the model more than PT log Z does.
 - `n_nonfinite_draws::Int` — draws left out because their prediction or
   log-likelihood was not finite (`n_draws` counts the draws used).
+- `elpd_i::Vector{Float64}` — the PSIS-LOO log predictive density of each point,
+  log p(y_i | y_{-i}), in data order (RV first, then photometry when scored).
+- `log_lik::Matrix{Float64}` — the pointwise term log p(y_i | y_{-i}, θ) of every
+  point (rows) and replayed draw (columns), the matrix PSIS-LOO ran on.
+- `draw_idx::Vector{Int}` — the flattened chain row of each column of `log_lik`.
+- `channels::Symbol` — `:all` (RV and photometry) or `:rv` (RV points only).
 - `status::String` — `"ok"`, `"warn"` (some k̂ > 0.7: PSIS-LOO is uncertain) or
   `"unreliable"` (`elpd_loo` is NaN, or k̂ > 1: use `elpd_waic` or more draws),
   and `message::String` says which and why.
@@ -85,13 +91,17 @@ struct LooResult
     n_nonfinite_draws::Int
     status::String
     message::String
+    elpd_i::Vector{Float64}
+    log_lik::Matrix{Float64}
+    draw_idx::Vector{Int}
+    channels::Symbol
 end
 
 LooResult(n_draws, n_obs, elpd_loo, se_elpd_loo, p_loo, elpd_waic, se_elpd_waic,
           p_waic, pareto_k, pareto_k_max, pareto_k_warn_count, loo_compare_log_z) =
     LooResult(n_draws, n_obs, elpd_loo, se_elpd_loo, p_loo, elpd_waic, se_elpd_waic,
               p_waic, pareto_k, pareto_k_max, pareto_k_warn_count, loo_compare_log_z,
-              0, "ok", "")
+              0, "ok", "", Float64[], Matrix{Float64}(undef, 0, 0), Int[], :all)
 
 
 # =====================================================================
@@ -101,7 +111,8 @@ LooResult(n_draws, n_obs, elpd_loo, se_elpd_loo, p_loo, elpd_waic, se_elpd_waic,
 """
     compute_loo(chains, params, data;
                 n_draws=500, rng=default_rng(),
-                log_z=nothing, max_dense_obs=2000) -> LooResult
+                log_z=nothing, max_dense_obs=2000,
+                channels=:all, agp_conditional=false) -> LooResult
 
 Compute PSIS-LOO and WAIC by replaying `n_draws` posterior samples
 through the per-datapoint leave-one-out log predictive density and
@@ -132,8 +143,22 @@ O(n·k²). Anything with a GP or MA takes a dense n×n solve per draw
 than `max_dense_obs` points throws an `ArgumentError` instead of running
 for hours -- raise it if that cost is acceptable.
 
+`channels = :rv` scores the RV points only (the photometry is left out of
+the matrix and of every total). Model comparison over RV noise models uses
+it: the photometry then carries the same white model in every member.
+
+`agp_conditional = true` scores an `ActivityGP` fitted jointly with its
+indicators (`marginalize_indicators = false`) by the RV predictive
+conditional on the indicators, log p(y_i | y_{-i}, I, θ), the exact
+Gaussian leave-one-out of p(RV | I, θ). That is the predictive of the RV
+points every other noise model is scored on (they take the indicators as
+given or ignore them), so it puts the joint model on the same data for
+stacking. The likelihood cross-check is skipped for it: the fit scored
+p(RV, I | θ), not this conditional.
+
 **Refused.** An `ActivityGP` scored jointly with its indicators
-(`marginalize_indicators = false`), an instrument-restricted or more
+(`marginalize_indicators = false`) unless `agp_conditional = true`, an
+instrument-restricted or more
 than one active `ActivityGP`, `StudentT` combined with `MAModel`, a
 γ-marginalized instrument group with a single point (its leave-one-out
 predictive is improper) throw an
@@ -145,9 +170,15 @@ function compute_loo(chains, params::Params, data::Data;
                       n_draws::Int = 500,
                       rng::AbstractRNG = default_rng(),
                       log_z::Union{Nothing, Real} = nothing,
-                      max_dense_obs::Int = 2000)
+                      max_dense_obs::Int = 2000,
+                      channels::Symbol = :all,
+                      agp_conditional::Bool = false)
+    channels in (:all, :rv) ||
+        throw(ArgumentError("compute_loo: channels must be :all or :rv, got :$channels"))
     n_rv_obs = n_rv(data)
-    n_pm_obs = n_phot(data)
+    n_pm_obs = channels === :rv ? 0 : n_phot(data)
+    channels === :rv && n_rv_obs == 0 &&
+        throw(ArgumentError("compute_loo: channels = :rv but the data have no RV"))
     n_obs_total = n_rv_obs + n_pm_obs
     n_obs_total > 0 ||
         throw(ArgumentError("data has no RV or photometry"))
@@ -162,6 +193,7 @@ function compute_loo(chains, params::Params, data::Data;
     # out and counted (`n_nonfinite_draws`, and a warning), not allowed to end the
     # run. If no draw is finite, the error is the first draw's own.
     log_L = Matrix{Float64}(undef, n_obs_total, n_draws_eff)
+    kept_idx = Int[]
     n_kept = 0
     n_nonfinite = 0
     first_err = nothing
@@ -174,7 +206,8 @@ function compute_loo(chains, params::Params, data::Data;
             offset = 0
             if n_rv_obs > 0
                 _finite_predictions(rv_predictions(theta, data), :rv)
-                col[1:n_rv_obs] .= _pointwise_loo_rv(theta, data, max_dense_obs)
+                col[1:n_rv_obs] .= _pointwise_loo_rv(theta, data, max_dense_obs;
+                                                     agp_conditional = agp_conditional)
                 offset = n_rv_obs
             end
             if n_pm_obs > 0
@@ -189,6 +222,7 @@ function compute_loo(chains, params::Params, data::Data;
         end
         n_kept += 1
         log_L[:, n_kept] = col
+        push!(kept_idx, idx)
     end
     n_kept > 0 || throw(first_err)
     if n_nonfinite > 0
@@ -212,6 +246,7 @@ function compute_loo(chains, params::Params, data::Data;
     se_elpd_loo  = Float64(loo.estimates(:cv_elpd, :se_total))
     p_loo        = Float64(loo.estimates(:p_eff, :total))
     pareto_k     = Float64.(loo.psis_object.pareto_k)
+    elpd_i       = Float64.(vec(loo.pointwise(:, :cv_elpd)))
     pareto_k_max = maximum(pareto_k)
     pareto_k_warn = count(>(0.7), pareto_k)
 
@@ -231,6 +266,7 @@ function compute_loo(chains, params::Params, data::Data;
         elpd_waic, se_elpd_waic, p_waic,
         pareto_k, pareto_k_max, pareto_k_warn,
         loo_minus_logz, n_nonfinite, status, message,
+        elpd_i, log_L, kept_idx, channels,
     )
 end
 
@@ -241,7 +277,8 @@ end
 # RV channel. The mean is the stage-1 model with AR applied to it, as in the
 # likelihood; `ref` is what the likelihood scores for the RV data, against
 # which every rebuilt covariance is checked.
-function _pointwise_loo_rv(theta::Theta{Float64}, data::Data, max_dense::Int)
+function _pointwise_loo_rv(theta::Theta{Float64}, data::Data, max_dense::Int;
+                           agp_conditional::Bool = false)
     n = length(data.rv)
     noise_models = theta.params.config.noise_models
     preds, vars = rv_predictions(theta, data)
@@ -265,12 +302,13 @@ function _pointwise_loo_rv(theta::Theta{Float64}, data::Data, max_dense::Int)
         agp = nm
     end
     if agp !== nothing
-        agp.marginalize_indicators || throw(ArgumentError(
+        (agp.marginalize_indicators || agp_conditional) || throw(ArgumentError(
             "compute_loo: the active ActivityGP scores the RV jointly with the " *
             "activity indicators (`marginalize_indicators = false`), so the " *
             "data points of that model are not the RV points LOO compares. Use " *
             "`marginalize_indicators = true` (log p(RV | indicators), scored " *
-            "here by its exact Gaussian leave-one-out) or PT log Z (TI+/SS+/H+)."))
+            "here by its exact Gaussian leave-one-out), `agp_conditional = true` " *
+            "(the same conditional for the joint model) or PT log Z (TI+/SS+/H+)."))
         isempty(agp.instruments) || throw(ArgumentError(
             "compute_loo: an instrument-restricted ActivityGP is not supported; " *
             "use a global one (`instruments = String[]`)."))
@@ -290,7 +328,9 @@ function _pointwise_loo_rv(theta::Theta{Float64}, data::Data, max_dense::Int)
         r_c, C_c = g
         _check_dense_size(n, max_dense, :rv)
         ll, joint = _dense_gaussian_loo(r_c, C_c, nothing)
-        _loo_check(joint, ref, :rv)
+        # the joint model scored p(RV, I); its conditional has no reference
+        agp.marginalize_indicators && _loo_check(joint, ref, :rv)
+        all(isfinite, ll) || _finite_draw(-Inf, :rv)
         return ll
     end
 

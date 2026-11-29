@@ -14,6 +14,19 @@ git history (`git log --first-parent develop`).
   `gp_hyper` fixes any of them), τ_s = P_GP/2π by default (`tau_s` overrides). Sampled as
   `Ccos_`/`Csin_` = (C cos φ, C sin φ) with a rotation-invariant Normal prior (uniform φ); `Camp_` and
   `phi_deg_` are derived rows. `plot_rv_activity_corr` adds best-lag rows. See `docs/src/noise_models.md`.
+- **Averaging fits over noise models.** `model_average(configs; labels, ...)` takes fixed fits of the same
+  RV data that differ only in the noise model and returns Bayesian model averaging weights (w ∝ Z π from each
+  fit's quoted tempered ln Z, ln Z errors carried by resampling; `log_z_offset` puts a fit that scores extra data,
+  such as an `ActivityGP` scoring the indicators, on the others' data) and stacking weights (Yao et al. 2018,
+  maximising the summed log of the mixed PSIS-LOO predictive densities of the RV points; Bayesian-bootstrap
+  uncertainties). Points with Pareto k > 0.7 get the exact leave-one-out density from a refit without the point
+  (`loo_refit`). Writes both mixture posteriors and the weights; `plot_model_average` draws K, mass, e and Tc of
+  every planet under each fit, BMA, stacking and optionally a menu run. Lower-level pieces: `bma_weights`,
+  `stacking_weights`, `mixture_indices`, `load_fit`, `fit_planet_draws`.
+- **Pointwise LOO.** `compute_loo` returns the per-point elpd and log-likelihood matrix (`elpd_i`, `log_lik`),
+  takes `channels = :rv` (score RV points only) and `agp_conditional = true` (score a joint `ActivityGP` by
+  p(RV_i | RV_-i, indicators)). `output.loo_pointwise = true` writes `loo_pointwise.csv` and `loo_loglik.csv`;
+  `output.loo_channels` and `output.loo_agp_conditional` pass the two options through `run_job`.
 - **`likelihood_off = true` in `transdim_pt_emcee`** scores every state that the likelihood can evaluate as 0,
   so the run samples the joint prior over planet sets, noise states and parameters with the kernels of a real
   run. It checks the trans-dimensional moves: planet-set and noise-state frequencies must match their prior
