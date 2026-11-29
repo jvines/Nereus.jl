@@ -119,6 +119,7 @@ include("samplers/period_jump.jl") # informed starts + periodogram period jumps 
 include("samplers/lambda_slide.jl") # (Mo, ω) → (Mo+δ, ω−δ) slide along the mean-longitude ridge
 include("samplers/ladder_history.jl") # per-step T / swap rate / swap mean distance of a PT ensemble run
 include("samplers/burnin_hold.jl") # parameters the PT ensembles hold at a value early in burn-in
+include("samplers/ladder_adapt.jl") # adaptive PT ladders (barrier, Vousden)
 include("samplers/pt_emcee.jl") # parallel-tempered ensemble (Vousden+ 2016)
 include("samplers/burnin_extend.jl") # burn-in that runs on while the cold rung is split (extend_burnin)
 include("samplers/burnin_trim.jl") # walkers still settling during the recorded run, and the trim (trim_burnin)
