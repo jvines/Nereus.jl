@@ -712,9 +712,17 @@ selection on planet count.
   temps DENSIFIES the cold end (closing the cold-rung swap gap) rather than
   pushing T_max ever hotter. Ignored when `betas` is supplied.
 - `adapt_ladder::Bool = true` — equalise swap acceptance across the ladder
-  during burn-in (Vousden+ 2016), holding β₁ = 1 and β_end = `beta_min` fixed
-  and stopping at `n_burnin`, so the recorded chain and the evidence both run
-  on one frozen ladder. On by default since 2026-09-23; `sample_pt_hmc` has
+  during burn-in, holding β₁ = 1 and β_end = `beta_min` fixed and stopping at
+  `n_burnin`, so the recorded chain and the evidence both run on one frozen
+  ladder. Every `ladder_adapt_window` steps the acceptances counted over the
+  window move the rungs. `ladder_adapt_method = :barrier` (default since
+  2026-11-29) puts them at equal steps of the cumulative swap rejection (Syed+
+  2022); `:vousden` is the Vousden+ 2016 update with gain
+  `ladder_adapt_K / (t / window + ladder_adapt_ν0)`, which cannot move rungs
+  inside a run of pairs that all swap at ≈ 0: on the WASP-18 b noise menu the
+  five coldest pairs swapped at 0.000 while every rung stayed within 0.3% of
+  the geometric start. If a pair still swaps below 0.2 at the end of burn-in,
+  a warning gives the number of rungs the measured barrier needs. On by default since 2026-09-23; `sample_pt_hmc` has
   defaulted it on all along. The static geometric ladder misallocates itself
   badly on a needle-like RV likelihood: measured on the easy 12.3 d target at
   n_temps = 16, beta_min = 1e-4, swap acceptance was 0.138 across
@@ -906,6 +914,7 @@ function sample_transdim_pt_emcee(
     ladder_adapt_window::Int = 50,
     ladder_adapt_ν0::Real = 10.0,
     ladder_adapt_K::Real = 1.0,
+    ladder_adapt_method::Symbol = :barrier,
     untemper_transit::Bool = false,
     prune_stranded::Bool = true,
     extend_burnin::Bool = false,
@@ -958,6 +967,8 @@ function sample_transdim_pt_emcee(
     p_de                    = _de_check(de_move)
     ladder_adapt_ν0         = Float64(ladder_adapt_ν0)
     ladder_adapt_K          = Float64(ladder_adapt_K)
+    ladder_adapt_method in _LADDER_ADAPT_METHODS || throw(ArgumentError(
+        "transdim_pt_emcee: ladder_adapt_method must be one of $(_LADDER_ADAPT_METHODS)"))
 
     # UNTEMPERED TRANSIT — legitimate ONLY when the transit likelihood is
     # INVARIANT across the models being selected among. The noise menu is all
@@ -1041,7 +1052,8 @@ function sample_transdim_pt_emcee(
                         sampler = "transdim_pt_emcee")
     ck_fp = run_fingerprint(params, data; n_temps, n_walkers = n_walkers_eff,
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
-        ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
+        ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K,
+        ladder_adapt_method = String(ladder_adapt_method), untemper_transit,
         prune_stranded, node_flip, lambda_slide, lambda_slide_sigma,
         td = (planets = td.planets, noise = td.noise, max_kplanet = td.max_kplanet,
               toggleable = Int[menu_pos(nm) for nm in td.toggleable],
@@ -1783,6 +1795,8 @@ function sample_transdim_pt_emcee(
     # Ladder history, as in sample_pt_emcee (src/samplers/ladder_history.jl).
     β_hist    = Matrix{Float64}(undef, n_steps, n_temps)
     swap_hist = zeros(Float64, n_steps, n_temps - 1)
+    lad_acc  = zeros(Int, n_temps - 1)   # swap counts since the last ladder update
+    lad_prop = zeros(Int, n_temps - 1)
     smd_hist  = zeros(Float64, n_steps, n_temps - 1)
     smd_scale = _swap_distance_scale(layout.unfrozen_priors, flat_shift)
     n_done    = 0
@@ -3022,24 +3036,30 @@ function sample_transdim_pt_emcee(
         end
         _np_chk("ptswap", step)
 
-        # Vousden+ 2016 adaptive ladder (matches sample_pt_emcee block).
-        if adapt_ladder && step <= n_burnin && step % ladder_adapt_window == 0 &&
-           n_temps >= 3
-            γt = ladder_adapt_K / ((step / ladder_adapt_window) + ladder_adapt_ν0)
-            T = 1.0 ./ βs
-            α = [window_props[i] > 0 ? window_accs[i] / window_props[i] : 0.0
-                  for i in 1:(n_temps - 1)]
-            for i in 2:(n_temps - 1)
-                spacing = T[i] - T[i - 1]
-                T[i] = T[i - 1] + spacing * exp(γt * (α[i - 1] - α[i]))
+        # Adaptive ladder, burn-in only (src/samplers/ladder_adapt.jl). The
+        # acceptances are counted over the whole adaptation window, not the
+        # last step alone. `:barrier` (default) puts the rungs at equal steps
+        # of the cumulative swap rejection; `:vousden` is the Vousden+ 2016
+        # update, which cannot move rungs inside a run of pairs that all
+        # swap at ≈ 0.
+        if adapt_ladder && n_temps >= 3 && step <= n_burnin
+            lad_acc  .+= window_accs
+            lad_prop .+= window_props
+            if step % ladder_adapt_window == 0 || step == n_burnin
+                α = [lad_prop[i] > 0 ? lad_acc[i] / lad_prop[i] : 0.0 for i in 1:(n_temps - 1)]
+                if step == n_burnin && minimum(α) < 0.2
+                    # the barrier spread over the pairs: below 0.2 everywhere
+                    # needs about Λ / 0.8 pairs (a saturated pair underestimates Λ)
+                    Λ = sum(clamp.(1 .- α, 1e-3, 1.0))
+                    @warn "transdim_pt_emcee: the adapted ladder ends burn-in with a pair swapping at " *
+                          "$(round(minimum(α), digits = 3)) (pair $(argmin(α))); every pair at ≥ 0.2 needs " *
+                          "n_temps ≳ $(ceil(Int, Λ / 0.8) + 1) (now $n_temps)"
+                end
+                βs .= ladder_adapt_method === :barrier ? _ladder_barrier(βs, α) :
+                      _ladder_vousden(βs, α, ladder_adapt_K /
+                                      ((step / ladder_adapt_window) + ladder_adapt_ν0))
+                fill!(lad_acc, 0); fill!(lad_prop, 0)
             end
-            for i in 2:(n_temps - 1)
-                T[i] = max(T[i], T[i - 1] + 1e-6)
-            end
-            new_betas = 1.0 ./ T
-            new_betas[1] = βs[1]
-            new_betas[end] = βs[end]
-            βs .= new_betas
         end
         β_hist[step, :] .= βs
         n_done = step
@@ -3182,9 +3202,9 @@ function sample_transdim_pt_emcee(
                               # the DE move's at β = 1, when it is on
                               (p_de > 0 ? (:β1_de => round(de_accepted[1] /
                                   max(de_proposed[1], 1), digits = 3),) : ())...,
-                              :td_acc => round(td_rate, digits=3),
-                              :td_n => td_acc,
-                              :ntd_n => sum(accept_noise_transdim),
+                              _td_progress_fields(td.planets, td.noise, td_rate, td_acc,
+                                                  accept_noise_transdim,
+                                                  propose_noise_transdim)...,
                               :Rhat => rhat_str,    # mean/worst over the gating set
                               :ESS => ess_str,      # mean(bulk)/worst(tail)
                               :nevals => n_evals_atomic[]))
@@ -3393,4 +3413,22 @@ function sample_transdim_pt_emcee(
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
     )
+end
+
+
+# Trans-dim fields of the progress line. Planet moves (`td_acc` rate, `td_n`
+# accepted) only when the run toggles planets; noise switches as the β = 1
+# acceptance rate and count (`ntd_acc1`, `ntd_n1`) and the count over all rungs
+# (`ntd_n`) when it toggles noise. A noise-only run used to show `td_acc=0`,
+# the planet counter at 0/0, which read as a frozen menu (WASP-18 b, 2026-11-29).
+function _td_progress_fields(planets::Bool, noise::Bool, td_rate, td_acc,
+                             acc_noise::AbstractVector{<:Integer},
+                             prop_noise::AbstractVector{<:Integer})
+    f = Pair{Symbol,Any}[]
+    planets && append!(f, [:td_acc => round(td_rate, digits = 3), :td_n => td_acc])
+    if noise
+        append!(f, [:ntd_acc1 => round(acc_noise[1] / max(prop_noise[1], 1), digits = 4),
+                    :ntd_n1 => acc_noise[1], :ntd_n => sum(acc_noise)])
+    end
+    return Tuple(f)
 end
