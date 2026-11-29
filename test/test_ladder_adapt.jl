@@ -72,3 +72,55 @@ end
     h = Dict(NL._td_progress_fields(true, true, 0.1, 2, [0, 1], [0, 4]))
     @test h[:ntd_acc1] == 0.0 && h[:ntd_n] == 1 && h[:td_n] == 2
 end
+
+# A phase transition as on a joint transit fit: above β_c = 0.05 the walkers hold
+# a state with a narrow log L (40 Gaussian dimensions, offset Δ = 2·10⁴); below it
+# they lose it for a state spread over a wide prior (2·10⁵ dimensions, so a
+# log-L spread of ~300/β). Swaps across β_c and between the hot rungs need gaps
+# far below any affordable spacing.
+function _sharp_acc(rng, βs; n = 1500, βc = 0.05, dB = 40, dA = 2.0e5, Δ = 2.0e4)
+    draw(b) = b > βc ? Δ - (dB + sqrt(2dB) * randn(rng)) / (2b) :
+                        -(dA + sqrt(2dA) * randn(rng)) / (2b)
+    L = [[draw(b) for _ in 1:n] for b in βs]
+    [mean(min.(1.0, exp.((βs[i] - βs[i + 1]) .* (L[i + 1] .- shuffle(rng, L[i])))))
+     for i in 1:(length(βs) - 1)]
+end
+
+@testset "ladder adaptation: a phase transition is named, not padded with rungs" begin
+    rng = MersenneTwister(5)
+    for N in (20, 40)
+        b = [0.01^(i / (N - 1)) for i in 0:(N - 1)]
+        for _ in 1:100
+            b = NL._ladder_barrier(b, _sharp_acc(rng, b; n = 800))
+        end
+        a = _sharp_acc(rng, b)
+        @test minimum(a) < 0.05                       # more rungs do not bridge it
+        pt = NL._ladder_phase_transition(b, a)
+        @test pt !== nothing && 0.025 <= pt.β_x <= 0.1 && 2pt.β_x > 0.05
+        msg = NL._ladder_end_message(b, a, N)
+        @test occursin("phase transition", msg) && occursin("beta_min", msg)
+    end
+    # a resolvable barrier (the staggered toy, adapted): no transition, no warning
+    rng = MersenneTwister(1)
+    b = [0.01^(i / 23) for i in 0:23]
+    for _ in 1:100
+        b = NL._ladder_barrier(b, _toy_acc(rng, b; n = 1500))
+    end
+    a = _toy_acc(rng, b)
+    @test NL._ladder_phase_transition(b, a) === nothing
+    @test NL._ladder_end_message(b, a, 24) === nothing
+    # too few rungs, evenly starved on a geometric ladder: asks for rungs
+    bg = [0.01^(i / 19) for i in 0:19]
+    mg = NL._ladder_end_message(bg, fill(0.03, 19), 20)
+    @test occursin("n_temps", mg) && !occursin("phase transition", mg)
+    # enough rungs, one noisy last-window pair (GJ 581 pilot, 22 rungs): not more rungs
+    mu = NL._ladder_end_message(bg, vcat(0.084, fill(0.25, 18)), 20)
+    @test occursin("n_burnin", mu) && !occursin("n_temps ≳", mu)
+    # HD 18599 joint menu, 20 rungs over [0.05, 1]: the transit is lost below β ≈ 0.065
+    bhd = [1, 0.727, 0.605, 0.496, 0.446, 0.383, 0.316, 0.262, 0.224, 0.199, 0.171, 0.141, 0.113, 0.0888,
+           0.0743, 0.0674, 0.0625, 0.058, 0.0538, 0.05]
+    ahd = [0.149, 0.193, 0.186, 0.106, 0.117, 0.126, 0.153, 0.185, 0.17, 0.112, 0.08, 0.092, 0.136, 0.189,
+           0.188, 0.017, 0.017, 0.017, 0.011]
+    pt = NL._ladder_phase_transition(bhd, ahd)
+    @test pt !== nothing && pt.pairs == 16:19 && pt.β_x ≈ 0.0743
+end

@@ -55,6 +55,13 @@ git history (`git log --first-parent develop`).
   `:vousden` keeps the old update. A warning at the end of burn-in gives the number of rungs the measured
   barrier needs when a pair still swaps below 0.2. Menus run with adaptation give different ladders and
   swap rates than before.
+- **The end-of-burn-in ladder warning names a phase transition** instead of asking for more rungs when the
+  barrier sits in one place: one pair below 0.05 carrying over half the swap rejection, or a run of pairs
+  below 0.05 whose rungs the adaptation has crowded together (gaps under 0.6 of the geometric one). Below
+  some β the walkers lose a state whose log-likelihood is far higher and narrower (the hot rungs of the
+  HD 18599 joint RV + transit menu lose the transit below β ≈ 0.065); no number of rungs bridges that.
+  The warning gives β and says to raise `beta_min` above it when the run needs no evidence. When the
+  measured barrier already fits in the rungs it says to lengthen `n_burnin` rather than asking for fewer.
 - The progress line of a noise-only trans-dim run no longer shows the planet counter (`td_acc=0`, a 0/0
   that read as a frozen menu); it shows the β = 1 noise-switch rate and count (`ntd_acc1`, `ntd_n1`).
 - **`transdim_pt_emcee` honours `transdim.birth_strategies` and `birth_weights`.** The planet-birth kernel was an
