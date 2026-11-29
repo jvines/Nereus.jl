@@ -6,7 +6,7 @@
 using Nereus, Random, Statistics, Test, MCMCChains
 using Random: MersenneTwister
 using Nereus: bma_weights, stacking_weights, mixture_indices, loo_refit,
-              write_loo_pointwise, FixedPrior, UniformPrior
+              kfold_lpd, kfold_folds, write_loo_pointwise, FixedPrior, UniformPrior
 
 @testset "bma_weights" begin
     lz = [-10.0, -11.0, -14.0]
@@ -95,6 +95,26 @@ end
                   n_walkers = 16, rng = MersenneTwister(4))
     @test abs(e[1] - exact(i)) < 0.03
     @test_throws ArgumentError loo_refit(chains, params, data, [n + 1])
+    # K-fold: θ fitted without the whole fold F, so for i in F the predictive is
+    # N(y_i; ȳ_{-F}, σ² (1 + 1/(n - |F|)))
+    folds = kfold_folds(n, 3; rng = MersenneTwister(2))
+    @test sort(reduce(vcat, folds)) == collect(1:n) && all(length(f) == 10 for f in folds)
+    kf(i) = begin
+        F = only(f for f in folds if i in f)
+        m = (sum(y) - sum(y[F])) / (n - length(F)); v = σ^2 * (1 + 1 / (n - length(F)))
+        -0.5 * log(2π * v) - (y[i] - m)^2 / (2v)
+    end
+    ek = kfold_lpd(chains, params, data, folds; n_steps = 1500, n_burn = 500, n_keep = 3000,
+                   n_walkers = 16, rng = MersenneTwister(4))
+    @test length(ek) == n
+    @test maximum(abs.(ek .- kf.(1:n))) < 0.05
+    @test_throws ArgumentError kfold_lpd(chains, params, data, folds[1:2]; n_steps = 20, n_burn = 10,
+                                         n_walkers = 4)
+    # which scoring model_average uses
+    @test Nereus._lpd_plan([Int[], Int[]], true, 20) == "psis"
+    @test Nereus._lpd_plan([[3], Int[]], true, 20) == "psis+refit"
+    @test Nereus._lpd_plan([[3], collect(1:84)], true, 20) == "kfold"
+    @test Nereus._lpd_plan([[3], collect(1:84)], false, 20) == "psis"
     # files
     dir = mktempdir()
     write_loo_pointwise(dir, res, data)

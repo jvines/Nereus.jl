@@ -8,6 +8,8 @@
 #                      uncertainty by the Bayesian bootstrap over the points
 #   loo_refit          exact leave-one-out for the points whose Pareto k̂ is too
 #                      high for PSIS (a refit of the posterior without the point)
+#   kfold_lpd          K-fold cross-validated densities, one refit per fold, used
+#                      by model_average when a fit has too many high-k̂ points
 #   model_average      the whole pass over finished run_job fits: loads each fit,
 #                      replays its chain through compute_loo (RV points), refits
 #                      the high-k̂ points, weighs the fits both ways and resamples
@@ -18,7 +20,7 @@
 # is compared on the same footing as a white one.
 
 using LogExpFunctions: logsumexp
-using Random: AbstractRNG, MersenneTwister, randn, rand, randexp
+using Random: AbstractRNG, MersenneTwister, randn, rand, randexp, randperm
 using Statistics: mean, std, median, quantile
 using DelimitedFiles: writedlm
 using LaTeXStrings: @L_str
@@ -230,43 +232,100 @@ pointwise term `compute_loo` uses, log p(y_i | y_{-i}, θ) from the original
 data: log (1/S) Σ_s p(y_i | y_{-i}, θ_s).
 """
 function loo_refit(chains, params::Params, data::Data, points::AbstractVector{<:Integer};
-                   n_steps::Int = 3000, n_burn::Int = 1500, n_keep::Int = 600,
-                   n_walkers::Union{Nothing,Int} = nothing, inflate::Real = 1e6,
-                   agp_conditional::Bool = false, max_dense_obs::Int = 2000,
-                   rng::AbstractRNG = MersenneTwister(1))
+                   kwargs...)
+    return [only(_heldout_lpd(chains, params, data, [Int(i)]; kwargs...)) for i in points]
+end
+
+"""
+    kfold_lpd(chains, params, data, folds; n_steps = 3000, n_burn = 1500, ...)
+        -> Vector{Float64}
+
+Cross-validated log predictive density of every RV point: for each fold (a
+vector of RV point indices; the folds partition the points) the posterior is
+sampled again with the errors of all its points scaled by `inflate`, and each
+held-out point i gets log (1/S) Σ_s p(y_i | y_{-i}, θ_s) over those draws, the
+pointwise term of `compute_loo`. θ is fitted without the whole fold, so the
+estimate is slightly pessimistic against exact leave-one-out; it costs one
+refit per fold instead of one per point. Keyword arguments as
+[`loo_refit`](@ref).
+"""
+function kfold_lpd(chains, params::Params, data::Data, folds::AbstractVector; kwargs...)
+    out = fill(NaN, n_rv(data))
+    for f in folds
+        out[f] = _heldout_lpd(chains, params, data, collect(Int, f); kwargs...)
+    end
+    any(isnan, out) && throw(ArgumentError("kfold_lpd: the folds do not cover every RV point"))
+    return out
+end
+
+"""
+    kfold_folds(n, k; rng = MersenneTwister(1)) -> Vector{Vector{Int}}
+
+A random partition of the points 1:n into `k` folds of near-equal size.
+"""
+function kfold_folds(n::Integer, k::Integer; rng::AbstractRNG = MersenneTwister(1))
+    1 <= k <= n || throw(ArgumentError("kfold_folds: need 1 <= k <= n"))
+    p = randperm(rng, n)
+    return [sort(p[j:k:n]) for j in 1:k]
+end
+
+# How the predictive densities of `model_average` are scored, from the points
+# above the k̂ threshold in each fit: plain PSIS-LOO, PSIS with exact refits of
+# those points, or K-fold for every fit once one has more than `max_refits`.
+function _lpd_plan(bad::AbstractVector, refit::Bool, max_refits::Integer)
+    refit || return "psis"
+    all(isempty, bad) && return "psis"
+    return maximum(length, bad) > max_refits ? "kfold" : "psis+refit"
+end
+
+# log p(y_i | y_{-i}, θ) averaged over a posterior sampled without the points in
+# `group` (their errors scaled by `inflate`), for each i in `group`.
+function _heldout_lpd(chains, params::Params, data::Data, group::Vector{Int};
+                      n_steps::Int = 3000, n_burn::Int = 1500, n_keep::Int = 600,
+                      n_walkers::Union{Nothing,Int} = nothing, inflate::Real = 1e6,
+                      agp_conditional::Bool = false, max_dense_obs::Int = 2000,
+                      rng::AbstractRNG = MersenneTwister(1))
     n_burn < n_steps || throw(ArgumentError("loo_refit: n_burn must be below n_steps"))
+    for i in group
+        1 <= i <= n_rv(data) || throw(ArgumentError("loo_refit: point $i is not an RV point"))
+    end
     flat, n_total = _flatten_chains(chains)
     tdc = _td_cols(flat, params)
     d = length(params.layout.unfrozen_names)
     nw = n_walkers === nothing ? max(2d + 2, 64) : n_walkers
     iseven(nw) || (nw += 1)
     thin = max(1, ((n_steps - n_burn) * nw) ÷ max(n_keep, 1))
+    dat_g = data
+    for i in group
+        dat_g = _inflate_rv_point(dat_g, i, Float64(inflate))
+    end
+    tgt = NereusTarget(params, dat_g; unconstrained = false)
+    logp = x -> LogDensityProblems.logdensity(tgt, x)
+    X0 = Matrix{Float64}(undef, d, nw)
+    for w in 1:nw
+        th = _theta_from_row(flat, rand(rng, 1:n_total), params; tdc = tdc)
+        X0[:, w] = unfrozen_values(th)
+    end
+    draws = _stretch_sample(logp, X0, n_steps, n_burn, thin, rng)
+    vals = [Float64[] for _ in group]
+    for x in draws
+        th = Theta{Float64}(params)
+        set_unfrozen!(th, x)
+        v = try
+            _pointwise_loo_rv(th, data, max_dense_obs; agp_conditional = agp_conditional)
+        catch err
+            (err isa ArgumentError && startswith(err.msg, _NONFINITE_PREFIX)) || rethrow()
+            nothing
+        end
+        v === nothing && continue
+        for (j, i) in enumerate(group)
+            isfinite(v[i]) && push!(vals[j], v[i])
+        end
+    end
     out = Float64[]
-    for i in points
-        1 <= i <= n_rv(data) || throw(ArgumentError("loo_refit: point $i is not an RV point"))
-        dat_i = _inflate_rv_point(data, Int(i), Float64(inflate))
-        tgt = NereusTarget(params, dat_i; unconstrained = false)
-        logp = x -> LogDensityProblems.logdensity(tgt, x)
-        X0 = Matrix{Float64}(undef, d, nw)
-        for w in 1:nw
-            th = _theta_from_row(flat, rand(rng, 1:n_total), params; tdc = tdc)
-            X0[:, w] = unfrozen_values(th)
-        end
-        draws = _stretch_sample(logp, X0, n_steps, n_burn, thin, rng)
-        vals = Float64[]
-        for x in draws
-            th = Theta{Float64}(params)
-            set_unfrozen!(th, x)
-            v = try
-                _pointwise_loo_rv(th, data, max_dense_obs; agp_conditional = agp_conditional)[i]
-            catch err
-                (err isa ArgumentError && startswith(err.msg, _NONFINITE_PREFIX)) || rethrow()
-                NaN
-            end
-            isfinite(v) && push!(vals, v)
-        end
-        isempty(vals) && throw(ArgumentError("loo_refit: no finite predictive draw for point $i"))
-        push!(out, logsumexp(vals) - log(length(vals)))
+    for (j, i) in enumerate(group)
+        isempty(vals[j]) && throw(ArgumentError("loo_refit: no finite predictive draw for point $i"))
+        push!(out, logsumexp(vals[j]) - log(length(vals[j])))
     end
     return out
 end
@@ -351,8 +410,9 @@ Output of [`model_average`](@ref): the `labels` of the fits, their `log_z`,
 `log_z_se` and the estimator used, `bma` and `stacking` (the NamedTuples of
 [`bma_weights`](@ref) and [`stacking_weights`](@ref)), the RV leave-one-out
 predictive densities `lpd` (points × fits, PSIS-LOO with exact refits where
-k̂ > `k_threshold`), the Pareto `pareto_k` (points × fits), the points refitted
-per fit (`refit_points`), the per-fit planet `draws`, and the `bma_draws` and
+k̂ > `k_threshold`, or K-fold cross-validation; `lpd_method`), the Pareto
+`pareto_k` (points × fits), the points above the k̂ threshold per fit
+(`refit_points`), the per-fit planet `draws`, and the `bma_draws` and
 `stack_draws` mixture posteriors (quantity => draws).
 """
 struct ModelAverageResult
@@ -365,6 +425,7 @@ struct ModelAverageResult
     lpd::Matrix{Float64}
     pareto_k::Matrix{Float64}
     refit_points::Vector{Vector{Int}}
+    lpd_method::String
     draws::Vector{Dict{String, Vector{Float64}}}
     bma_draws::Dict{String, Vector{Float64}}
     stack_draws::Dict{String, Vector{Float64}}
@@ -373,7 +434,7 @@ end
 """
     model_average(configs; labels, chains_paths = nothing, evidence = :tempered,
                   prior = nothing, loo_n_draws = 1000, k_threshold = 0.7,
-                  refit = true, refit_kwargs = (;), n_mix = 20000,
+                  refit = true, refit_kwargs = (;), max_refits = 20, n_folds = 10, n_mix = 20000,
                   n_lnz = 4000, n_bb = 2000, rng = MersenneTwister(1),
                   output_dir = nothing) -> ModelAverageResult
 
@@ -392,7 +453,11 @@ the chains default to `<config dir>/out/chains.nc`).
   joint `ActivityGP` is scored by its RV predictive conditional on the
   indicators). Photometry is not scored: it carries the same model in every fit.
   Points with Pareto k̂ > `k_threshold` get the exact leave-one-out density from
-  [`loo_refit`](@ref) when `refit` is true. Uncertainties by the Bayesian
+  [`loo_refit`](@ref) when `refit` is true. When any fit has more than
+  `max_refits` such points, every fit is scored instead by `n_folds`-fold
+  cross-validation on the same folds ([`kfold_lpd`](@ref)): one refit per fold
+  rather than per point. `lpd_method` records which ("psis", "psis+refit",
+  "kfold"). Uncertainties by the Bayesian
   bootstrap over the points (`n_bb` replicates).
 - The two mixture posteriors of K, the planet mass, e and Tc of every planet,
   `n_mix` draws each (each model's draws kept joint).
@@ -405,7 +470,8 @@ function model_average(configs::AbstractVector{<:AbstractString};
                        labels::AbstractVector{<:AbstractString} = [basename(dirname(c)) for c in configs],
                        chains_paths = nothing, evidence = :tempered, prior = nothing,
                        log_z_offset = nothing, loo_n_draws::Int = 1000, k_threshold::Real = 0.7,
-                       refit::Bool = true, refit_kwargs = (;), n_mix::Int = 20000,
+                       refit::Bool = true, refit_kwargs = (;), max_refits::Int = 20,
+                       n_folds::Int = 10, n_mix::Int = 20000,
                        n_lnz::Int = 4000, n_bb::Int = 2000,
                        rng::AbstractRNG = MersenneTwister(1),
                        output_dir::Union{Nothing,AbstractString} = nothing)
@@ -415,6 +481,7 @@ function model_average(configs::AbstractVector{<:AbstractString};
     lz = Float64[]; lzse = Float64[]; evk = String[]
     lpd_cols = Vector{Vector{Float64}}(); kcols = Vector{Vector{Float64}}()
     refits = Vector{Vector{Int}}(); draws = Dict{String, Vector{Float64}}[]; ndr = Int[]
+    fits = NamedTuple[]
     t_ref = nothing; y_ref = nothing
     for (j, c) in enumerate(configs)
         cp = chains_paths === nothing ? joinpath(dirname(c), "out", "chains.nc") : chains_paths[j]
@@ -429,16 +496,32 @@ function model_average(configs::AbstractVector{<:AbstractString};
         push!(lz, z); push!(lzse, se); push!(evk, k)
         res = compute_loo(fit.chains, fit.params, fit.data; n_draws = loo_n_draws,
                           rng = rng, channels = :rv, agp_conditional = true)
-        e = copy(res.elpd_i)
-        bad = refit ? findall(>(k_threshold), res.pareto_k) : Int[]
-        if !isempty(bad)
-            e[bad] = loo_refit(fit.chains, fit.params, fit.data, bad;
-                               agp_conditional = true, rng = rng, refit_kwargs...)
-        end
-        push!(lpd_cols, e); push!(kcols, res.pareto_k); push!(refits, bad)
+        push!(lpd_cols, copy(res.elpd_i)); push!(kcols, res.pareto_k)
+        push!(refits, refit ? findall(>(k_threshold), res.pareto_k) : Int[])
         dr, n = _planet_draws(fit; rng = rng)
         push!(draws, dr); push!(ndr, n)
+        push!(fits, (; chains = fit.chains, params = fit.params, data = fit.data))
         output_dir === nothing || write_loo_pointwise(joinpath(output_dir, "loo_" * labels[j]), res, fit.data)
+    end
+    # Exact refits per bad point while they are few; past `max_refits` in any fit
+    # (a joint activity GP can leave most points above the threshold), every fit
+    # is scored by `n_folds`-fold cross-validation on the same folds instead, so
+    # the stacking compares like with like.
+    method = _lpd_plan(refits, refit, max_refits)
+    if method == "kfold"
+        folds = kfold_folds(length(y_ref), n_folds; rng = rng)
+        for (j, f) in enumerate(fits)
+            @info "model_average: $(labels[j]): $(n_folds)-fold cross-validation ($(length(refits[j])) points above k̂ = $k_threshold)"
+            lpd_cols[j] = kfold_lpd(f.chains, f.params, f.data, folds;
+                                    agp_conditional = true, rng = rng, refit_kwargs...)
+        end
+    elseif method == "psis+refit"
+        for (j, f) in enumerate(fits)
+            isempty(refits[j]) && continue
+            @info "model_average: $(labels[j]): exact refits of $(length(refits[j])) points"
+            lpd_cols[j][refits[j]] = loo_refit(f.chains, f.params, f.data, refits[j];
+                                               agp_conditional = true, rng = rng, refit_kwargs...)
+        end
     end
     lpd = reduce(hcat, lpd_cols); kmat = reduce(hcat, kcols)
     if log_z_offset !== nothing
@@ -453,7 +536,7 @@ function model_average(configs::AbstractVector{<:AbstractString};
         Dict{String, Vector{Float64}}(p => [draws[k][p][i] for (k, i) in idx] for p in q)
     end
     r = ModelAverageResult(collect(String.(labels)), lz, lzse, evk, bma, stk, lpd, kmat,
-                           refits, draws, mix(bma.w), mix(stk.w))
+                           refits, method, draws, mix(bma.w), mix(stk.w))
     output_dir === nothing || _write_model_average(output_dir, r)
     return r
 end
@@ -466,7 +549,7 @@ function _write_model_average(dir::AbstractString, r::ModelAverageResult)
         "bma" => nt(r.bma), "stacking" => nt(r.stacking),
         "pareto_k_max" => vec(maximum(r.pareto_k; dims = 1)),
         "pareto_k_gt_0p7" => vec(count(>(0.7), r.pareto_k; dims = 1)),
-        "refit_points" => r.refit_points, "n_points" => size(r.lpd, 1),
+        "refit_points" => r.refit_points, "lpd_method" => r.lpd_method, "n_points" => size(r.lpd, 1),
         "elpd_loo" => vec(sum(r.lpd; dims = 1)))
     open(joinpath(dir, "model_average.json"), "w") do io
         JSON3.pretty(io, js)

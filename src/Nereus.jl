@@ -402,7 +402,7 @@ export
     DetectabilityResult, detectability, plot_detectability,
     # PSIS-LOO / WAIC
     LooResult, compute_loo,
-    bma_weights, stacking_weights, mixture_indices, loo_refit, write_loo_pointwise,
+    bma_weights, stacking_weights, mixture_indices, loo_refit, kfold_lpd, kfold_folds, write_loo_pointwise,
     load_fit, fit_planet_draws, model_average, ModelAverageResult, plot_model_average,
     # Post-fit health guard
     FitHealthCheck, FitHealthReport, assess_fit,
