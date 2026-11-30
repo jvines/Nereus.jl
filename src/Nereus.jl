@@ -44,6 +44,7 @@ include("astrometry/data.jl")  # RelAstromData, HGCAData (no deps; needed by Dat
 include("tomography_data.jl") # TomoNight (needed by Data)
 include("transit_times_data.jl") # TransitTimeSet (needed by Data)
 include("ccf_data.jl")       # CCFSet, CCFComponent, CCFIndices (needed by Data and the layout)
+include("indicator_smooth.jl") # QP-GP smooth + analytic derivative of an activity indicator (ActivityDecorrelation)
 include("data.jl")           # Data struct (no deps on model.jl)
 include("noise/types.jl")    # abstract types + concrete structs
 include("model.jl")          # ParamsConfig, ParamsLayout, Params (needs Data for constructor)
@@ -118,6 +119,7 @@ include("samplers/period_jump.jl") # informed starts + periodogram period jumps 
 include("samplers/lambda_slide.jl") # (Mo, ω) → (Mo+δ, ω−δ) slide along the mean-longitude ridge
 include("samplers/ladder_history.jl") # per-step T / swap rate / swap mean distance of a PT ensemble run
 include("samplers/burnin_hold.jl") # parameters the PT ensembles hold at a value early in burn-in
+include("samplers/ladder_adapt.jl") # adaptive PT ladders (barrier, Vousden)
 include("samplers/pt_emcee.jl") # parallel-tempered ensemble (Vousden+ 2016)
 include("samplers/burnin_extend.jl") # burn-in that runs on while the cold rung is split (extend_burnin)
 include("samplers/burnin_trim.jl") # walkers still settling during the recorded run, and the trim (trim_burnin)
@@ -176,12 +178,14 @@ include("ttv_nbody_full.jl")       # full ODE backend via NbodyGradient.jl
 include("sampler_diagnostics.jl") # per-engine run health, persisted into every summary
 include("transdim/k_report.jl")   # planet-count reporting: prior on k, ln B, mixture evidence, occupancy health
 include("run_reporting.jl")       # one convergence verdict, evidence reliability, trans-dim block (shared by run_job and fit_*)
+include("diagnostics/model_stats.jl")  # ln L_max, k, n, BIC, AIC, χ² per channel, ln Z (run_info.model_stats)
 include("engines_registry.jl")   # the ONE sampler registry; api.jl and runner.jl derive from it
 include("provenance.jl")           # summary.json provenance: engine, version, priors
 include("runner.jl")               # JSON/dict-driven batch entry point
 include("runner_obliquity.jl")     # run_job: RM-night and line-profile data blocks, model.obliquity
 include("api.jl")                  # split-by-functionality public API (fit_*)
 include("features.jl")             # capability registry behind the API
+include("model_average.jl")        # BMA and stacking over fits that differ in the noise model
 
 # Public API — everything else lives in submodules or is internal.
 export
@@ -293,7 +297,7 @@ export
     ParamStats,
     summarize_fitted, summarize_derived,
     print_results, save_results,
-    compute_model_stats,
+    compute_model_stats, model_log_likelihood,
     print_transdim_summary, save_transdim_summary,
     print_ess_rhat,
     polynomial_stein_discrepancy, psd_bootstrap_test, print_psd,
@@ -399,6 +403,8 @@ export
     DetectabilityResult, detectability, plot_detectability,
     # PSIS-LOO / WAIC
     LooResult, compute_loo,
+    bma_weights, stacking_weights, mixture_indices, loo_refit, kfold_lpd, kfold_folds, write_loo_pointwise,
+    load_fit, fit_planet_draws, model_average, ModelAverageResult, plot_model_average,
     # Post-fit health guard
     FitHealthCheck, FitHealthReport, assess_fit,
     # Label-switching (slot-permutation) diagnostic

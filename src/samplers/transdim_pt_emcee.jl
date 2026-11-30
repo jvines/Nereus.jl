@@ -612,7 +612,26 @@ selection on planet count.
 - `inclusion_prior::Float64 = 0.5` — Bernoulli prior P(γ_k = 1).
 - `moms_init_scale::Float64 = 1.0` — initial scale multiplier for the
   MoMS Gaussian RW proposal in active-component dimensions.
-- `informed_birth_fraction::Float64 = 0.5` — fraction of births that use a
+- `likelihood_off::Bool = false` — a check of the sampler, not a fit: every
+  likelihood evaluation returns 0 (or -Inf where the state cannot be scored),
+  while every move, the β ladder and its gates run as in a fit. The cold chain
+  must then sample the prior, so its planet-set and noise-state occupancies and
+  every active slot's marginals are known exactly. Unlike a ladder at β = 0, the
+  data-informed births (gated on β > 0.3) and every cold-side move are
+  exercised. `test/test_transdim_likelihood_off.jl` runs it.
+- Planet births and deaths use `td.birth_strategies` with `td.birth_weights`:
+  `InformedBirth`/`JointInformedBirth` are the data-informed births below,
+  `PriorBirth` draws from the prior and `MoMSBirth` is the native MoMS Gaussian
+  RW (`DonorBirth` needs a population and is refused). Each strategy's birth
+  pairs with its own death, and the strategy is drawn with the same weights for
+  both, so each pair keeps detailed balance. Informed births run only at
+  β > 0.3 (below); on hotter rungs their weight goes to the other strategies,
+  or to MoMS if there are none. These fields used to be ignored: every run drew
+  MoMS or informed births half and half whatever the config said.
+- `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
+  informed share of `td.birth_weights` (the rest then goes to the config's
+  other strategies, or to MoMS). `nothing` keeps the config's weights.
+  The informed births are a
   data-informed proposal (`JointInformedBirth`: BLS photometry peaks + RV
   Lomb-Scargle, with depth→radius→mass→K and BLS-t0 anchoring; auto-falls back
   to RV-only `InformedBirth` when there is no photometry) instead of the native
@@ -693,9 +712,21 @@ selection on planet count.
   temps DENSIFIES the cold end (closing the cold-rung swap gap) rather than
   pushing T_max ever hotter. Ignored when `betas` is supplied.
 - `adapt_ladder::Bool = true` — equalise swap acceptance across the ladder
-  during burn-in (Vousden+ 2016), holding β₁ = 1 and β_end = `beta_min` fixed
-  and stopping at `n_burnin`, so the recorded chain and the evidence both run
-  on one frozen ladder. On by default since 2026-09-23; `sample_pt_hmc` has
+  during burn-in, holding β₁ = 1 and β_end = `beta_min` fixed and stopping at
+  `n_burnin`, so the recorded chain and the evidence both run on one frozen
+  ladder. Every `ladder_adapt_window` steps the acceptances counted over the
+  window move the rungs. `ladder_adapt_method = :barrier` (default since
+  2026-11-29) puts them at equal steps of the cumulative swap rejection (Syed+
+  2022); `:vousden` is the Vousden+ 2016 update with gain
+  `ladder_adapt_K / (t / window + ladder_adapt_ν0)`, which cannot move rungs
+  inside a run of pairs that all swap at ≈ 0: on the WASP-18 b noise menu the
+  five coldest pairs swapped at 0.000 while every rung stayed within 0.3% of
+  the geometric start. If a pair still swaps below 0.2 at the end of burn-in,
+  a warning gives the number of rungs the measured barrier needs, or, when the
+  barrier sits in one gap or in a crowded run of starved pairs, says it is a
+  phase transition at β ≈ β_x (a jump in log L between states, such as a joint
+  transit fit losing the transit on the hot rungs) that more rungs will not
+  bridge, and to raise `beta_min` above β_x when no evidence is needed. On by default since 2026-09-23; `sample_pt_hmc` has
   defaulted it on all along. The static geometric ladder misallocates itself
   badly on a needle-like RV likelihood: measured on the easy 12.3 d target at
   n_temps = 16, beta_min = 1e-4, swap acceptance was 0.138 across
@@ -811,13 +842,50 @@ selection on planet count.
   Same-mode planet slots share one window per angle, unified at the start when
   an earlier fit on the same target left them apart.
 """
+# The planet-birth mixture of `td`: (blind strategies, their normalised
+# weights, informed share). Informed = InformedBirth/JointInformedBirth (both run
+# as JointInformedBirth, which falls back to the RV-only birth without
+# photometry); MoMSBirth stands for the sampler's own MoMS strategy, so it is
+# kept as the type. `frac` overrides the informed share.
+function _td_birth_mix(td, frac)
+    blind = Any[]; w = Float64[]; winf = 0.0
+    for (s, wi) in zip(td.birth_strategies, td.birth_weights)
+        if s isa Union{InformedBirth, JointInformedBirth}
+            winf += wi
+        elseif s isa Union{PriorBirth, MoMSBirth}
+            push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
+        else
+            throw(ArgumentError("transdim_pt_emcee: birth strategy " *
+                "$(typeof(s)) is not supported (PriorBirth, MoMSBirth, " *
+                "InformedBirth, JointInformedBirth)"))
+        end
+    end
+    tot = winf + sum(w; init = 0.0)
+    f = frac === nothing ? (tot > 0 ? winf / tot : 0.0) : Float64(frac)
+    0.0 <= f <= 1.0 || throw(ArgumentError("informed_birth_fraction must be in [0, 1]; got $f"))
+    w = isempty(w) ? w : w ./ sum(w)
+    return (blind, w, f)
+end
+
+# One blind strategy by weight; MoMS (the sampler's `moms`) when the config
+# lists none, or when it lists MoMSBirth.
+function _pick_blind_birth(blind, w, moms, rng)
+    isempty(blind) && return moms
+    s = blind[length(blind) == 1 ? 1 : something(findfirst(>=(rand(rng)), cumsum(w)), length(w))]
+    return s === MoMSBirth ? moms : s
+end
+
+# `likelihood_off`: a scored state counts 0; an unscorable one stays -Inf.
+_ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
+
 function sample_transdim_pt_emcee(
     target::NereusTarget,
     data::Data;
     td::TransDimConfig,
     inclusion_prior::Real = 0.5,
     moms_init_scale::Real = 1.0,
-    informed_birth_fraction::Real = 0.5,
+    informed_birth_fraction::Union{Nothing,Real} = nothing,
+    likelihood_off::Bool = false,
     target_birth_accept::Real = 0.234,
     n_birth_refine::Int = 0,
     n_birth_tries::Int = 1,
@@ -850,6 +918,7 @@ function sample_transdim_pt_emcee(
     ladder_adapt_window::Int = 50,
     ladder_adapt_ν0::Real = 10.0,
     ladder_adapt_K::Real = 1.0,
+    ladder_adapt_method::Symbol = :barrier,
     untemper_transit::Bool = false,
     prune_stranded::Bool = true,
     extend_burnin::Bool = false,
@@ -893,12 +962,17 @@ function sample_transdim_pt_emcee(
         "lambda_slide_sigma must be positive; got $lambda_slide_sigma"))
     inclusion_prior         = Float64(inclusion_prior)
     moms_init_scale         = Float64(moms_init_scale)
-    informed_birth_fraction = Float64(informed_birth_fraction)
+    # Birth strategies from the config: the informed share and the blind
+    # strategies with their weights (`_td_birth_mix`).
+    blind_births, blind_w, informed_birth_fraction =
+        _td_birth_mix(td, informed_birth_fraction)
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
     p_de                    = _de_check(de_move)
     ladder_adapt_ν0         = Float64(ladder_adapt_ν0)
     ladder_adapt_K          = Float64(ladder_adapt_K)
+    ladder_adapt_method in _LADDER_ADAPT_METHODS || throw(ArgumentError(
+        "transdim_pt_emcee: ladder_adapt_method must be one of $(_LADDER_ADAPT_METHODS)"))
 
     # UNTEMPERED TRANSIT — legitimate ONLY when the transit likelihood is
     # INVARIANT across the models being selected among. The noise menu is all
@@ -982,7 +1056,8 @@ function sample_transdim_pt_emcee(
                         sampler = "transdim_pt_emcee")
     ck_fp = run_fingerprint(params, data; n_temps, n_walkers = n_walkers_eff,
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
-        ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
+        ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K,
+        ladder_adapt_method = String(ladder_adapt_method), untemper_transit,
         prune_stranded, node_flip, lambda_slide, lambda_slide_sigma,
         td = (planets = td.planets, noise = td.noise, max_kplanet = td.max_kplanet,
               toggleable = Int[menu_pos(nm) for nm in td.toggleable],
@@ -990,6 +1065,7 @@ function sample_transdim_pt_emcee(
                            for g in td.noise_exclusion_groups],
               transdim_fraction = td.transdim_fraction),
         inclusion_prior, moms_init_scale, informed_birth_fraction,
+        birth_mix = (string.(blind_births), blind_w),
         target_birth_accept, n_birth_refine, n_birth_tries, n_noise_bridge,
         n_noise_relax, noise_swap, noise_swap_rate = Float64(noise_swap_rate),
         ((noise_state_swap && noise_swap && td.noise && !isempty(td.noise_exclusion_groups)) ?
@@ -997,7 +1073,8 @@ function sample_transdim_pt_emcee(
                noise_state_inflate = Float64(noise_state_inflate),
                noise_state_share = Float64(noise_state_share), noise_state_tries,
                noise_state_seed_steps) : (;))...,
-        _burnin_hold_fp(hold, params)..., _de_fp(p_de)...)
+        _burnin_hold_fp(hold, params)..., _de_fp(p_de)...,
+        (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
@@ -1417,6 +1494,7 @@ function sample_transdim_pt_emcee(
         # The residual maps (Doppler tomography) are data: tempered with the RV.
         ll_rv = rv_log_likelihood(theta, data, wb) + tomogram_log_likelihood(theta, data, wb)
         ll_tr = transit_log_likelihood(theta, data, wb)
+        likelihood_off && ((ll_rv, ll_tr) = (_ll_off(ll_rv), _ll_off(ll_tr)))
         # UNTEMPERED TRANSIT (see `untemper_transit`): fold the transit term into
         # the untempered reference, so the tempered path is
         #     π_β ∝ prior · L_transit · L_RV^β
@@ -1439,6 +1517,7 @@ function sample_transdim_pt_emcee(
         ll_rv = rv_log_likelihood(th, data, thread_ws[slot]) +
                 tomogram_log_likelihood(th, data, thread_ws[slot])
         ll_tr = transit_log_likelihood(th, data, thread_ws[slot])
+        likelihood_off && ((ll_rv, ll_tr) = (_ll_off(ll_rv), _ll_off(ll_tr)))
         return untemper_transit ? (lp0 + ll_tr, ll_rv) : (lp0, ll_rv + ll_tr)
     end
 
@@ -1720,6 +1799,8 @@ function sample_transdim_pt_emcee(
     # Ladder history, as in sample_pt_emcee (src/samplers/ladder_history.jl).
     β_hist    = Matrix{Float64}(undef, n_steps, n_temps)
     swap_hist = zeros(Float64, n_steps, n_temps - 1)
+    lad_acc  = zeros(Int, n_temps - 1)   # swap counts since the last ladder update
+    lad_prop = zeros(Int, n_temps - 1)
     smd_hist  = zeros(Float64, n_steps, n_temps - 1)
     smd_scale = _swap_distance_scale(layout.unfrozen_priors, flat_shift)
     n_done    = 0
@@ -2546,7 +2627,8 @@ function sample_transdim_pt_emcee(
                 # kernels, so detailed balance within each temp is unaffected.
                 use_informed = informed_birth_fraction > 0.0 && βs[t] > 0.3 &&
                                 rand(trng) < informed_birth_fraction
-                chosen_strategy = use_informed ? JointInformedBirth() : strategy
+                chosen_strategy = use_informed ? JointInformedBirth() :
+                    _pick_blind_birth(blind_births, blind_w, strategy, trng)
                 # A death's reverse density can fill the entry of the state it
                 # leads to, so those keys are recorded as well.
                 if track_informed && use_informed
@@ -2783,6 +2865,8 @@ function sample_transdim_pt_emcee(
             a[] = v::Int
         end
         β_hist[1:step0, :] .= ck.β_hist; swap_hist[1:step0, :] .= ck.swap_hist
+        # swap counts of the ladder window in progress (absent in older checkpoints)
+        hasproperty(ck, :lad_acc) && (lad_acc .= ck.lad_acc; lad_prop .= ck.lad_prop)
         smd_hist[1:step0, :] .= ck.smd_hist
         keep_idx = ck.keep_idx::Int
         samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
@@ -2958,24 +3042,26 @@ function sample_transdim_pt_emcee(
         end
         _np_chk("ptswap", step)
 
-        # Vousden+ 2016 adaptive ladder (matches sample_pt_emcee block).
-        if adapt_ladder && step <= n_burnin && step % ladder_adapt_window == 0 &&
-           n_temps >= 3
-            γt = ladder_adapt_K / ((step / ladder_adapt_window) + ladder_adapt_ν0)
-            T = 1.0 ./ βs
-            α = [window_props[i] > 0 ? window_accs[i] / window_props[i] : 0.0
-                  for i in 1:(n_temps - 1)]
-            for i in 2:(n_temps - 1)
-                spacing = T[i] - T[i - 1]
-                T[i] = T[i - 1] + spacing * exp(γt * (α[i - 1] - α[i]))
+        # Adaptive ladder, burn-in only (src/samplers/ladder_adapt.jl). The
+        # acceptances are counted over the whole adaptation window, not the
+        # last step alone. `:barrier` (default) puts the rungs at equal steps
+        # of the cumulative swap rejection; `:vousden` is the Vousden+ 2016
+        # update, which cannot move rungs inside a run of pairs that all
+        # swap at ≈ 0.
+        if adapt_ladder && n_temps >= 3 && step <= n_burnin
+            lad_acc  .+= window_accs
+            lad_prop .+= window_props
+            if step % ladder_adapt_window == 0 || step == n_burnin
+                α = [lad_prop[i] > 0 ? lad_acc[i] / lad_prop[i] : 0.0 for i in 1:(n_temps - 1)]
+                if step == n_burnin
+                    msg = _ladder_end_message(βs, α, n_temps)
+                    msg === nothing || @warn "transdim_pt_emcee: " * msg
+                end
+                βs .= ladder_adapt_method === :barrier ? _ladder_barrier(βs, α) :
+                      _ladder_vousden(βs, α, ladder_adapt_K /
+                                      ((step / ladder_adapt_window) + ladder_adapt_ν0))
+                fill!(lad_acc, 0); fill!(lad_prop, 0)
             end
-            for i in 2:(n_temps - 1)
-                T[i] = max(T[i], T[i - 1] + 1e-6)
-            end
-            new_betas = 1.0 ./ T
-            new_betas[1] = βs[1]
-            new_betas[end] = βs[end]
-            βs .= new_betas
         end
         β_hist[step, :] .= βs
         n_done = step
@@ -3118,9 +3204,9 @@ function sample_transdim_pt_emcee(
                               # the DE move's at β = 1, when it is on
                               (p_de > 0 ? (:β1_de => round(de_accepted[1] /
                                   max(de_proposed[1], 1), digits = 3),) : ())...,
-                              :td_acc => round(td_rate, digits=3),
-                              :td_n => td_acc,
-                              :ntd_n => sum(accept_noise_transdim),
+                              _td_progress_fields(td.planets, td.noise, td_rate, td_acc,
+                                                  accept_noise_transdim,
+                                                  propose_noise_transdim)...,
                               :Rhat => rhat_str,    # mean/worst over the gating set
                               :ESS => ess_str,      # mean(bulk)/worst(tail)
                               :nevals => n_evals_atomic[]))
@@ -3159,6 +3245,7 @@ function sample_transdim_pt_emcee(
                 swap_diag = Int[a[] for a in (pswap_prop, pswap_acc, pn_prop, pn_acc,
                                                np_prop, np_acc)],
                 β_hist = β_hist[1:step, :], swap_hist = swap_hist[1:step, :],
+                lad_acc = copy(lad_acc), lad_prop = copy(lad_prop),
                 smd_hist = smd_hist[1:step, :], keep_idx,
                 samples = samples[1:keep_idx, :], lp_samples = lp_samples[1:keep_idx],
                 evidence = evidence_acc, windows = circular_windows(params),
@@ -3329,4 +3416,22 @@ function sample_transdim_pt_emcee(
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
     )
+end
+
+
+# Trans-dim fields of the progress line. Planet moves (`td_acc` rate, `td_n`
+# accepted) only when the run toggles planets; noise switches as the β = 1
+# acceptance rate and count (`ntd_acc1`, `ntd_n1`) and the count over all rungs
+# (`ntd_n`) when it toggles noise. A noise-only run used to show `td_acc=0`,
+# the planet counter at 0/0, which read as a frozen menu (WASP-18 b, 2026-11-29).
+function _td_progress_fields(planets::Bool, noise::Bool, td_rate, td_acc,
+                             acc_noise::AbstractVector{<:Integer},
+                             prop_noise::AbstractVector{<:Integer})
+    f = Pair{Symbol,Any}[]
+    planets && append!(f, [:td_acc => round(td_rate, digits = 3), :td_n => td_acc])
+    if noise
+        append!(f, [:ntd_acc1 => round(acc_noise[1] / max(prop_noise[1], 1), digits = 4),
+                    :ntd_n1 => acc_noise[1], :ntd_n => sum(acc_noise)])
+    end
+    return Tuple(f)
 end

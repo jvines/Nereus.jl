@@ -1148,9 +1148,39 @@ evaluates packed priors only for active slots.
 """
 function _log_prior_transdim(theta::Theta{T}) where {T}
     layout = theta.params.layout
-    td = theta.td
     packed = layout.packed_priors
+    skip_slots = _inactive_td_slots(theta)
 
+    # Evaluate priors, skipping inactive slots
+    total = zero(T)
+    unfrozen_idx = layout.unfrozen_idx
+    @inbounds for i in eachindex(unfrozen_idx)
+        slot = unfrozen_idx[i]
+        slot in skip_slots && continue
+        x = theta.values[slot]
+        tid = packed.type_ids[i]
+        lp = eval_packed_logpdf(x, packed, i)
+        if !isfinite(lp)
+            return convert(T, -Inf)
+        end
+        total += lp
+    end
+    return total
+end
+
+"""
+    _inactive_td_slots(theta) -> Set{Int}
+
+The theta slots of the parameters a trans-dim state switches off: those of
+every inactive planet slot and every inactive noise model. Empty for a
+fixed-dimension `theta`. The one definition of the parameters a draw's model
+does not have: `_log_prior_transdim` leaves them out of the prior and
+`model_stats` out of the free-parameter count `k`.
+"""
+function _inactive_td_slots(theta::Theta)
+    layout = theta.params.layout
+    td = theta.td
+    td === nothing && return Set{Int}()
     # Build set of theta-slot indices to skip (inactive planets)
     skip_slots = Set{Int}()
     for k in 1:length(td.planet_active)
@@ -1185,21 +1215,7 @@ function _log_prior_transdim(theta::Theta{T}) where {T}
         end
     end
 
-    # Evaluate priors, skipping inactive slots
-    total = zero(T)
-    unfrozen_idx = layout.unfrozen_idx
-    @inbounds for i in eachindex(unfrozen_idx)
-        slot = unfrozen_idx[i]
-        slot in skip_slots && continue
-        x = theta.values[slot]
-        tid = packed.type_ids[i]
-        lp = eval_packed_logpdf(x, packed, i)
-        if !isfinite(lp)
-            return convert(T, -Inf)
-        end
-        total += lp
-    end
-    return total
+    return skip_slots
 end
 
 """

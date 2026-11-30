@@ -102,6 +102,8 @@ const TEST_UNITS = [
     (name = "test_ppc.jl", seconds = 17, files = ["test_ppc.jl"]),
     (name = "test_detection_limits.jl", seconds = 86, files = ["test_detection_limits.jl"]),
     (name = "test_loo.jl", seconds = 12, files = ["test_loo.jl"]),
+    (name = "test_model_average.jl", seconds = 120, files = ["test_model_average.jl"]),
+    (name = "test_model_stats.jl", seconds = 30, files = ["test_model_stats.jl"]),
     (name = "test_fit_health.jl", seconds = 7, files = ["test_fit_health.jl"]),
     (name = "test_fit_health_run.jl", seconds = 5, files = ["test_fit_health_run.jl"]),
     (name = "test_prior_dicts.jl", seconds = 2, files = ["test_prior_dicts.jl"]),
@@ -186,6 +188,7 @@ const TEST_UNITS = [
     (name = "test_nightly_closed_form.jl", seconds = 4, files = ["test_nightly_closed_form.jl"]),
     (name = "test_harmonic_factor_index.jl", seconds = 1, files = ["test_harmonic_factor_index.jl"]),
     (name = "test_harmonic_external.jl", seconds = 0, files = ["test_harmonic_external.jl"]),
+    (name = "test_phot_gp_timescales.jl", seconds = 0, files = ["test_phot_gp_timescales.jl"]),
     (name = "test_transdim_caches.jl", seconds = 1, files = ["test_transdim_caches.jl"]),
     (name = "test_birth_death_reversibility.jl", seconds = 0, files = ["test_birth_death_reversibility.jl"]),
     (name = "test_derived_angular.jl", seconds = 4, files = ["test_derived_angular.jl"]),
@@ -216,6 +219,8 @@ const TEST_UNITS = [
     (name = "test_postfit_diagnostics.jl", seconds = 5, files = ["test_postfit_diagnostics.jl"]),
     # Prior-only occupancy follows the documented prior on k (1/k!, slab fraction).
     (name = "test_transdim_prior_only.jl", seconds = 60, files = ["test_transdim_prior_only.jl"]),
+    (name = "test_transdim_likelihood_off.jl", seconds = 300, files = ["test_transdim_likelihood_off.jl"]),
+    (name = "test_ladder_adapt.jl", seconds = 30, files = ["test_ladder_adapt.jl"]),
     # Planet-count report, one convergence verdict, evidence reliability flag.
     (name = "test_transdim_k_report.jl", seconds = 120, files = ["test_transdim_k_report.jl"]),
     # run_job's and fit_*'s post-fit stage lines and timings.
@@ -263,6 +268,7 @@ const TEST_UNITS = [
     (name = "test_pm_fold_rv_only_slot.jl", seconds = 13, files = ["test_pm_fold_rv_only_slot.jl"]),
     (name = "test_pm_fold_ylims_alpha.jl", seconds = 20, files = ["test_pm_fold_ylims_alpha.jl"]),
     (name = "test_activity_corr_plot.jl", seconds = 25, files = ["test_activity_corr_plot.jl"]),
+    (name = "test_activity_phase.jl", seconds = 40, files = ["test_activity_phase.jl"]),
     (name = "test_plot_trace_thinning.jl", seconds = 2, files = ["test_plot_trace_thinning.jl"]),
     (name = "test_plot_posteriors_thinning.jl", seconds = 3, files = ["test_plot_posteriors_thinning.jl"]),
     # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws.

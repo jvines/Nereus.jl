@@ -199,11 +199,11 @@ end
 Save results to files matching astroEMPEROR naming convention:
 - `{starname}_k{kplanet}_fitted_best_fit.dat`
 - `{starname}_k{kplanet}_derived_best_fit.dat`
-- `{starname}_k{kplanet}_run_stats.dat`
+- `{starname}_k{kplanet}_run_stats.dat` (the `compute_model_stats` block)
 """
 function save_results(fitted_stats::Vector{Pair{String, ParamStats}},
                        derived_stats::Vector{Pair{String, ParamStats}},
-                       model_stats::Dict{String, Float64},
+                       model_stats::AbstractDict,
                        path::String;
                        starname::String, kplanet::Int)
     prefix = joinpath(path, "$(starname)_k$(kplanet)")
@@ -224,88 +224,42 @@ function _save_stats_file(filepath::String, stats::Vector{Pair{String, ParamStat
     end
 end
 
-function _save_run_stats_file(filepath::String, stats::Dict{String, Float64})
-    # Ordered keys matching astroEMPEROR
-    key_order = ["RV RMS", "RV WRMS", "PM RMS", "RV Chi2", "RV Red Chi2",
-                 "PM Chi2", "PM Red Chi2", "BIC", "AIC",
-                 "POSTERIOR", "EVIDENCE"]
+# The model_stats block (`compute_model_stats`) as a plain-text table: the
+# headline statistics, then one row per data channel.
+function _save_run_stats_file(filepath::String, ms::AbstractDict)
+    num(x; d = 4) = x === nothing ? "n/a" : x isa Integer ? string(x) :
+                    x isa Real ? string(round(Float64(x); digits = d)) : string(x)
+    reasons = get(ms, "reasons", Dict{String, Any}())
     open(filepath, "w") do f
-        @printf(f, "%-16s  %16s\n", "Criteria", "This Run")
-        for k in key_order
-            haskey(stats, k) || continue
-            @printf(f, "%-16s  %16.4f\n", k, stats[k])
+        @printf(f, "%-24s  %18s\n", "Criteria", "This Run")
+        for (label, key) in (("ln L_max", "ln_L_max"), ("k", "k"), ("n", "n"),
+                             ("BIC", "BIC"), ("AIC", "AIC"), ("Chi2", "chi2"),
+                             ("dof", "dof"), ("Red Chi2", "red_chi2"),
+                             ("ln Z", "ln_Z"), ("ln Z err", "ln_Z_err"))
+            haskey(ms, key) || haskey(reasons, key) || continue
+            @printf(f, "%-24s  %18s\n", label, num(get(ms, key, nothing)))
         end
+        haskey(ms, "evidence_reliable") &&
+            @printf(f, "%-24s  %18s\n", "Evidence reliable",
+                    string(something(ms["evidence_reliable"], "not assessed")))
+        ch = get(ms, "channels", Dict{String, Any}())
+        if !isempty(ch)
+            println(f)
+            @printf(f, "%-24s  %10s  %14s  %10s  %10s\n",
+                    "Channel", "n", "Chi2", "dof", "Red Chi2")
+            for nm in sort!(collect(keys(ch)))
+                c = ch[nm]
+                @printf(f, "%-24s  %10s  %14s  %10s  %10s\n", nm, num(c["n"]; d = 1),
+                        num(c["chi2"]), num(get(c, "dof", nothing); d = 1),
+                        num(c["red_chi2"]))
+            end
+        end
+        notes = vcat(["# $q: $(reasons[q])" for q in sort!(collect(keys(reasons)))],
+                     ["# $nm: $(ch[nm]["reason"])" for nm in sort!(collect(keys(ch)))
+                      if haskey(ch[nm], "reason")])
+        isempty(notes) || (println(f); foreach(l -> println(f, l), notes))
     end
-end
-
-# =====================================================================
-# compute_model_stats
-# =====================================================================
-
-"""
-    compute_model_stats(chains, data, params;
-                         log_evidence=nothing, log_L_max=nothing)
-
-Compute model comparison statistics from posterior chains.
-
-Evaluates the model at the best-fit draw -- the max-lp sample of the winning
-model (modal planet count, its live slots and noise configuration; see
-`_winning_draw_idx`), with that draw's trans-dim active set -- and computes:
-- RV RMS, weighted RMS, Chi2, reduced Chi2
-- PM RMS, Chi2, reduced Chi2 (if photometry present)
-- BIC, AIC (requires `log_L_max`)
-- log-evidence (passed through from sampler)
-
-Returns a `Dict{String, Float64}`.
-"""
-function compute_model_stats(chains, data::Data, params::Params;
-                              log_evidence::Union{Nothing, Float64}=nothing,
-                              log_L_max::Union{Nothing, Float64}=nothing)
-    stats = Dict{String, Float64}()
-    ndim = length(params.layout.unfrozen_idx)
-    n_rv_obs = n_rv(data)
-    n_pm_obs = n_phot(data)
-    ndat = n_rv_obs + n_pm_obs
-
-    # --- The best-fit draw of the winning model ---
-    # Not per-parameter medians with `set_n_p!(modal)`: medians are not a model
-    # on the posterior ridge, and `n_p` switches on slots 1:modal -- a parked
-    # slot after a death mid-list, while the live one is left out.
-    theta = _theta_best_lp(chains, params; active_idx = _winning_draw_idx(chains, params))
-
-    # --- RV diagnostics ---
-    if n_rv_obs > 0
-        preds, vars = rv_predictions(theta, data)
-        residuals = data.rv .- preds
-
-        # RMS (unweighted)
-        rms = sqrt(sum(residuals .^ 2) / n_rv_obs)
-        stats["RV RMS"] = rms
-
-        # Weighted RMS = sqrt(sum(r^2/var) / sum(1/var))
-        inv_var = 1.0 ./ vars
-        wrms = sqrt(sum(residuals .^ 2 .* inv_var) / sum(inv_var))
-        stats["RV WRMS"] = wrms
-
-        # Chi-squared
-        chi2 = sum(residuals .^ 2 ./ vars)
-        dof = max(n_rv_obs - ndim, 1)
-        stats["RV Chi2"] = chi2
-        stats["RV Red Chi2"] = chi2 / dof
-    end
-
-    # --- BIC / AIC ---
-    if log_L_max !== nothing
-        stats["BIC"] = ndim * log(ndat) - 2.0 * log_L_max
-        stats["AIC"] = 2.0 * ndim - 2.0 * log_L_max
-    end
-
-    # --- Evidence ---
-    if log_evidence !== nothing
-        stats["EVIDENCE"] = log_evidence
-    end
-
-    return stats
+    return filepath
 end
 
 # =====================================================================

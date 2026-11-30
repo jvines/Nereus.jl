@@ -623,8 +623,35 @@ function _default_noise_priors!(dic, m::ActivityDecorrelation,
     _rvsc_all() = max(_mad_scatter(data.rv), 1.0)
     _bound(vals, sc) = (isc = _mad_scatter(filter(isfinite, vals)); κ * sc / (isc > 0 ? isc : 1.0))
     _bound_inst(vals, iidx) = _bound(vals[data.rv_inst .== iidx], _rvsc(iidx))
-    dv(ind) = (isdefined(data, :indicator_derivs) && haskey(data.indicator_derivs, ind)) ?
+    dv(ind) = m.derivative_method === :gp ? _ad_smooth(data, m, ind).deriv_fb :
+              (isdefined(data, :indicator_derivs) && haskey(data.indicator_derivs, ind)) ?
               data.indicator_derivs[ind] : data.indicators[ind]
+    # Phase term (a, b) = (C cos φ, C sin φ): independent Normal(0, s) on each
+    # makes the prior on φ uniform (to the 8σ truncation) and C Rayleigh; s = b/√3 gives each
+    # coefficient the variance of the zero-lag C's Uniform(-b, b).
+    _phase_prior(bd) = (s = bd / sqrt(3.0); NormalPrior(0.0, s, -8s, 8s))   # 8σ walls: finite bounds, 1e-15 of the mass
+    _sc(vals) = (isc = _mad_scatter(filter(isfinite, vals)); isc > 0 ? isc : 1.0)
+    if m.phase
+        for ind in m.indicators
+            haskey(data.indicators, ind) || continue
+            sm = _ad_smooth(data, m, ind)
+            if m.per_instrument
+                for (ins_idx, ins) in enumerate(instruments.rv_names)
+                    (ins_idx <= length(sm.tau_s) && isfinite(sm.tau_s[ins_idx])) || continue
+                    msk = data.rv_inst .== ins_idx
+                    # τ_s·dÎ/dt has the amplitude of Î by construction: one bound
+                    bd = κ * _rvsc(ins_idx) / _sc(sm.value[msk])
+                    dic["Ccos_$(ind)_$(ins)$suf"] = _phase_prior(bd)
+                    dic["Csin_$(ind)_$(ins)$suf"] = _phase_prior(bd)
+                end
+            else
+                bd = κ * _rvsc_all() / _sc(sm.value)
+                dic["Ccos_$(ind)$suf"] = _phase_prior(bd)
+                dic["Csin_$(ind)$suf"] = _phase_prior(bd)
+            end
+        end
+        return
+    end
     if m.per_instrument
         for (ins_idx, ins) in enumerate(instruments.rv_names)
             for ind in m.indicators
@@ -786,6 +813,10 @@ function _default_noise_priors!(dic, m::ARModel,
     end
 end
 
+# Shortest time scale (days) a photometric GP may take: 1/ω0 of an SHO with a
+# 0.1-d period, shared by the SHO and the Matérn so the two cover the same range.
+const _PHOT_GP_TMIN = 0.1 / (2π)
+
 function _default_noise_priors!(dic, m::CeleriteSHO,
                                  instruments, data, rv_max, min_cadence)
     s = _gp_suffix(m)
@@ -806,7 +837,7 @@ function _default_noise_priors!(dic, m::CeleriteSHO,
         # can't interpolate cadence-to-cadence.
         dic["gp_log_S0$s"] = UniformPrior(-25.0, 0.0)
         dic["gp_log_Q$s"] = UniformPrior(log(0.5), 5.0)
-        dic["gp_log_omega0$s"] = UniformPrior(log(2π / 50), log(2π / 0.1))
+        dic["gp_log_omega0$s"] = UniformPrior(log(2π / 50), log(1 / _PHOT_GP_TMIN))
         return
     end
     # RV: an UNBOUNDED SHO collapses into a point-to-point free interpolator
@@ -843,8 +874,20 @@ function _default_noise_priors!(dic, m::MaternGP,
     end
     σ_max = m.channel === :phot ? 1.0 : 3 * _model_activity_scatter(m, data, instruments)
     dic["matern_sigma$s"] = LogUniformPrior(1e-4, σ_max)
-    # ρ floored at 1 d: a sub-day length scale lets the Matérn interpolate
-    # point-to-point (same free-interpolator failure as an unbounded SHO).
+    if m.channel === :phot
+        # Photometry: the shortest time scale of the photometric SHO, 1/ω0max with
+        # ω0max = 2π/0.1 d (≈ 23 min). At a cadence of minutes this is many points
+        # per length scale, so the kernel cannot interpolate point to point, and
+        # the transit is held off exactly as for the SHO. A 1-d floor left the
+        # menu without any short-memory, non-oscillatory kernel on a light curve
+        # windowed to a few hours around each transit: the SHO took that role and
+        # sat on its Q ≥ 1/2 bound (WASP-18 TESS sectors).
+        dic["matern_rho$s"] = LogUniformPrior(_PHOT_GP_TMIN, 100.0)
+        return
+    end
+    # RV: ρ floored at 1 d. A sub-day length scale lets the Matérn interpolate
+    # point-to-point between nightly velocities (same free-interpolator failure
+    # as an unbounded SHO).
     dic["matern_rho$s"] = LogUniformPrior(1.0, 100.0)
 end
 

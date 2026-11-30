@@ -80,6 +80,8 @@ function _sci_sym(name)
             return "$(sym)_{\\mathrm{$(_mtxt(s[length(pre)+2:end]))}}"
     end
     startswith(s, "C_") && return "C_{\\mathrm{$(_mtxt(s[3:end]))}}"
+    startswith(s, "Ccos_") && return "C\\cos\\phi_{\\mathrm{$(_mtxt(s[6:end]))}}"
+    startswith(s, "Csin_") && return "C\\sin\\phi_{\\mathrm{$(_mtxt(s[6:end]))}}"
     if startswith(s, "ind_floor_")
         r = s[11:end]
         r == "period"   && return "P_{\\mathrm{floor}}"
@@ -166,6 +168,8 @@ function _sci_sym_u(name)
         startswith(s, pre*"_") && return sym * " " * _utxt(s[length(pre)+2:end])
     end
     startswith(s, "C_") && return "C(" * replace(_utxt(s[3:end]), " " => ",") * ")"
+    startswith(s, "Ccos_") && return "C cosφ(" * replace(_utxt(s[6:end]), " " => ",") * ")"
+    startswith(s, "Csin_") && return "C sinφ(" * replace(_utxt(s[6:end]), " " => ",") * ")"
     if startswith(s, "ind_floor_")
         r = s[11:end]
         r == "period"   && return "P floor"

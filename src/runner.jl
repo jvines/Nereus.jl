@@ -229,7 +229,8 @@ function run_job(cfg::AbstractDict)
         # The planet-count block, one convergence verdict, evidence reliability.
         _finalize_run_reporting!(summary, chains, params, result; cfg,
                                  engine = _job_sampler_name(cfg),
-                                 n_walkers = _ensemble_n_walkers(cfg, params))
+                                 n_walkers = _ensemble_n_walkers(cfg, params),
+                                 data, out_dir)
         summary["figures"] = figs
         isempty(pdfs) || (summary["figures_pdf"] = pdfs)
         _add_root_figures!(summary, out_dir)
@@ -3148,22 +3149,13 @@ function _iad_fit_summary(chains, params::Params, data::Data; bf_cutoff::Real = 
     try
         theta = _theta_best_lp(chains, params;
                                active_idx = _top_lp_draw_pool(chains; bf_cutoff))
-        fit = _iad_oc(theta, data)
-        fit === nothing && return nothing
-        z2 = (fit.oc ./ fit.σ) .^ 2
-        inst = data.iad.inst
-        names = params.config.instruments.iad_names
-        per = Dict{String, Any}()
-        ms = sort(unique(inst))
-        for m in ms
-            sel = inst .== m
-            label = m <= length(names) && !isempty(names[m]) ? names[m] :
-                    length(ms) == 1 ? "IAD" : "IAD$m"
-            per[label] = sum(z2[sel]) / count(sel)
-        end
-        return Dict{String, Any}("iad_red_chi2_total" => sum(z2) / length(z2),
+        by = _iad_chi2_per_inst(theta, data, params)
+        by === nothing && return nothing
+        per = Dict{String, Any}(lbl => c / _chi2_dof(:iad, m) for (lbl, (c, m)) in by)
+        c2 = sum(first, values(by)); n = sum(last, values(by))
+        return Dict{String, Any}("iad_red_chi2_total" => c2 / _chi2_dof(:iad, n),
                                  "iad_red_chi2_per_inst" => per,
-                                 "iad_n" => length(z2))
+                                 "iad_n" => n)
     catch err
         @debug "IAD χ² summary failed" exception = err
         return nothing
@@ -3205,7 +3197,8 @@ function _transit_times_summary(chains, params::Params, data::Data;
             push!(planets, Dict{String, Any}(
                 "planet" => k, "name" => s.name,
                 "n_points" => length(u), "n_excluded" => length(s.tc) - length(u),
-                "chi2" => chi2, "red_chi2" => isempty(u) ? NaN : chi2 / length(u),
+                "chi2" => chi2,
+                "red_chi2" => isempty(u) ? NaN : chi2 / _chi2_dof(:transit_times, length(u)),
                 "sigma_tt" => has_jit ? tt_jitter_value(theta, k) : nothing,
                 "ambiguous_epochs" => m.ambiguous,
                 "draw" => "max_lp",
@@ -3520,6 +3513,8 @@ function _run_loo!(cfg, chains, params::Params, data::Data, result,
     n_draws = Int(_get(out_cfg, :loo_n_draws; default = 500))
     max_dense = Int(_get(out_cfg, :loo_max_dense_obs; default = 2000))
     seed    = Int(_get(cfg, :seed; default = 1))
+    channels = Symbol(_get(out_cfg, :loo_channels; default = "all"))
+    agp_cond = Bool(_get(out_cfg, :loo_agp_conditional; default = false))
 
     # If the result carries a log_z, pass it so loo_compare_log_z lands
     # in the summary.
@@ -3533,7 +3528,9 @@ function _run_loo!(cfg, chains, params::Params, data::Data, result,
                            n_draws = n_draws,
                            rng = MersenneTwister(seed),
                            log_z = log_z_arg,
-                           max_dense_obs = max_dense)
+                           max_dense_obs = max_dense,
+                           channels = channels,
+                           agp_conditional = agp_cond)
         summary["loo"] = Dict{String, Any}(
             "n_draws"            => res.n_draws,
             "n_obs"              => res.n_obs,
@@ -3550,6 +3547,14 @@ function _run_loo!(cfg, chains, params::Params, data::Data, result,
             "status"             => res.status,
             "message"            => res.message,
         )
+        # `output.loo_pointwise = true`: the pointwise PSIS-LOO table and the
+        # per-draw pointwise log-likelihood matrix go next to summary.json, for
+        # model averaging across fits (`model_average`).
+        if Bool(_get(out_cfg, :loo_pointwise; default = false))
+            od = String(_get(cfg, :output_dir; required = true))
+            write_loo_pointwise(od, res, data)
+            summary["loo"]["pointwise_files"] = ["loo_pointwise.csv", "loo_loglik.csv"]
+        end
     catch err
         @warn "LOO/WAIC failed (continuing)" exception = (err, catch_backtrace())
         summary["loo"] = Dict("status" => "skipped",

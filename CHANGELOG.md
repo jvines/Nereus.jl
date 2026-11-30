@@ -3,6 +3,104 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## 0.9.15
+
+### Added
+
+- **Fit-quality statistics for every run.** `summary.json` (and `run_info`) carries `model_stats`: ln L at the
+  maximum-likelihood draw of the winning model (`model_log_likelihood`: the data terms without the external and
+  observation-based priors), the free-parameter count k of that model (inactive trans-dim slots and noise models
+  left out), the data count n summed over every channel with a per-channel breakdown (RV and photometry per
+  instrument, scored indicators, relative astrometry, HGCA, G23H, IAD, transit times, CCF with N_eff under
+  `pixel_correlation = "neff"`, tomography), BIC and AIC, χ² and reduced χ² per channel and in total at that draw
+  (GP channels on GP-detrended residuals), and the run's ln Z, its error and `evidence_reliable`. A quantity that
+  does not apply (χ² of a Student-t likelihood, ln Z of an engine without one) is null with a reason.
+  `model_stats.dat` holds the same as a table, and the run prints one summary line. `compute_model_stats`
+  is the public entry point; it replaces the old function of that name, which nothing called, needed ln L passed
+  in, counted only RV and photometry points and every unfrozen parameter. See `docs/src/diagnostics.md`.
+- **Phase-lag activity decorrelation.** `ActivityDecorrelation(phase = true)` adds, per indicator,
+  `C [cos φ Î(t) + sin φ τ_s dÎ/dt]`: spot RV is roughly in quadrature with flux-like indicators
+  (RV ∝ F·F′), which the zero-lag `C·I(t)` misses. Î and dÎ/dt are the conditional mean and analytic
+  derivative of a quasi-periodic GP fitted once to the indicator (per instrument, hyperparameters held fixed;
+  `gp_hyper` fixes any of them), τ_s = P_GP/2π by default (`tau_s` overrides). Sampled as
+  `Ccos_`/`Csin_` = (C cos φ, C sin φ) with a rotation-invariant Normal prior (uniform φ); `Camp_` and
+  `phi_deg_` are derived rows. `plot_rv_activity_corr` adds best-lag rows. See `docs/src/noise_models.md`.
+- **Averaging fits over noise models.** `model_average(configs; labels, ...)` takes fixed fits of the same
+  RV data that differ only in the noise model and returns Bayesian model averaging weights (w ∝ Z π from each
+  fit's quoted tempered ln Z, ln Z errors carried by resampling; `log_z_offset` puts a fit that scores extra data,
+  such as an `ActivityGP` scoring the indicators, on the others' data) and stacking weights (Yao et al. 2018,
+  maximising the summed log of the mixed PSIS-LOO predictive densities of the RV points; Bayesian-bootstrap
+  uncertainties). Points with Pareto k > 0.7 get the exact leave-one-out density from a refit without the point
+  (`loo_refit`). Writes both mixture posteriors and the weights; `plot_model_average` draws K, mass, e and Tc of
+  every planet under each fit, BMA, stacking and optionally a menu run. Lower-level pieces: `bma_weights`,
+  `stacking_weights`, `mixture_indices`, `load_fit`, `fit_planet_draws`.
+- **Pointwise LOO.** `compute_loo` returns the per-point elpd and log-likelihood matrix (`elpd_i`, `log_lik`),
+  takes `channels = :rv` (score RV points only) and `agp_conditional = true` (score a joint `ActivityGP` by
+  p(RV_i | RV_-i, indicators)). `output.loo_pointwise = true` writes `loo_pointwise.csv` and `loo_loglik.csv`;
+  `output.loo_channels` and `output.loo_agp_conditional` pass the two options through `run_job`.
+- **`likelihood_off = true` in `transdim_pt_emcee`** scores every state that the likelihood can evaluate as 0,
+  so the run samples the joint prior over planet sets, noise states and parameters with the kernels of a real
+  run. It checks the trans-dimensional moves: planet-set and noise-state frequencies must match their prior
+  odds (`test/test_transdim_likelihood_off.jl`, prior-only and informed births).
+
+### Changed
+
+- **`ActivityDecorrelation(derivative = true)` uses the GP derivative of the indicator by default**, not the
+  central difference between neighbouring RV epochs (a chord across seasonal gaps, not a derivative at
+  P_rot timescales). `derivative_method = :finite_diff` keeps the old behaviour. Fits with `derivative = true`
+  give different Cdot coefficients than before.
+- The activity-RV plot decomposition now zeroes `Cdot_` coefficients too when removing the decorrelation.
+- **The `evidence_precision` health check compares the bridge with the tempered value the run quotes** (H+ when
+  present, else TI+, SS+, plain TI), not with every tempered estimator. On a ladder that runs to β = 0 across many
+  decades, whole-ladder TI and TI+ carry quadrature errors of tens of nats that H+ (TI below β*, stepping stones
+  above) avoids; comparing against them warned of a trapped cold chain on fits whose bridge, H+ and SS+ agreed
+  within 0.2 nats.
+
+### Fixed
+
+- **The photometric Matérn GP reaches the same short time scales as the photometric SHO.** Its length-scale
+  prior was floored at 1 d, a rule written for sparse RV sampling. On light curves windowed to a few hours
+  around each transit that left no short-memory, non-oscillatory kernel, and the SHO took the role and sat on
+  its Q ≥ 1/2 bound (WASP-18 TESS sectors). `matern_rho` on `:phot` now spans 1/ω0max ≈ 23 min to 100 d,
+  with ω0max = 2π/0.1 d as for the SHO; the RV Matérn keeps its 1-d floor. Fits of photometry with a
+  default-prior `MaternGP` change.
+
+- **PPC χ² reads the residual the likelihood scores.** Under `marginalize_gamma` the RV χ² was taken about γ = 0
+  instead of the conditional γ̂ (an offset of 40 m/s on 1 m/s errors read as χ²/dof of order 10³); AR and MA noise models were left out
+  of the residual; an instrument-restricted GP, a Matérn GP and the additive covariances (NightlyOffset,
+  HarmonicBlock) were not detrended (only a global celerite or activity GP was), a photometric GP never was,
+  and an `indicators_only` activity GP was subtracted though the RV likelihood does not include it.
+  PPC and `model_stats` now share one residual routine with all of these.
+- **`model_average` finishes on fits with many high-k̂ points.** It refitted every RV point above the Pareto k̂
+  threshold one at a time; a joint multi-channel activity GP leaves most points there (84 of 134 for HD 18599,
+  k̂ up to 83), and on CoRoT-7 the averaging had not finished after five hours. When any fit has more than
+  `max_refits` (20) such points, every fit is now scored by `n_folds`-fold (10) cross-validation on the same
+  folds (`kfold_lpd`, `kfold_folds`): one refit per fold. `lpd_method` in the result and in
+  `model_average.json` records the scoring used.
+
+- **`transdim_pt_emcee` adapts its temperature ladder by the swap-rejection barrier** (`ladder_adapt_method =
+  :barrier`, the new default): rungs at equal steps of the cumulative swap rejection (Syed et al. 2022),
+  from acceptances counted over each adaptation window. The Vousden update it replaces cannot move rungs
+  inside a run of pairs that all swap at ≈ 0 (WASP-18 b noise menu: five cold pairs at 0.000 after
+  burn-in, ladder unchanged from its geometric start), and it read the acceptances of a single step.
+  `:vousden` keeps the old update. A warning at the end of burn-in gives the number of rungs the measured
+  barrier needs when a pair still swaps below 0.2. Menus run with adaptation give different ladders and
+  swap rates than before.
+- **The end-of-burn-in ladder warning names a phase transition** instead of asking for more rungs when the
+  barrier sits in one place: one pair below 0.05 carrying over half the swap rejection, or a run of pairs
+  below 0.05 whose rungs the adaptation has crowded together (gaps under 0.6 of the geometric one). Below
+  some β the walkers lose a state whose log-likelihood is far higher and narrower (the hot rungs of the
+  HD 18599 joint RV + transit menu lose the transit below β ≈ 0.065); no number of rungs bridges that.
+  The warning gives β and says to raise `beta_min` above it when the run needs no evidence. When the
+  measured barrier already fits in the rungs it says to lengthen `n_burnin` rather than asking for fewer.
+- The progress line of a noise-only trans-dim run no longer shows the planet counter (`td_acc=0`, a 0/0
+  that read as a frozen menu); it shows the β = 1 noise-switch rate and count (`ntd_acc1`, `ntd_n1`).
+- **`transdim_pt_emcee` honours `transdim.birth_strategies` and `birth_weights`.** The planet-birth kernel was an
+  even mix of its MoMS birth and `JointInformedBirth` whatever the config listed. It now proposes an informed
+  birth with probability `informed_birth_fraction` (default: the weight share of the informed strategies in the
+  config) and otherwise one of the listed blind strategies (`PriorBirth`, `MoMSBirth`) by weight. Configs that
+  listed other strategies get different proposals and the same target. `DonorBirth` is refused here.
+
 ## 0.9.14
 
 ### Added

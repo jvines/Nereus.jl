@@ -372,6 +372,15 @@ warning prints the same text. It applies to every estimator the summary can carr
 nothing assessed the run. The verdict is the one `converged` of the summary: see
 [Trans-dimensional sampling](transdim.md).
 
+### Beside the evidence: BIC, AIC and χ²
+
+Every run also writes `model_stats` to `summary.json`: ln L at the
+maximum-likelihood draw, k, n, BIC, AIC and χ² per data channel, with `ln_Z`,
+its error and `evidence_reliable` copied beside them (see
+[Diagnostics](diagnostics.md), `compute_model_stats`). BIC and AIC are
+large-n, Gaussian-likelihood approximations; the evidence is the Bayesian
+quantity, and the one to compare models with once it is reliable.
+
 ## Validation status
 
 `test/test_evidence_gaussian.jl` validates all four estimators against

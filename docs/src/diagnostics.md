@@ -25,6 +25,11 @@ post-fit stages in this order (`src/runner.jl`, `run_job` body):
 5. **Fit health** (`_run_fit_health!`) — silent-wrong structural guard,
    summary under `fit_health`. Default **on**.
 
+At the end, once the evidence and its reliability flag are known, the
+fit-quality block `model_stats` (ln L_max, k, n, BIC, AIC, χ² per channel,
+ln Z; see `compute_model_stats` below) goes into `summary.json`,
+`run_info.model_stats` and `model_stats.dat`.
+
 All five are toggled through the top-level `output` block of the job
 config. Defaults and per-stage keys are documented in each section
 below.
@@ -114,10 +119,94 @@ for the full format.
 Writes the trans-dim summary to a text file. Reproducible record of
 the inference output for paper appendices.
 
-### `compute_model_stats(chains, params; td)`
+### `compute_model_stats(chains, data, params; log_evidence, log_evidence_err, evidence_reliable, evidence_method, evidence_reason, max_draws=2000)`
 
-Lower-level: returns `Dict` of per-config statistics for programmatic
-use (e.g., feeding into a paper-figure script).
+Fit-quality statistics. Every run (`run_job` and the `fit_*` functions, every
+engine) writes them to `summary.json` as `model_stats`, and the same block to
+`run_info.model_stats`, a plain-text `model_stats.dat` in the output directory,
+and one `Nereus model stats:` console line. The fields:
+
+| field | meaning |
+|---|---|
+| `ln_L_max` | the log-likelihood (not the log-posterior) at the maximum-likelihood draw of the winning model |
+| `draw` | which draw that is (`index` into the flattened chain, its `lp`) and how it was found (`evaluated`, `n_evaluated`, `n_winning_draws`) |
+| `k`, `free_parameters` | the free parameters of the winning model |
+| `n` | the data points in the likelihood, summed over `channels` |
+| `BIC`, `AIC` | `k ln n − 2 ln L_max`, `2k − 2 ln L_max` |
+| `chi2`, `chi2_n`, `dof`, `red_chi2` | the total χ² over the channels that have one, at the same draw; `red_chi2 = chi2 / dof`, `dof = chi2_n − k − m` (`m` the linear parameters profiled out of those channels' χ²); `chi2_omits` names channels without a χ² |
+| `channels` | per channel: `n`, `chi2`, `dof`, `red_chi2`, `n_marginalized`, or `reason` there is no χ² |
+| `ln_Z`, `ln_Z_err`, `ln_Z_method`, `evidence_reliable` | the run's evidence, its uncertainty when the reported estimator carries one, which estimator it is, and the run's existing reliability flag (see [Evidence](evidence.md)) |
+| `winning_model` | trans-dim runs: the planet count, its live slots and active noise models the statistics are of |
+| `reasons` | why a quantity is absent (`ln_Z`, `ln_Z_err`, `BIC`, `chi2`, ...): a skipped quantity is `null` with a reason, never `NaN` |
+
+**The draw.** The chains carry the log-posterior (`lp`), not the likelihood, so
+`model_log_likelihood` is evaluated over the winning model's draws: all of them
+up to `max_draws` (`output.model_stats_max_draws` in a job config), else the
+`max_draws ÷ 2` highest-lp draws and the rest spread evenly over the remainder.
+The winning model is the one PPC and the science tables report
+(`_winning_draw_idx`: the modal planet count, its live slots and noise
+configuration); for a fixed-dimension run it is every draw.
+
+**ln L.** `model_log_likelihood(theta, data)` is what the samplers score
+(`rv_log_likelihood + transit_log_likelihood + tomogram_log_likelihood`) less
+the priors that ride on it: the external priors and O'Neil's observation-based
+prior. Linear nuisance parameters the likelihood integrates out analytically
+stay integrated out (γ under `marginalize_gamma`, the HGCA and G23H barycentric
+proper motion, the IAD catalogue correction): ln L is the likelihood of the
+sampled parameters, and its integration already carries those parameters'
+Occam factors, so they are not counted in `k`.
+
+**k.** The unfrozen parameters (not fixed, not derived), less those the winning
+model's trans-dim state switches off: an inactive planet slot's elements, an
+inactive noise model's hyperparameters. The same rule the trans-dim prior uses.
+Trans-dim runs get the statistics of the winning model only, not one per
+planet count; `ln_Z` there is the run's evidence, marginalised over the planet
+count (`ln_Z_scope` says so).
+
+**n, per channel.**
+
+| channel | n |
+|---|---|
+| `rv/<instrument>` | RV points, RM in-transit points included |
+| `phot/<instrument>` | cadences |
+| `indicator/<name>` | finite indicator values a joint activity GP or the indicator floor scores (not when the activity GP conditions on them) |
+| `relastrom` | 2 per epoch (two offsets) |
+| `hgca` | 6 (μα*, μδ at the Hipparcos, Hipparcos–Gaia and Gaia epochs), 2 profiled |
+| `g23h` | 10 (μα*, μδ at its five epochs), 2 profiled |
+| `iad` | along-scan abscissae, `n_q` profiled (5 for one instrument, 2 + 2·n_inst in general); `per_instrument` beside it |
+| `iad+gaia_dr3` | abscissae + the published Gaia solution's rows, `n_q` profiled |
+| `transit_times/<set>` | the transit times in the likelihood (excluded points not counted) |
+| `ccf/<set>` | pixels; under `pixel_correlation = "neff"` the likelihood weights each CCF by N_eff/N_pix, so n counts N_eff (it can be non-integer) |
+| `tomography/<night>` | pixels of the residual map |
+
+**χ².** Every χ² is Σ r²/σ² at the maximum-likelihood draw with the variances
+the likelihood uses (formal errors with the fitted jitter, or what an
+ActivityJitter / ErrorScale model makes of them), after the AR/MA transforms.
+A correlated-noise channel is scored on its GP-detrended residual: the
+conditional mean of every active GP (global or per instrument), additive
+covariance (NightlyOffset, HarmonicBlock) and the Rajpaul activity GP is taken
+out, `r − C (C + D)⁻¹ r`, as PPC does. The astrometric terms give their own
+χ²_min, with the linear parameters profiled; the IAD's per-instrument split is
+`_iad_oc`'s. A per-channel `red_chi2` divides by the degrees of freedom PPC has
+always used: n − 2 per RV instrument (its γ and σ), n − 3 per photometric
+instrument, n elsewhere (the IAD, transit-time, astrometric, CCF and tomography
+χ²/N). PPC's per-instrument χ² comes out of the same routine, so the two agree
+at the same draw.
+
+χ² is skipped, with a `reason`, where it is not a goodness-of-fit statistic: a
+Student-t likelihood; indicator series (they enter through a GP covariance,
+not as residuals about a mean model); a tomogram with a temporal noise-menu
+GP; an instrument-scoped activity GP; a correlated channel over 4000 points.
+The total then covers the channels that have one (`chi2_omits`).
+
+**Caveats.** BIC and AIC assume the regime where they approximate what they
+stand for: a Gaussian likelihood, n ≫ k, a posterior dominated by the
+likelihood, parameters well inside their prior. Neither holds for a
+weakly-constrained trans-dim slot, a parameter against a prior bound, or a
+handful of HGCA rows. The Bayesian quantity is the evidence, `ln_Z`, and it is
+the one to compare models with when `evidence_reliable` is true. A reduced χ²
+near 1 with a free jitter says little: the jitter absorbs the scatter
+(`rv_red_chi2_formal_per_inst` in PPC is the formal-error version).
 
 ### The derived-quantity helpers
 
@@ -365,6 +454,9 @@ above `loo_max_dense_obs`), the stage is recorded as
 |---|---|---|
 | `loo`         | `true` | master on/off for the LOO/WAIC stage |
 | `loo_n_draws` | `500`  | posterior draws replayed (capped at chain length) |
+| `loo_channels` | `"all"` | `"rv"` scores the RV points only (photometry left out) |
+| `loo_agp_conditional` | `false` | score a joint `ActivityGP` by log p(y_i \| y_{-i}, indicators, θ) |
+| `loo_pointwise` | `false` | write `loo_pointwise.csv` (per point: channel, instrument, time, elpd_i, Pareto k̂) and `loo_loglik.csv` (per point and draw) to `output_dir` |
 | `loo_max_dense_obs` | `2000` | largest dense covariance solved per draw under correlated noise |
 
 The LOO draw RNG is seeded from the top-level job `seed`.
