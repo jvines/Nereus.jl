@@ -261,14 +261,18 @@ function _evidence_reliability!(summary::AbstractDict)
 end
 
 """
-    _finalize_run_reporting!(summary, chains, params, result; cfg, engine, n_walkers)
+    _finalize_run_reporting!(summary, chains, params, result; cfg, engine, n_walkers,
+                             data, out_dir)
 
 The reporting that needs the whole summary: the trans-dim planet-count block,
-the one convergence verdict, the evidence reliability. Fail-soft.
+the one convergence verdict, the evidence reliability, and (given `data`) the
+fit-quality block `model_stats` (`_model_stats!`: ln L_max, k, n, BIC, AIC, χ²,
+ln Z), written to `model_stats.dat` in `out_dir`. Fail-soft.
 """
 function _finalize_run_reporting!(summary::AbstractDict, chains, params, result;
                                   cfg = nothing, engine::AbstractString = "",
-                                  n_walkers = nothing)
+                                  n_walkers = nothing, data = nothing,
+                                  out_dir = nothing)
     try
         _transdim_k_summary!(summary, chains, params, result; cfg, engine, n_walkers)
     catch err
@@ -282,5 +286,7 @@ function _finalize_run_reporting!(summary::AbstractDict, chains, params, result;
         @warn "convergence verdict / evidence reliability failed (continuing)" exception = (err, catch_backtrace())
         summary["convergence_verdict_error"] = sprint(showerror, err)
     end
+    data === nothing || _model_stats!(summary, chains, params, data; out_dir,
+                                      max_draws = _model_stats_max_draws(cfg))
     return summary
 end

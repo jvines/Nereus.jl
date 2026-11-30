@@ -178,6 +178,7 @@ include("ttv_nbody_full.jl")       # full ODE backend via NbodyGradient.jl
 include("sampler_diagnostics.jl") # per-engine run health, persisted into every summary
 include("transdim/k_report.jl")   # planet-count reporting: prior on k, ln B, mixture evidence, occupancy health
 include("run_reporting.jl")       # one convergence verdict, evidence reliability, trans-dim block (shared by run_job and fit_*)
+include("diagnostics/model_stats.jl")  # ln L_max, k, n, BIC, AIC, χ² per channel, ln Z (run_info.model_stats)
 include("engines_registry.jl")   # the ONE sampler registry; api.jl and runner.jl derive from it
 include("provenance.jl")           # summary.json provenance: engine, version, priors
 include("runner.jl")               # JSON/dict-driven batch entry point
@@ -296,7 +297,7 @@ export
     ParamStats,
     summarize_fitted, summarize_derived,
     print_results, save_results,
-    compute_model_stats,
+    compute_model_stats, model_log_likelihood,
     print_transdim_summary, save_transdim_summary,
     print_ess_rhat,
     polynomial_stein_discrepancy, psd_bootstrap_test, print_psd,
