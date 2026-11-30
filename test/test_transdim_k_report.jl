@@ -280,6 +280,19 @@ _flat(M) = vec(permutedims(M))
         @test mv["birth"]["proposed"] > 0 && mv["death"]["proposed"] > 0
         @test s["diagnostics"]["k_transitions"]["birth"]["proposed"] == mv["birth"]["proposed"]
         @test haskey(s["model_selection"], "n_planets_prior")
+        # model_stats: the winning model only, k without the parked slot's elements
+        ms = s["model_stats"]
+        wm = ms["winning_model"]
+        @test wm["n_planets"] == length(wm["planet_slots"])
+        @test all(nm -> !any(k -> endswith(nm, "_k$k"), setdiff(1:2, wm["planet_slots"])),
+                  ms["free_parameters"])
+        @test ms["k"] == length(ms["free_parameters"])
+        @test ms["BIC"] ≈ ms["k"] * log(ms["n"]) - 2 * ms["ln_L_max"]
+        if ms["ln_Z"] === nothing          # no quotable H+: the trans-dim report's reason
+            @test ms["reasons"]["ln_Z"] == td["mixture_evidence"]["reason"]
+        else
+            @test haskey(ms, "ln_Z_scope")
+        end
         # both convergence fields come from the one verdict
         @test s["converged"] isa Bool
         @test s["run_info"]["convergence"]["pass"] == s["converged"]
@@ -301,6 +314,10 @@ _flat(M) = vec(permutedims(M))
                                                "n_warmup" => 300))))
         s = Nereus.run_job(rcfg)
         td = s["run_info"]["transdim"]
+        # no evidence estimator: model_stats says so instead of NaN
+        @test s["model_stats"]["ln_Z"] === nothing
+        @test occursin("rjmcmc", s["model_stats"]["reasons"]["ln_Z"])
+        @test isfinite(s["model_stats"]["AIC"])
         @test td["prior"]["inclusion_prior"] == 0.5          # rjmcmc: no activation prior
         @test !td["mixture_evidence"]["available"]            # no estimator: says why
         @test haskey(td["k_transitions"], "up") && haskey(td["k_transitions"], "down")
