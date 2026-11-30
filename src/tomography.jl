@@ -1002,7 +1002,7 @@ for an eccentric one from `planet_sky_position`.
 Differentiable with ForwardDiff (the Kronecker term has an analytic
 derivative; see `kron_gp_loglike`), so gradient samplers can use it.
 """
-function tomogram_log_likelihood(theta::Theta{T}, data::Data) where {T}
+function tomogram_log_likelihood(theta::Theta{T}, data::Data; sink = nothing) where {T}
     nights = data.tomo
     isempty(nights) && return zero(T)
 
@@ -1059,6 +1059,9 @@ function tomogram_log_likelihood(theta::Theta{T}, data::Data) where {T}
                                    convert(T, _tomo_white_sigma(nt))
         σw > 0 || return convert(T, -Inf)
         Kt = _tomo_temporal_kernel(theta, nt)
+        # model_stats: the pixels of each map and, for a white map, its χ².
+        sink === nothing || push!(sink, (tag = nt.tag, n = length(r),
+            chi2 = Kt === nothing ? Float64(sum(abs2, r) / σw^2) : nothing))
         if Kt === nothing
             ll += white_map_loglike(r, σw)
         else

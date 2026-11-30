@@ -100,26 +100,6 @@ end
 # Top-level API
 # =====================================================================
 
-# GP-detrend an RV residual vector before χ²: when a global covariance
-# GP (celerite or Rajpaul ActivityGP) is active, the activity lives in
-# the COVARIANCE, so a mean-model χ² double-counts it as white scatter
-# (HD 18599 AGP read χ²/dof ≈ 4.7 because the GP component was scored as
-# noise). Subtracting the GP predictive mean makes the reported χ² the
-# honest white-residual goodness-of-fit. No-op (returns the input) for
-# white / decorrelation-only models — `channel_gp_mean_at` returns
-# `nothing` after a cheap noise-model scan when no covariance GP is on.
-function _rv_gp_detrend(theta, data, resid::Vector{Float64},
-                         vars::Vector{Float64})
-    isempty(resid) && return resid
-    gp = try
-        channel_gp_mean_at(theta, resid, vars, data.t_rv, data.t_rv,
-                            data.rv_inst, :rv; data = data)
-    catch
-        nothing
-    end
-    gp === nothing ? resid : resid .- gp
-end
-
 """
     posterior_predictive_check(chains, params, data;
                                 n_draws=500, rng=default_rng(),
@@ -158,17 +138,15 @@ function posterior_predictive_check(chains, params::Params, data::Data;
     # ---- Median-parameter Theta: the headline model ---------------------
     theta_med = _theta_from_chain_summary(chains_flat, params;
                                           rows = _winning_draw_idx(chains, params))
-    preds_med_rv  = n_rv_obs > 0 ? rv_predictions(theta_med, data)[1] : Float64[]
-    vars_med_rv   = n_rv_obs > 0 ? rv_predictions(theta_med, data)[2] : Float64[]
-    preds_med_phot = n_pm_obs > 0 ? phot_predictions(theta_med, data)[1] : Float64[]
-    vars_med_phot  = n_pm_obs > 0 ? phot_predictions(theta_med, data)[2] : Float64[]
-
-    rv_resid_med = n_rv_obs > 0 ? data.rv .- preds_med_rv : Float64[]
-    rv_resid_med = _rv_gp_detrend(theta_med, data, rv_resid_med, vars_med_rv)
-    rv_err_med   = n_rv_obs > 0 ? sqrt.(vars_med_rv) : Float64[]
-
-    phot_resid_med = n_pm_obs > 0 ? data.flux .- preds_med_phot : Float64[]
-    phot_err_med   = n_pm_obs > 0 ? sqrt.(vars_med_phot) : Float64[]
+    # The residuals the likelihood scores, GP-detrended, with the variances it
+    # uses (`_rv_fit_residuals`, `_phot_fit_residuals`: the routine model_stats
+    # reads too, so the two report the same χ²).
+    rv_resid_med, vars_med_rv, _ = n_rv_obs > 0 ? _rv_fit_residuals(theta_med, data) :
+                                   (Float64[], Float64[], nothing)
+    rv_err_med   = sqrt.(vars_med_rv)
+    phot_resid_med, vars_med_phot, _ = n_pm_obs > 0 ? _phot_fit_residuals(theta_med, data) :
+                                       (Float64[], Float64[], nothing)
+    phot_err_med   = sqrt.(vars_med_phot)
 
     if !all(isfinite, rv_resid_med) || !all(isfinite, phot_resid_med)
         @warn "posterior_predictive_check: the median-parameter model predicts a " *
@@ -202,9 +180,11 @@ function posterior_predictive_check(chains, params::Params, data::Data;
         ok = true
         rv_chi2 = 0.0
         if n_rv_obs > 0
-            preds, vars = rv_predictions(theta, data)
-            resid = data.rv .- preds
-            resid = _rv_gp_detrend(theta, data, resid, vars)
+            resid, vars, _ = try
+                _rv_fit_residuals(theta, data)
+            catch
+                (fill(NaN, n_rv_obs), ones(n_rv_obs), nothing)   # counted non-finite
+            end
             chi2 = 0.0
             @inbounds for i in 1:n_rv_obs
                 r = resid[i]
@@ -217,10 +197,14 @@ function posterior_predictive_check(chains, params::Params, data::Data;
 
         phot_chi2 = 0.0
         if ok && n_pm_obs > 0
-            preds, vars = phot_predictions(theta, data)
+            resid, vars, _ = try
+                _phot_fit_residuals(theta, data)
+            catch
+                (fill(NaN, n_pm_obs), ones(n_pm_obs), nothing)   # counted non-finite
+            end
             chi2 = 0.0
             @inbounds for i in 1:n_pm_obs
-                r = data.flux[i] - preds[i]
+                r = resid[i]
                 phot_r_buf[i] = r
                 chi2 += r * r / vars[i]
             end
@@ -282,15 +266,13 @@ function posterior_predictive_check(chains, params::Params, data::Data;
     rv_dof_inst    = Dict{Int, Int}()
     rv_red_chi2    = Dict{Int, Float64}()
     if n_rv_obs > 0
-        for i in 1:n_rv_obs
-            inst = data.rv_inst[i]
-            rv_chi2_inst[inst] = get(rv_chi2_inst, inst, 0.0) +
-                                  rv_resid_med[i]^2 / vars_med_rv[i]
-            rv_n_inst[inst]    = get(rv_n_inst, inst, 0) + 1
+        for (inst, (c, m)) in _chi2_by_inst(rv_resid_med, vars_med_rv, data.rv_inst)
+            rv_chi2_inst[inst] = c
+            rv_n_inst[inst]    = m
         end
         for (inst, n_obs) in rv_n_inst
-            # Conservative: 2 instrument-specific dof (γ, σ).
-            dof = max(1, n_obs - 2)
+            # 2 instrument-specific dof (γ, σ): `_chi2_dof`, as model_stats.
+            dof = _chi2_dof(:rv, n_obs)
             rv_dof_inst[inst] = dof
             rv_red_chi2[inst] = rv_chi2_inst[inst] / dof
         end
@@ -301,14 +283,12 @@ function posterior_predictive_check(chains, params::Params, data::Data;
     phot_dof_inst  = Dict{Int, Int}()
     phot_red_chi2  = Dict{Int, Float64}()
     if n_pm_obs > 0
-        for i in 1:n_pm_obs
-            inst = data.phot_inst[i]
-            phot_chi2_inst[inst] = get(phot_chi2_inst, inst, 0.0) +
-                                    phot_resid_med[i]^2 / vars_med_phot[i]
-            phot_n_inst[inst]    = get(phot_n_inst, inst, 0) + 1
+        for (inst, (c, m)) in _chi2_by_inst(phot_resid_med, vars_med_phot, data.phot_inst)
+            phot_chi2_inst[inst] = c
+            phot_n_inst[inst]    = m
         end
         for (inst, n_obs) in phot_n_inst
-            dof = max(1, n_obs - 3)
+            dof = _chi2_dof(:phot, n_obs)
             phot_dof_inst[inst] = dof
             phot_red_chi2[inst] = phot_chi2_inst[inst] / dof
         end

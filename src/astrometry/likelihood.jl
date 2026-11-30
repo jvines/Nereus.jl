@@ -82,7 +82,7 @@ the arithmetic is untouched — no `sqrt(σ² + 0²)` round-trip.
 
 Returns 0 if `data.relastrom` is empty.
 """
-function relastrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+function relastrom_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Real}
     relast = data.relastrom
     relast === nothing && return zero(T)
     n = n_relast(relast)
@@ -110,6 +110,7 @@ function relastrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
     end
 
     ll = zero(T)
+    chi2 = zero(T); n_used = 0          # for `sink` (model_stats)
     prev_k = -1
     orb = nothing
     @inbounds for j in 1:n
@@ -144,8 +145,11 @@ function relastrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
             ρ    = relast.corr[j]
         end
         quad, logdet = relastrom_chi2_one(σra, σdec, ρ, rra, rdec)
+        chi2 += quad; n_used += 1
         ll += -0.5 * (quad + logdet) - log_2π
     end
+    sink === nothing || (sink["chi2"] = Float64(chi2); sink["n"] = 2 * n_used;
+                         sink["n_marginalized"] = 0)
     return ll
 end
 
@@ -352,7 +356,7 @@ difference at the per-coordinate central epochs; see
 
 Returns 0 if `data.hgca` is `nothing`.
 """
-function hgca_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+function hgca_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Real}
     hgca = data.hgca
     hgca === nothing && return zero(T)
 
@@ -407,6 +411,8 @@ function hgca_log_likelihood(theta::Theta{T}, data) where {T<:Real}
     # Log-norm of marginalization: log det(A) is the prior-independent
     # multiplicative factor in the Gaussian integration over μ_b.
     log_norm = log_det_C_sum + log(det_A)
+    sink === nothing || (sink["chi2"] = Float64(χ2_min); sink["n"] = 6;
+                         sink["n_marginalized"] = 2)
 
     # Total HGCA log-likelihood: −0.5 × (χ²_min + log_norm) − 3·log(2π)
     # (3 epochs × 2 DOF = 6, but 2 DOF are absorbed in the marginalization,
@@ -1129,7 +1135,7 @@ marginalization bit for bit: same column order, same accumulation order,
 same Cholesky. `test/astrometry/test_iad_multi_instrument.jl` pins that
 with `===` on the returned `Float64`.
 """
-function iad_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Real}
     iad = data.iad
     iad === nothing && return zero(T)
     n = n_iad(iad)
@@ -1150,7 +1156,7 @@ function iad_log_likelihood(theta::Theta{T}, data) where {T<:Real}
     # using BOTH Hipparcos abscissae and the Gaia 5-param solution as
     # constraints on a single shared `q = (α₀, δ₀, ϖ, μα*, μδ)`.
     if data.gaia_dr3 !== nothing && data.gost !== nothing
-        return _iad_gaia_joint_log_likelihood(theta, data, iad)
+        return _iad_gaia_joint_log_likelihood(theta, data, iad; sink)
     end
 
     M_pri  = astrom_M_pri(theta)
@@ -1195,9 +1201,13 @@ function iad_log_likelihood(theta::Theta{T}, data) where {T<:Real}
             "parallax_factor/pm_factor, or its scan angles are degenerate. " *
             "The returned value is not comparable with a marginalised one.",
             maxlog = 1)
+        sink === nothing || (sink["chi2"] = Float64(rWr); sink["n"] = n;
+                             sink["n_marginalized"] = 0)
         return -0.5 * rWr - log_sigma_sum - 0.5 * n * log_2π
     end
     χ²_min, log_det_A = solved
+    sink === nothing || (sink["chi2"] = Float64(χ²_min); sink["n"] = n;
+                         sink["n_marginalized"] = n_q)
 
     # Marginalized log-likelihood:
     #   −½ χ²_min − Σ log σ_i − ½ log det A − (n − n_q)/2 · log(2π)
@@ -1290,7 +1300,8 @@ are present. See block comment above for the math.
 Element-type generic: `T = element type of theta` floats through
 orbit-evaluated quantities (Δη and Δq_orb).
 """
-function _iad_gaia_joint_log_likelihood(theta::Theta{T}, data, iad) where {T<:Real}
+function _iad_gaia_joint_log_likelihood(theta::Theta{T}, data, iad;
+                                        sink = nothing) where {T<:Real}
     gaia    = data.gaia_dr3
     gost    = data.gost
     n_h     = n_iad(iad)
@@ -1493,10 +1504,14 @@ function _iad_gaia_joint_log_likelihood(theta::Theta{T}, data, iad) where {T<:Re
     if solved === nothing
         # Joint design rank-deficient — extremely rare with both Hip and
         # Gaia constraints (each pins 5 DOF). Fall back to non-marginalized.
+        sink === nothing || (sink["chi2"] = Float64(rWr + rGaia); sink["n"] = n_h + m_g;
+                             sink["n_marginalized"] = 0)
         return -0.5 * (rWr + rGaia) - log_sigma_sum -
                0.5 * log_det_Σg - 0.5 * (n_h + m_g) * log_2π
     end
     χ²_min, log_det_A = solved
+    sink === nothing || (sink["chi2"] = Float64(χ²_min); sink["n"] = n_h + m_g;
+                         sink["n_marginalized"] = n_q)
 
     # ln L = −½ χ²_min − Σ log σ_h − ½ log det Σ_g − ½ log det A
     #        − ½ (n_h + m_g − n_q) log(2π)
@@ -1673,7 +1688,7 @@ Returns 0 if `data.g23h` is `nothing`.
   2026 are NOT included here. They require separate Nereus data
   types (`GaiaUEVAData`, `GaiaRVVarData`) — future work.
 """
-function g23h_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+function g23h_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Real}
     g23h = data.g23h
     g23h === nothing && return zero(T)
 
@@ -1744,6 +1759,8 @@ function g23h_log_likelihood(theta::Theta{T}, data) where {T<:Real}
     μb1 = ( A22 * v1 - A12 * v2) / det_A
     μb2 = (-A12 * v1 + A11 * v2) / det_A
     χ²_min = rΣr - (v1 * μb1 + v2 * μb2)
+    sink === nothing || (sink["chi2"] = Float64(χ²_min); sink["n"] = 10;
+                         sink["n_marginalized"] = 2)
 
     log_det_Σ = 2 * (log(chol_Σ.L[1,1])  + log(chol_Σ.L[2,2])  +
                      log(chol_Σ.L[3,3])  + log(chol_Σ.L[4,4])  +

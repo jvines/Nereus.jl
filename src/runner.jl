@@ -229,7 +229,8 @@ function run_job(cfg::AbstractDict)
         # The planet-count block, one convergence verdict, evidence reliability.
         _finalize_run_reporting!(summary, chains, params, result; cfg,
                                  engine = _job_sampler_name(cfg),
-                                 n_walkers = _ensemble_n_walkers(cfg, params))
+                                 n_walkers = _ensemble_n_walkers(cfg, params),
+                                 data, out_dir)
         summary["figures"] = figs
         isempty(pdfs) || (summary["figures_pdf"] = pdfs)
         _add_root_figures!(summary, out_dir)
@@ -3148,22 +3149,13 @@ function _iad_fit_summary(chains, params::Params, data::Data; bf_cutoff::Real = 
     try
         theta = _theta_best_lp(chains, params;
                                active_idx = _top_lp_draw_pool(chains; bf_cutoff))
-        fit = _iad_oc(theta, data)
-        fit === nothing && return nothing
-        z2 = (fit.oc ./ fit.σ) .^ 2
-        inst = data.iad.inst
-        names = params.config.instruments.iad_names
-        per = Dict{String, Any}()
-        ms = sort(unique(inst))
-        for m in ms
-            sel = inst .== m
-            label = m <= length(names) && !isempty(names[m]) ? names[m] :
-                    length(ms) == 1 ? "IAD" : "IAD$m"
-            per[label] = sum(z2[sel]) / count(sel)
-        end
-        return Dict{String, Any}("iad_red_chi2_total" => sum(z2) / length(z2),
+        by = _iad_chi2_per_inst(theta, data, params)
+        by === nothing && return nothing
+        per = Dict{String, Any}(lbl => c / _chi2_dof(:iad, m) for (lbl, (c, m)) in by)
+        c2 = sum(first, values(by)); n = sum(last, values(by))
+        return Dict{String, Any}("iad_red_chi2_total" => c2 / _chi2_dof(:iad, n),
                                  "iad_red_chi2_per_inst" => per,
-                                 "iad_n" => length(z2))
+                                 "iad_n" => n)
     catch err
         @debug "IAD χ² summary failed" exception = err
         return nothing
@@ -3205,7 +3197,8 @@ function _transit_times_summary(chains, params::Params, data::Data;
             push!(planets, Dict{String, Any}(
                 "planet" => k, "name" => s.name,
                 "n_points" => length(u), "n_excluded" => length(s.tc) - length(u),
-                "chi2" => chi2, "red_chi2" => isempty(u) ? NaN : chi2 / length(u),
+                "chi2" => chi2,
+                "red_chi2" => isempty(u) ? NaN : chi2 / _chi2_dof(:transit_times, length(u)),
                 "sigma_tt" => has_jit ? tt_jitter_value(theta, k) : nothing,
                 "ambiguous_epochs" => m.ambiguous,
                 "draw" => "max_lp",

@@ -41,6 +41,31 @@ no-op relative to the pre-SB2 code path.
 @inline _is_ordered_planet(block::PlanetBlock) = has_K(block) && !is_sb2(block)
 
 """
+    _external_prior_lp(theta, p_idx) -> T
+
+The external priors (`config.external_priors`: a per-planet eccentricity prior,
+a stellar-density prior) that `rv_log_likelihood` adds to its value. They are
+priors, not data: `model_stats` subtracts them to report the likelihood alone.
+`-Inf` as soon as one is not finite.
+"""
+function _external_prior_lp(theta::Theta{T}, p_idx) where {T}
+    lp_ext = zero(T)
+    for ep in theta.params.config.external_priors
+        if ep.quantity === :ecc && ep.per_planet
+            for k in p_idx
+                _is_ordered_planet(theta.params.layout.planet_blocks[k]) || continue
+                e, _ = planet_e_w(theta, k)
+                lp_ext += logpdf(ep.prior, e)
+            end
+        elseif ep.quantity === :rho_s && !ep.per_planet
+            lp_ext += logpdf(ep.prior, rho_s(theta))
+        end
+        isfinite(lp_ext) || return convert(T, -Inf)
+    end
+    return lp_ext
+end
+
+"""
     rv_log_likelihood(theta::Theta{T}, data::Data) -> T
 
 Gaussian log-likelihood of RV observations with composable noise models.
@@ -104,19 +129,8 @@ function rv_log_likelihood(theta::Theta{T}, data::Data) where {T}
     end
 
     # --- External priors (dynamic dispatch — not Enzyme-safe) --------
-    lp_ext = zero(T)
-    for ep in theta.params.config.external_priors
-        if ep.quantity === :ecc && ep.per_planet
-            for k in p_idx
-                _is_ordered_planet(theta.params.layout.planet_blocks[k]) || continue
-                e, _ = planet_e_w(theta, k)
-                lp_ext += logpdf(ep.prior, e)
-            end
-        elseif ep.quantity === :rho_s && !ep.per_planet
-            lp_ext += logpdf(ep.prior, rho_s(theta))
-        end
-        isfinite(lp_ext) || return convert(T, -Inf)
-    end
+    lp_ext = _external_prior_lp(theta, p_idx)
+    isfinite(lp_ext) || return convert(T, -Inf)
 
     # --- Astrometry log-likelihoods (relative + HGCA) ----------------
     # No-op when data.relastrom and data.hgca are both nothing.
@@ -652,19 +666,8 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
     end
 
     # --- External priors (dynamic dispatch) --------------------------
-    lp_ext = zero(T)
-    for ep in theta.params.config.external_priors
-        if ep.quantity === :ecc && ep.per_planet
-            for k in p_idx
-                _is_ordered_planet(theta.params.layout.planet_blocks[k]) || continue
-                e, _ = planet_e_w(theta, k)
-                lp_ext += logpdf(ep.prior, e)
-            end
-        elseif ep.quantity === :rho_s && !ep.per_planet
-            lp_ext += logpdf(ep.prior, rho_s(theta))
-        end
-        isfinite(lp_ext) || return convert(T, -Inf)
-    end
+    lp_ext = _external_prior_lp(theta, p_idx)
+    isfinite(lp_ext) || return convert(T, -Inf)
 
     # --- Astrometry log-likelihoods (relative + HGCA) ----------------
     # No-op when data.relastrom and data.hgca are both nothing.
@@ -1807,7 +1810,8 @@ Compute RV mean model predictions and per-observation variances.
 Returns Stage 1 output (Keplerian + gamma + trend + activity) without
 sequential noise (AR/MA) or GP covariance.
 
-Used by `compute_model_stats` for residual diagnostics.
+The mean model behind the residuals of PPC and `compute_model_stats`
+(`_rv_fit_residuals`).
 """
 function rv_predictions(theta::Theta{T}, data::Data) where {T}
     parametrization = theta.params.config.parametrization

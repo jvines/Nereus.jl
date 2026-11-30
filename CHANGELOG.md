@@ -7,6 +7,17 @@ git history (`git log --first-parent develop`).
 
 ### Added
 
+- **Fit-quality statistics for every run.** `summary.json` (and `run_info`) carries `model_stats`: ln L at the
+  maximum-likelihood draw of the winning model (`model_log_likelihood`: the data terms without the external and
+  observation-based priors), the free-parameter count k of that model (inactive trans-dim slots and noise models
+  left out), the data count n summed over every channel with a per-channel breakdown (RV and photometry per
+  instrument, scored indicators, relative astrometry, HGCA, G23H, IAD, transit times, CCF with N_eff under
+  `pixel_correlation = "neff"`, tomography), BIC and AIC, χ² and reduced χ² per channel and in total at that draw
+  (GP channels on GP-detrended residuals), and the run's ln Z, its error and `evidence_reliable`. A quantity that
+  does not apply (χ² of a Student-t likelihood, ln Z of an engine without one) is null with a reason.
+  `model_stats.dat` holds the same as a table, and the run prints one summary line. `compute_model_stats`
+  is the public entry point; it replaces the old function of that name, which nothing called, needed ln L passed
+  in, counted only RV and photometry points and every unfrozen parameter. See `docs/src/diagnostics.md`.
 - **Phase-lag activity decorrelation.** `ActivityDecorrelation(phase = true)` adds, per indicator,
   `C [cos φ Î(t) + sin φ τ_s dÎ/dt]`: spot RV is roughly in quadrature with flux-like indicators
   (RV ∝ F·F′), which the zero-lag `C·I(t)` misses. Î and dÎ/dt are the conditional mean and analytic
@@ -47,6 +58,12 @@ git history (`git log --first-parent develop`).
 
 ### Fixed
 
+- **PPC χ² reads the residual the likelihood scores.** Under `marginalize_gamma` the RV χ² was taken about γ = 0
+  instead of the conditional γ̂ (an offset of 40 m/s on 1 m/s errors read as χ²/dof of order 10³); AR and MA noise models were left out
+  of the residual; an instrument-restricted GP, a Matérn GP and the additive covariances (NightlyOffset,
+  HarmonicBlock) were not detrended (only a global celerite or activity GP was), a photometric GP never was,
+  and an `indicators_only` activity GP was subtracted though the RV likelihood does not include it.
+  PPC and `model_stats` now share one residual routine with all of these.
 - **`model_average` finishes on fits with many high-k̂ points.** It refitted every RV point above the Pareto k̂
   threshold one at a time; a joint multi-channel activity GP leaves most points there (84 of 134 for HD 18599,
   k̂ up to 83), and on CoRoT-7 the averaging had not finished after five hours. When any fit has more than
