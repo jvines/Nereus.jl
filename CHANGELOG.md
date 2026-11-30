@@ -58,6 +58,13 @@ git history (`git log --first-parent develop`).
 
 ### Fixed
 
+- **The photometric Matérn GP reaches the same short time scales as the photometric SHO.** Its length-scale
+  prior was floored at 1 d, a rule written for sparse RV sampling. On light curves windowed to a few hours
+  around each transit that left no short-memory, non-oscillatory kernel, and the SHO took the role and sat on
+  its Q ≥ 1/2 bound (WASP-18 TESS sectors). `matern_rho` on `:phot` now spans 1/ω0max ≈ 23 min to 100 d,
+  with ω0max = 2π/0.1 d as for the SHO; the RV Matérn keeps its 1-d floor. Fits of photometry with a
+  default-prior `MaternGP` change.
+
 - **PPC χ² reads the residual the likelihood scores.** Under `marginalize_gamma` the RV χ² was taken about γ = 0
   instead of the conditional γ̂ (an offset of 40 m/s on 1 m/s errors read as χ²/dof of order 10³); AR and MA noise models were left out
   of the residual; an instrument-restricted GP, a Matérn GP and the additive covariances (NightlyOffset,

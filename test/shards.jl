@@ -188,6 +188,7 @@ const TEST_UNITS = [
     (name = "test_nightly_closed_form.jl", seconds = 4, files = ["test_nightly_closed_form.jl"]),
     (name = "test_harmonic_factor_index.jl", seconds = 1, files = ["test_harmonic_factor_index.jl"]),
     (name = "test_harmonic_external.jl", seconds = 0, files = ["test_harmonic_external.jl"]),
+    (name = "test_phot_gp_timescales.jl", seconds = 0, files = ["test_phot_gp_timescales.jl"]),
     (name = "test_transdim_caches.jl", seconds = 1, files = ["test_transdim_caches.jl"]),
     (name = "test_birth_death_reversibility.jl", seconds = 0, files = ["test_birth_death_reversibility.jl"]),
     (name = "test_derived_angular.jl", seconds = 4, files = ["test_derived_angular.jl"]),

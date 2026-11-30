@@ -813,6 +813,10 @@ function _default_noise_priors!(dic, m::ARModel,
     end
 end
 
+# Shortest time scale (days) a photometric GP may take: 1/ω0 of an SHO with a
+# 0.1-d period, shared by the SHO and the Matérn so the two cover the same range.
+const _PHOT_GP_TMIN = 0.1 / (2π)
+
 function _default_noise_priors!(dic, m::CeleriteSHO,
                                  instruments, data, rv_max, min_cadence)
     s = _gp_suffix(m)
@@ -833,7 +837,7 @@ function _default_noise_priors!(dic, m::CeleriteSHO,
         # can't interpolate cadence-to-cadence.
         dic["gp_log_S0$s"] = UniformPrior(-25.0, 0.0)
         dic["gp_log_Q$s"] = UniformPrior(log(0.5), 5.0)
-        dic["gp_log_omega0$s"] = UniformPrior(log(2π / 50), log(2π / 0.1))
+        dic["gp_log_omega0$s"] = UniformPrior(log(2π / 50), log(1 / _PHOT_GP_TMIN))
         return
     end
     # RV: an UNBOUNDED SHO collapses into a point-to-point free interpolator
@@ -870,8 +874,20 @@ function _default_noise_priors!(dic, m::MaternGP,
     end
     σ_max = m.channel === :phot ? 1.0 : 3 * _model_activity_scatter(m, data, instruments)
     dic["matern_sigma$s"] = LogUniformPrior(1e-4, σ_max)
-    # ρ floored at 1 d: a sub-day length scale lets the Matérn interpolate
-    # point-to-point (same free-interpolator failure as an unbounded SHO).
+    if m.channel === :phot
+        # Photometry: the shortest time scale of the photometric SHO, 1/ω0max with
+        # ω0max = 2π/0.1 d (≈ 23 min). At a cadence of minutes this is many points
+        # per length scale, so the kernel cannot interpolate point to point, and
+        # the transit is held off exactly as for the SHO. A 1-d floor left the
+        # menu without any short-memory, non-oscillatory kernel on a light curve
+        # windowed to a few hours around each transit: the SHO took that role and
+        # sat on its Q ≥ 1/2 bound (WASP-18 TESS sectors).
+        dic["matern_rho$s"] = LogUniformPrior(_PHOT_GP_TMIN, 100.0)
+        return
+    end
+    # RV: ρ floored at 1 d. A sub-day length scale lets the Matérn interpolate
+    # point-to-point between nightly velocities (same free-interpolator failure
+    # as an unbounded SHO).
     dic["matern_rho$s"] = LogUniformPrior(1.0, 100.0)
 end
 
