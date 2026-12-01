@@ -3,6 +3,17 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+### Added
+
+- **Classical RV phase fold.** `plot_rv_phasefold(...; inst_palette = :classical)` (and
+  `plot_rv_timeseries`; `output.plot_kwargs.inst_palette = "classical"` in a job config, which sets both)
+  colors instruments from a categorical set: Okabe-Ito (colorblind-safe)
+  (#0072B2, #D55E00, #009E73, #E69F00, #CC79A7, #56B4E9, #F0E442, #000000), then
+  #882255, #117733, #332288, #999933, #44AA99, #661100, #DDCC77, #888888 (`CLASSICAL_INST_COLORS`);
+  past 16 the colors wrap and the marker still differs. The default `:cool` is unchanged.
+
 ## 0.9.15
 
 ### Added
