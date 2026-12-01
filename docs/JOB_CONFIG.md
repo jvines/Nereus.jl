@@ -545,7 +545,10 @@ rather than a single number trusted.
     ],
     "plot_kwargs": {                       // shared; each plotter gets the keys it accepts
       "bf_cutoff": 10.0,                   // best-fit cluster filter: lp within ln(bf_cutoff) of max
-      "subtract_gp": true
+      "subtract_gp": true,
+      "inst_palette": "cool"               // RV fold + time series instrument colors: "cool" (pastel
+                                           // cool samples) or "classical" (categorical:
+                                           // Okabe-Ito, then 8 more; wraps past 16)
     },
 
     // Posterior predictive checks — default ON; emits ppc.png + ppc.json. RV/phot only.

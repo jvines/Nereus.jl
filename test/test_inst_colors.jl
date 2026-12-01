@@ -87,3 +87,54 @@ end
         @test _rgb3(c) in used
     end
 end
+
+@testset "classical palette" begin
+    C = Nereus.CLASSICAL_INST_COLORS
+    @test length(C) == 16 && length(unique(C)) == 16
+    @test Nereus.inst_color(1, 3; palette = :classical) == C[1]
+    @test Nereus.inst_color(3, 3; palette = "classical") == C[3]     # job configs send strings
+    @test Nereus.inst_color(17, 20; palette = :classical) == C[1]    # wraps past 16
+    @test Nereus.inst_color(2, 5; palette = :cool) == Nereus.inst_color(2, 5)
+    @test_throws ArgumentError Nereus.inst_color(1, 2; palette = :tab10)
+end
+
+@testset "RV fold and time series: inst_palette" begin
+    rng = MersenneTwister(11)
+    n = 40
+    t = sort(2459000 .+ 200 .* rand(rng, n))
+    inst = [isodd(i) ? 1 : 2 for i in 1:n]
+    P, K = 7.3, 20.0
+    rv = K .* sin.(2π .* (t .- 2459000) ./ P) .+ randn(rng, n)
+    data = Data(; t_rv = t, rv = rv, rv_err = fill(1.0, n), rv_inst = inst)
+    params = Params(; max_kplanet = 1, planet_modes = [Nereus.RV_ONLY],
+                      instruments = InstrumentConfig(rv = ["A", "B"]),
+                      data = data)
+    nm = params.layout.unfrozen_names
+    base = Dict{String, Float64}(x => 0.0 for x in nm)
+    for x in nm
+        startswith(x, "P_") && (base[x] = P)
+        startswith(x, "K_") && (base[x] = K)
+        startswith(x, "sigma_") && (base[x] = 1.0)
+    end
+    cols = vcat(Symbol.(nm), [:lp])
+    arr = zeros(30, length(cols), 1)
+    for i in 1:30
+        arr[i, 1:length(nm), 1] = [base[x] + 1e-6 * randn(rng) for x in nm]
+        arr[i, end, 1] = -0.1 * i
+    end
+    chains = Chains(arr, cols)
+    for (pal, ref) in ((:cool, Nereus.cool_pastel(2)),
+                       ("classical", Nereus.CLASSICAL_INST_COLORS[1:2]))
+        for f in (Nereus.plot_rv_phasefold, Nereus.plot_rv_timeseries)
+            kw = f === Nereus.plot_rv_phasefold ? (; n_draws = 20) : (;)
+            fig = f(chains, params, data; inst_palette = pal, kw...)
+            @test fig isa Figure
+            used = _used_colors(fig)
+            for c in ref
+                @test _rgb3(c) in used
+            end
+        end
+    end
+    @test_throws ArgumentError Nereus.plot_rv_phasefold(chains, params, data;
+                                                        inst_palette = :viridis, n_draws = 20)
+end

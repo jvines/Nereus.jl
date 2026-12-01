@@ -196,10 +196,40 @@ const SKY_INST_MARKERS = filter(m -> !(m in (:star5, :diamond)), INST_MARKERS)
 """Marker for instrument index on a sky-plane figure (no star glyph, no diamond)."""
 sky_inst_marker(i::Int) = SKY_INST_MARKERS[mod1(i, length(SKY_INST_MARKERS))]
 
-"""
-    inst_color(i, n) -> RGBAf
+# Categorical instrument colors for `inst_palette = :classical`: Okabe & Ito (2008),
+# the colorblind-safe set, then eight more distinct hues (Tol's muted/dark set) for
+# runs with more instruments. Beyond 16 the list wraps; the marker still differs.
+const CLASSICAL_INST_HEX = (
+    "#0072B2", "#D55E00", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#F0E442", "#000000",
+    "#882255", "#117733", "#332288", "#999933", "#44AA99", "#661100", "#DDCC77", "#888888")
+const CLASSICAL_INST_COLORS = [RGBAf(Makie.to_color(h)) for h in CLASSICAL_INST_HEX]
 
-Color of instrument `i` out of `n` in a plot: the `i`-th of `cool_pastel(max(n, 2))`,
-so instruments are spread over the cool colormap whatever their number.
+const INST_PALETTES = (:cool, :classical)
+
 """
-inst_color(i::Integer, n::Integer) = cool_pastel(max(n, 2))[i]
+    _inst_palette(p) -> Symbol
+
+Validate an `inst_palette` value (Symbol or, from a job config, String).
+"""
+function _inst_palette(p)
+    s = Symbol(p)
+    s in INST_PALETTES || throw(ArgumentError(
+        "inst_palette must be one of $(INST_PALETTES); got $(repr(p))"))
+    return s
+end
+
+"""
+    inst_color(i, n; palette = :cool) -> RGBAf
+
+Color of instrument `i` out of `n` in a plot.
+
+- `:cool` (default): the `i`-th of `cool_pastel(max(n, 2))`, so instruments are
+  spread over the cool colormap whatever their number.
+- `:classical`: the `i`-th of `CLASSICAL_INST_COLORS`, a categorical
+  set (Okabe-Ito, colorblind-safe, then eight more), independent of `n`.
+"""
+function inst_color(i::Integer, n::Integer; palette = :cool)
+    _inst_palette(palette) === :classical &&
+        return CLASSICAL_INST_COLORS[mod1(i, length(CLASSICAL_INST_COLORS))]
+    return cool_pastel(max(n, 2))[i]
+end
