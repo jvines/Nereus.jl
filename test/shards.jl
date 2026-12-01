@@ -292,7 +292,7 @@ const TEST_UNITS = [
     # likelihood, recovery, joint fit, resume, evidence; every engine; the
     # NOI-101822 parity (skipped unless NEREUS_NOI101822_CCF_DIR is set).
     # Standalone times, 4 threads, arm64 (2026-11-22), compile included.
-    (name = "test_ccf_components.jl", seconds = 820, files = ["test_ccf_components.jl"]),
+    (name = "test_ccf_components.jl", seconds = 900, files = ["test_ccf_components.jl"]),
     (name = "test_ccf_runjob_samplers.jl", seconds = 280, files = ["test_ccf_runjob_samplers.jl"]),
     (name = "test_ccf_parity_noi101822.jl", seconds = 1, files = ["test_ccf_parity_noi101822.jl"]),
     # CCF γ trends, shared_fwhm, pixel_correlation = :neff. Standalone, 4
