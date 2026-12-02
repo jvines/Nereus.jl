@@ -396,6 +396,7 @@ export
     plot_detrending, plot_transit_phasefold, plot_posteriors_lp,
     plot_orbit_skyplane, plot_pm_residuals, plot_rv_astrom_phasefold,
     plot_iad_residuals, plot_epoch_astrometry_orbit, plot_astrometry_model,
+    plot_rv_phasefold_astrom_sky,
     plot_relastrom_timeseries, plot_relastrom_residuals,
     plot_g23h_residuals, plot_pm_anomaly,
     plot_ttv_diagram, plot_ttv_diagram_multipanel, plot_transit_overlay,

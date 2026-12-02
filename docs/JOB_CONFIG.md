@@ -543,6 +543,7 @@ rather than a single number trusted.
       "orbit_skyplane", "relastrom_timeseries", "relastrom_residuals",
       "hgca_pm_residuals", "g23h_residuals", "iad_residuals",
       "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly", "rv_astrom_phasefold",
+      "rv_phasefold_astrom_sky",
       // ActivityGP
       "activity_gp_latent", "activity_gp_decomposition",   // only when an ActivityGP is configured
       // Diagnostics

@@ -444,6 +444,96 @@ function plot_astrometry_model(chains, params, data;
 end
 
 """
+    plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx=1,
+                                 color_by=:instrument, output=nothing, fmt=:png,
+                                 save_pdf=false, figsize=(1000, 1750),
+                                 n_draws=ASTROM_PHASEFOLD_N_DRAWS, credmass=0.85,
+                                 subtract_gp=true, robust_ylim=false,
+                                 ylim_instruments=nothing,
+                                 ylim_exclude=DEFAULT_YLIM_EXCLUDE,
+                                 inst_palette=:cool, orbit_frame=1.5,
+                                 bf_cutoff=5.0, normal_point_gap=0.01,
+                                 psi_tol=0.02, n_track=1200, mission_names=nothing)
+
+Companion `planet_idx` of an RV + epoch-astrometry fit in one figure.
+
+  Top: the RV phase fold of [`plot_rv_phasefold`](@ref), drawn by it -- other
+       signals subtracted, the 1/2/3σ bands and median of `n_draws` posterior
+       draws, residuals below. `color_by = :instrument` (default) gives every
+       instrument its pastel `cool` colour and a legend entry; `color_by = :bjd`
+       colours the points by BJD on the `cool` colormap, with a colorbar.
+
+  Bottom: the sky-plane orbit with the binned abscissae of every mission, the
+       `_sky` panel of [`plot_astrometry_model`](@ref), drawn by the same code.
+
+Saves `models/rv_phasefold_astrom_sky_K<k>.<fmt>` and, when there are two or
+more missions, `..._K<k>_<mission>` with the bottom panel zoomed on the most
+precise one (as `astrometry_model_K<k>_sky_<mission>`). Needs RV data and IAD;
+returns an empty `Figure`, saving nothing, without them.
+"""
+function plot_rv_phasefold_astrom_sky(chains, params, data;
+                                      planet_idx::Int = 1,
+                                      color_by = :instrument,
+                                      output::Union{Nothing, String} = nothing,
+                                      fmt::Symbol = :png,
+                                      save_pdf::Bool = false,
+                                      figsize = (1000, 1750),
+                                      n_draws::Int = ASTROM_PHASEFOLD_N_DRAWS,
+                                      credmass::Real = 0.85,
+                                      subtract_gp::Bool = true,
+                                      robust_ylim::Bool = false,
+                                      ylim_instruments = nothing,
+                                      ylim_exclude = DEFAULT_YLIM_EXCLUDE,
+                                      inst_palette = :cool,
+                                      orbit_frame::Real = 1.5,
+                                      bf_cutoff::Real = 5.0,
+                                      normal_point_gap::Real = 0.01,
+                                      psi_tol::Real = 0.02,
+                                      n_track::Int = 1200,
+                                      mission_names = nothing)
+    color_by = Symbol(color_by)   # a job config passes a String
+    color_by in (:instrument, :bjd) || throw(ArgumentError(
+        "color_by must be :instrument or :bjd, got :$color_by"))
+    _check_orbit_frame(orbit_frame)
+    n_rv(data) > 0 || return Figure()
+    S = _astrometry_model_scene(chains, params, data, planet_idx;
+                                bf_cutoff, normal_point_gap, psi_tol, n_track,
+                                mission_names)
+    S === nothing && return Figure()
+    insts = collect(1:S.n_inst)
+    frame_all  = _am_wide_frame(S, orbit_frame)
+    frame_zoom = S.zoom == 0 ? nothing : _am_sky_frame(S, [S.zoom]; bars = true)
+    base = output === nothing ? nothing :
+           joinpath(output, "models", "rv_phasefold_astrom_sky_K$(planet_idx)")
+    output === nothing || mkpath(joinpath(output, "models"))
+    save_fig(fig, suffix) = base === nothing ? nothing :
+        _save_plot("$(base)$(suffix).$fmt", fig; save_pdf = save_pdf, px_per_unit = 3)
+
+    with_theme(nereus_theme()) do
+        fig = Figure(; size = figsize)
+        # The fold is computed once; the zoom variant swaps the sky panel only.
+        plot_rv_phasefold(chains, params, data; planet = planet_idx,
+                          n_draws, credmass, subtract_gp, robust_ylim,
+                          ylim_instruments, ylim_exclude, inst_palette, color_by,
+                          _into = (fig, fig[1, 1]))
+        ax = _am_sky_axis(fig[2, 1])
+        _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
+                      linewidth = _am_wide_linewidth(S))
+        leg = _am_legend!(fig[3, 1], ax; nbanks = 2)
+        rowsize!(fig.layout, 1, Makie.Relative(0.40))
+        save_fig(fig, "")
+        if S.zoom != 0 && base !== nothing
+            delete!(leg); delete!(ax)
+            ax = _am_sky_axis(fig[2, 1])
+            _am_draw_sky!(ax, S, [S.zoom]; frame = frame_zoom)
+            _am_legend!(fig[3, 1], ax; nbanks = 2)
+            save_fig(fig, "_" * _mission_slug(S.names[S.zoom]))
+        end
+        fig
+    end
+end
+
+"""
     plot_epoch_astrometry_orbit(chains, params, data; planet_idx=1,
                                 output=nothing, fmt=:png, save_pdf=false,
                                 figsize=nothing, orbit_frame=1.5, bf_cutoff=5.0,
