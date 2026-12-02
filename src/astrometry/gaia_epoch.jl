@@ -80,21 +80,29 @@ const _GEP_REQUIRED = (:source_id, :transit_id, :ra0, :dec0, :obs_time_tcb,
                        :centroid_pos_al, :centroid_pos_error_al, :used_by_agis_al)
 
 # decode all rows into a column-oriented Dict (Symbol => Vector), from a file
-# path or the raw bytes of a VOTable
+# path or the raw bytes of a product (VOTable, ECSV or CSV; plain, gzip or ZIP)
 function _decode_gaia_epoch(src)
-    bytes = src isa AbstractString ? read(src) : src
-    tables, _ = read_votable(bytes)
-    i = findfirst(t -> haskey(t, "centroid_pos_al"), tables)
-    i === nothing && throw(ArgumentError(
+    bytes = src isa AbstractString ? read(src) : Vector{UInt8}(src)
+    # every epoch-astrometry table of the product: a DataLink VOTable, a ZIP of
+    # them, or an ESA bulk ECSV/CSV (plain or gzipped) -- see `_gaia_tables`
+    tables = filter(t -> haskey(t, "centroid_pos_al"), _gaia_tables(bytes))
+    isempty(tables) && throw(ArgumentError(
         "no epoch-astrometry table (no centroid_pos_al column) in " *
-        (src isa AbstractString ? src : "the VOTable")))
-    t = tables[i]
-    cols = Dict{Symbol, Vector{Any}}(Symbol(lowercase(k)) => v for (k, v) in t.columns)
+        (src isa AbstractString ? src : "the product")))
+    lc(t) = Dict{Symbol, Vector{Any}}(Symbol(lowercase(k)) => v for (k, v) in t.columns)
+    cols = lc(tables[1]); nrows = tables[1].nrows
+    for t in tables[2:end]                  # several tables: keep the shared columns
+        c = lc(t)
+        for k in collect(keys(cols))
+            haskey(c, k) ? append!(cols[k], c[k]) : delete!(cols, k)
+        end
+        nrows += t.nrows
+    end
     missing_cols = [c for c in _GEP_REQUIRED if !haskey(cols, c)]
     isempty(missing_cols) || throw(ArgumentError(
         "epoch-astrometry table lacks column(s) $(join(missing_cols, ", "))"))
-    haskey(cols, :g_mag) || (cols[:g_mag] = Any[NaN for _ in 1:t.nrows])
-    return cols, t.nrows
+    haskey(cols, :g_mag) || (cols[:g_mag] = Any[NaN for _ in 1:nrows])
+    return cols, nrows
 end
 
 # a CCD is used when its flag is true: a decoded Bool, or the raw T/t/1 byte

@@ -1363,7 +1363,8 @@ end
 const _GAIA_DR4_BLOCK_KEYS = ("source_id", "dr3_source_id", "epoch_astrometry", "epoch_rv",
                               "instrument", "rv_instrument", "jitter", "clip_outliers",
                               "drop_rv_outliers", "offline", "refresh", "cache_dir",
-                              "data_structure")
+                              "data_structure", "local_dir", "epoch_astrometry_path",
+                              "epoch_rv_path", "manifest")
 
 function _validate_gaia_dr4!(errs, g)
     g isa AbstractDict || (push!(errs, "`data.gaia_dr4` must be an object"); return errs)
@@ -1394,6 +1395,22 @@ function _validate_gaia_dr4!(errs, g)
     catch err
         push!(errs, "`data.gaia_dr4`: " * sprint(showerror, err))
     end
+    for k in (:local_dir, :epoch_astrometry_path, :epoch_rv_path, :manifest)
+        v = _get(g, k; default = nothing)
+        v === nothing && continue
+        ps = k === :local_dir && v isa AbstractVector ? v : [v]
+        if !all(p -> p isa AbstractString && !isempty(p), ps)
+            push!(errs, "`data.gaia_dr4.$k` must be a path" * (k === :local_dir ? " or a list of paths" : ""))
+            continue
+        end
+        for p in ps
+            ispath(expanduser(p)) || push!(errs, "`data.gaia_dr4.$k`: $(repr(p)) does not exist")
+        end
+    end
+    _has(g, :epoch_astrometry_path) && _get(g, :epoch_astrometry; default = true) === false &&
+        push!(errs, "`data.gaia_dr4` gives `epoch_astrometry_path` with `epoch_astrometry: false`")
+    _has(g, :epoch_rv_path) && _get(g, :epoch_rv; default = true) === false &&
+        push!(errs, "`data.gaia_dr4` gives `epoch_rv_path` with `epoch_rv: false`")
     return errs
 end
 
@@ -1402,12 +1419,17 @@ function _fetch_gaia_dr4_block(g)
     want_r = _get(g, :epoch_rv; default = true)
     cache = _get(g, :cache_dir; default = nothing)
     ds = _get(g, :data_structure; default = nothing)
+    lp(k) = (v = _get(g, k; default = nothing); v === nothing ? nothing : expanduser(String(v)))
+    ld = _get(g, :local_dir; default = String[])
+    ld = String[expanduser(String(d)) for d in (ld isa AbstractString ? [ld] : ld)]
     ep = fetch_gaia_dr4_epoch(;
         source_id = _get(g, :source_id; default = nothing),
         dr3_source_id = _get(g, :dr3_source_id; default = nothing),
         epoch_astrometry = want_a, epoch_rv = want_r,
         drop_rv_outliers = _get(g, :drop_rv_outliers; default = false),
         data_structure = ds === nothing ? nothing : String(ds),
+        local_dirs = ld, epoch_astrometry_path = lp(:epoch_astrometry_path),
+        epoch_rv_path = lp(:epoch_rv_path), manifest = lp(:manifest),
         offline = _get(g, :offline; default = _gaia_offline_default()),
         refresh = _get(g, :refresh; default = false),
         cache_dir = cache === nothing ? nereus_cache_dir("GaiaDR4/archive") : String(cache))
@@ -1418,7 +1440,9 @@ function _fetch_gaia_dr4_block(g)
     for (wanted, got, key, what) in ((want_a, astro, :epoch_astrometry, "epoch astrometry"),
                                      (want_r, rv, :epoch_rv, "epoch radial velocities"))
         (wanted && got === nothing) || continue
-        msg = "Gaia DR4 $(ep.source_id) has no usable $what in the archive"
+        msg = "Gaia DR4 $(ep.source_id) has no usable $what " *
+              (isempty(ld) && lp(:epoch_astrometry_path) === nothing && lp(:epoch_rv_path) === nothing &&
+               lp(:manifest) === nothing ? "in the archive" : "in the local files or the cache")
         # asked for by name: an error; on by default: say so and go on
         _has(g, key) && error(msg * "; set `data.gaia_dr4.$key: false` to fit without")
         @warn msg * "; fitting without"

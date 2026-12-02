@@ -688,16 +688,16 @@ function _gaia_datalink(a::GaiaArchive, sid::Integer; data_structure = nothing)
     return prods, errs, r.body
 end
 
-# --- product containers --------------------------------------------------------
+# --- product containers and table formats -----------------------------------------
 
 """
-    _gaia_votables(bytes) -> Vector{Vector{UInt8}}
+    _gaia_members(bytes) -> Vector{Vector{UInt8}}
 
-The VOTable documents in a product response: the response itself, or every
-member of a ZIP archive / gzip stream (the archive packs DataLink products
-that way), recursively.
+The documents in a product: the bytes themselves, or every member of a ZIP
+archive / gzip stream (the archive packs DataLink products that way, the
+bulk download serves `.csv.gz`), recursively.
 """
-function _gaia_votables(bytes::Vector{UInt8})
+function _gaia_members(bytes::Vector{UInt8})
     if length(bytes) >= 4 && bytes[1:4] == UInt8[0x50, 0x4b, 0x03, 0x04]
         out = Vector{UInt8}[]
         mktempdir() do dir
@@ -707,40 +707,305 @@ function _gaia_votables(bytes::Vector{UInt8})
             success(`$(p7zip_jll.p7zip()) x -y -bso0 -bsp0 -bse0 -o$(ex) $zp`) ||
                 throw(GaiaArchiveError("could not unpack a ZIP product"))
             for (root, _, files) in walkdir(ex), f in sort(files)
-                append!(out, _gaia_votables(read(joinpath(root, f))))
+                append!(out, _gaia_members(read(joinpath(root, f))))
             end
         end
         return out
     elseif length(bytes) >= 2 && bytes[1] == 0x1f && bytes[2] == 0x8b
-        return _gaia_votables(CodecZlib.transcode(CodecZlib.GzipDecompressor, bytes))
+        return _gaia_members(CodecZlib.transcode(CodecZlib.GzipDecompressor, bytes))
     end
-    head = _ascii_head(bytes, 256)
-    occursin(r"^\s*(<\?xml|<VOTABLE|<[A-Za-z]+:VOTABLE)"i, head) && return [bytes]
-    throw(GaiaArchiveError("product is not a VOTable (first bytes: " *
-                           repr(first(head, 40)) * "); only VOTable products are read"))
+    return [bytes]
+end
+
+"""
+    _gaia_tables(bytes) -> Vector{VOTableData}
+
+Every table in a product, whatever its packaging (plain, ZIP, gzip) and
+format: VOTable (DataLink), ECSV or CSV (the ESA bulk download).
+"""
+function _gaia_tables(bytes::Vector{UInt8})
+    out = VOTableData[]
+    for doc in _gaia_members(bytes)
+        head = _ascii_head(doc, 8192)
+        if occursin(r"^\s*(<\?xml|<VOTABLE|<[A-Za-z]+:VOTABLE)"i, head)
+            append!(out, first(read_votable(doc)))
+        elseif startswith(head, "# %ECSV") || _gaia_looks_csv(head)
+            push!(out, _read_gaia_csv(doc))
+        else
+            throw(GaiaArchiveError("product is not a VOTable, ECSV or CSV table " *
+                                   "(first bytes: " * repr(first(head, 40)) * ")"))
+        end
+    end
+    return out
+end
+
+# a CSV header row: comma-separated identifiers, one of them a source_id column
+_gaia_looks_csv(head) = occursin(r"^(#[^\n]*\n)*\s*\"?[A-Za-z_][A-Za-z0-9_]*\"?(,\"?[A-Za-z_][A-Za-z0-9_]*\"?)+(\r?\n|,?$)"s, head) &&
+                        occursin(r"source_id"i, head)
+
+# split one CSV record (RFC 4180 quoting) on `delim`
+function _csv_split(line::AbstractString, delim::Char)
+    out = String[]
+    buf = IOBuffer()
+    q = false
+    i = firstindex(line)
+    while i <= lastindex(line)
+        c = line[i]
+        if q
+            if c == '"'
+                j = nextind(line, i)
+                if j <= lastindex(line) && line[j] == '"'
+                    print(buf, '"'); i = j
+                else
+                    q = false
+                end
+            else
+                print(buf, c)
+            end
+        elseif c == '"'
+            q = true
+        elseif c == delim
+            push!(out, String(take!(buf)))
+        elseif c != '\r'
+            print(buf, c)
+        end
+        i = nextind(line, i)
+    end
+    push!(out, String(take!(buf)))
+    return out
+end
+
+const _CSV_NULLS = ("", "null", "NULL", "--", "nan", "NaN", "\"\"")
+
+# one CSV/ECSV scalar; `dt` the ECSV datatype ("" for plain CSV: inferred)
+function _csv_scalar(s::AbstractString, dt::AbstractString)
+    s = strip(s)
+    if s in _CSV_NULLS
+        return startswith(dt, "float") || dt == "" ? (dt == "" ? missing : NaN) : missing
+    end
+    if startswith(dt, "int") || startswith(dt, "uint")
+        return parse(Int64, s)
+    elseif startswith(dt, "float")
+        return parse(Float64, s)
+    elseif dt == "bool"
+        return lowercase(s) in ("true", "t", "1")
+    elseif dt == "string"
+        return String(s)
+    end
+    lowercase(s) in ("true", "false") && return lowercase(s) == "true"
+    v = tryparse(Int64, s); v === nothing || return v
+    v = tryparse(Float64, s); v === nothing || return v
+    return String(s)
+end
+
+# a field: a scalar, or an array written as "[a, b, ...]" (ECSV subtype x[n])
+function _csv_value(s::AbstractString, dt::AbstractString, sub::AbstractString)
+    t = strip(s)
+    if startswith(t, "[") && endswith(t, "]")
+        el = replace(sub, r"\[.*$" => "")
+        body = strip(t[2:end-1])
+        isempty(body) && return Any[]
+        return Any[_csv_array_elem(strip(x), el) for x in split(body, ',')]
+    end
+    return _csv_scalar(t, dt == "string" && !isempty(sub) ? "" : dt)
+end
+
+function _csv_array_elem(x::AbstractString, el::AbstractString)
+    x = strip(x, '"')
+    if x in _CSV_NULLS
+        return (el == "" || startswith(el, "float")) ? NaN : missing
+    end
+    return _csv_scalar(x, el)
+end
+
+"""
+    _read_gaia_csv(bytes) -> VOTableData
+
+A Gaia table in ECSV (YAML header with the column datatypes, `# %ECSV`) or
+plain CSV, as served by the ESA bulk download (cdn.gea.esac.esa.int): array
+columns are bracketed lists (`"[1.0, null, ...]"`), nulls are empty fields or
+`null`. Same shape as a decoded VOTable: floats null -> NaN, others missing.
+"""
+function _read_gaia_csv(bytes::Vector{UInt8})
+    text = String(copy(bytes))
+    lines = split(text, '\n')
+    dtypes = Dict{String, Tuple{String, String}}()
+    delim = ','
+    cur = ""
+    k = 1
+    while k <= length(lines) && startswith(lines[k], "#")
+        l = lines[k]
+        m = match(r"^#\s*delimiter:\s*'(.)'", l)
+        m === nothing || (delim = m.captures[1][1] == '\\' ? '\t' : m.captures[1][1])
+        m = match(r"name:\s*([A-Za-z0-9_]+)", l)
+        if m !== nothing
+            cur = String(m.captures[1])
+            dtypes[cur] = ("", "")
+        end
+        if !isempty(cur)
+            md = match(r"datatype:\s*([A-Za-z0-9_]+)", l)
+            md === nothing || (dtypes[cur] = (String(md.captures[1]), dtypes[cur][2]))
+            ms = match(r"subtype:\s*'?([A-Za-z0-9_]+(\[[^\]]*\])?)'?", l)
+            ms === nothing || (dtypes[cur] = (dtypes[cur][1], String(ms.captures[1])))
+        end
+        k += 1
+    end
+    while k <= length(lines) && isempty(strip(lines[k]))
+        k += 1
+    end
+    k > length(lines) && throw(ArgumentError("CSV table has no header row"))
+    names = [strip(n) for n in _csv_split(lines[k], delim)]
+    ncol = length(names)
+    cols = [Any[] for _ in 1:ncol]
+    spec = [get(dtypes, n, ("", "")) for n in names]
+    nrows = 0
+    for l in @view lines[k+1:end]
+        isempty(strip(l)) && continue
+        f = _csv_split(l, delim)
+        length(f) == ncol || throw(ArgumentError(
+            "CSV row $(nrows + 1) has $(length(f)) fields, the header $ncol"))
+        for j in 1:ncol
+            push!(cols[j], _csv_value(f[j], spec[j][1], spec[j][2]))
+        end
+        nrows += 1
+    end
+    fields = [VOField(n, "", spec[j][1], "", "") for (j, n) in enumerate(names)]
+    return VOTableData(fields, Dict{String, Vector{Any}}(n => cols[j] for (j, n) in enumerate(names)),
+                       Dict{String, String}(), nrows)
 end
 
 """Whether a product's bytes hold rows of `sid` for purpose `w`."""
 function _gaia_has_rows(w::Symbol, bytes::Vector{UInt8}, sid::Integer)
-    docs = _gaia_votables(bytes)
-    if w === :epoch_astrometry
-        for d in docs
-            try
-                read_gaia_epoch_votable(d, sid)
-                return true
-            catch err
-                err isa ArgumentError || rethrow()
-            end
-        end
-        return false
-    end
-    for d in docs, t in first(read_votable(d))
-        haskey(t, "radial_velocity") || continue
+    col = w === :epoch_astrometry ? "centroid_pos_al" : "radial_velocity"
+    for t in _gaia_tables(bytes)
+        haskey(t, col) || continue
         s = _vocol(t, "source_id", nothing)
         (s === nothing ? t.nrows > 0 : any(x -> x !== missing && Int64(x) == sid, s)) &&
             return true
     end
     return false
+end
+
+# --- local files -------------------------------------------------------------------
+
+# HEALPix level-8 pixel of a source (source_id / 2^35 is level 12): the ESA bulk
+# files are named by the level-8 range they hold, `<Product>_<from>-<to>.csv.gz`.
+_gaia_hpx8(sid::Integer) = Int64(sid) >> 43
+
+"""The product a local file holds, from its name (`nothing` when unknown)."""
+function _gaia_file_kind(f::AbstractString)
+    b = basename(f)
+    b = replace(b, r"(\.(xml|vot|votable|fits|csv|ecsv|zip|gz|bin))+$"i => "")
+    b = replace(b, r"_[0-9a-f]{16}$" => "")              # research downloader link key
+    b = replace(b, r"_\d+-\d+$" => "")                   # ESA bulk HEALPix range
+    # CamelCase bulk names (EpochAstrometry, RvsEpochParametersSingle) -> words
+    b = replace(b, r"([a-z0-9])([A-Z])" => s"\1_\2")
+    return _gaia_norm(b)
+end
+
+function _gaia_file_in_range(f::AbstractString, sid::Integer)
+    m = match(r"_(\d+)-(\d+)(\.[A-Za-z.]+)?$", basename(f))
+    m === nothing && return true
+    h = _gaia_hpx8(sid)
+    return parse(Int64, m.captures[1]) <= h <= parse(Int64, m.captures[2])
+end
+
+const _GAIA_LOCAL_EXT = r"\.(xml|vot|votable|csv|ecsv|zip|gz)$"i
+
+"""
+    _gaia_local_files(dirs, sid, w; named = false) -> Vector{String}
+
+Candidate local files for purpose `w` of DR4 `sid`, best first. In each
+directory: the research downloader's per-source folder `<dir>/<sid>/` (and
+`<dir>/<sid>/` one level down, e.g. `<dir>/union/<sid>/`), then files in the
+directory itself named for the product (a bulk file only when its HEALPix
+range holds the source). A path that is a file is taken as is (`named`: an
+explicitly given product file, whatever its name).
+"""
+function _gaia_local_files(dirs, sid::Integer, w::Symbol; named::Bool = false)
+    cand = Tuple{Int, Int, String}[]
+    n = 0
+    function consider(f; any_name = false)
+        isfile(f) || return
+        pw, pr = _gaia_purpose(_gaia_file_kind(f))
+        if pw === w || (any_name && pw === nothing)
+            push!(cand, (pw === w ? pr : 9, n += 1, f))
+        end
+    end
+    function scan(d)
+        for f in sort(readdir(d; join = true))
+            occursin(_GAIA_LOCAL_EXT, f) && _gaia_file_in_range(f, sid) && isfile(f) && consider(f)
+        end
+    end
+    for d in (dirs isa AbstractString ? [dirs] : dirs)
+        if isfile(d)
+            consider(d; any_name = named)
+            continue
+        end
+        isdir(d) || continue
+        sub = joinpath(d, string(sid))
+        isdir(sub) && scan(sub)
+        for e in sort(readdir(d; join = true))
+            # a run folder (express_ppps/, union/) holding per-source folders;
+            # numeric names are source folders themselves and files are skipped
+            occursin(r"^\d+$", basename(e)) && continue
+            occursin(_GAIA_LOCAL_EXT, e) && continue
+            s2 = joinpath(e, string(sid))
+            isdir(s2) && scan(s2)
+        end
+        scan(d)
+    end
+    sort!(cand)
+    return unique!([c[3] for c in cand])
+end
+
+"""
+    _gaia_local_dr3_map(dr3, paths, manifest) -> Union{Int64, Nothing}
+
+The DR4 source_id of DR3 `dr3` from local files: the research downloader's
+manifests (`manifest*.csv`, columns `source_id_dr3`, `source_id_dr4`) given
+as `manifest`, in the given directories or their parent, or a neighbourhood
+dump (`dr3_source_id`, `source_id`). Several distinct counterparts are an
+error, as in the archive lookup.
+"""
+function _gaia_local_dr3_map(dr3::Integer, paths, manifest)
+    files = String[]
+    manifest === nothing || push!(files, String(manifest))
+    for p in paths
+        for d in unique([isdir(p) ? p : dirname(p), dirname(abspath(isdir(p) ? p : dirname(p)))])
+            isdir(d) || continue
+            for f in readdir(d; join = true)
+                occursin(r"(manifest|neighbour|neighbor)[^/]*\.csv(\.gz)?$"i, basename(f)) &&
+                    isfile(f) && push!(files, f)
+            end
+        end
+    end
+    found = Set{Int64}()
+    for f in unique(files)
+        t = try
+            only(_gaia_tables(read(f)))
+        catch err
+            @warn "Gaia DR4: could not read the DR3 map $f" exception = err
+            continue
+        end
+        a = haskey(t, "source_id_dr3") ? "source_id_dr3" :
+            haskey(t, "dr3_source_id") ? "dr3_source_id" : nothing
+        b = haskey(t, "source_id_dr4") ? "source_id_dr4" :
+            haskey(t, "dr4_source_id") ? "dr4_source_id" :
+            (a == "dr3_source_id" && haskey(t, "source_id")) ? "source_id" : nothing
+        (a === nothing || b === nothing) && continue
+        ca = _vocol(t, a); cb = _vocol(t, b)
+        rel = _vocol(t, "release", fill("Gaia DR4", t.nrows))
+        for i in 1:t.nrows
+            (ca[i] isa Integer && ca[i] == dr3 && cb[i] isa Integer) || continue
+            (rel[i] === missing || occursin("DR4", string(rel[i]))) || continue
+            push!(found, Int64(cb[i]))
+        end
+    end
+    isempty(found) && return nothing
+    length(found) > 1 && throw(GaiaArchiveError(
+        "DR3 $dr3 has several DR4 counterparts in the local files: $(sort!(collect(found)))"))
+    return only(found)
 end
 
 # --- epoch RVs -----------------------------------------------------------------
@@ -777,10 +1042,7 @@ real orbit can trip, so it is ignored unless `drop_rv_outliers = true`.
 """
 function read_gaia_epoch_rv(src, source_id::Integer; drop_rv_outliers::Bool = false)
     bytes = src isa AbstractString ? read(src) : Vector{UInt8}(src)
-    tabs = VOTableData[]
-    for doc in _gaia_votables(bytes)
-        append!(tabs, first(read_votable(doc)))
-    end
+    tabs = _gaia_tables(bytes)
     filter!(t -> haskey(t, "radial_velocity"), tabs)
     isempty(tabs) && throw(ArgumentError("no epoch-RV table (no radial_velocity column)"))
     bjd = Float64[]; rv = Float64[]; err = Float64[]; tid = Int64[]
@@ -912,31 +1174,48 @@ _gaia_offline_default() = lowercase(get(ENV, "NEREUS_OFFLINE", "")) in ("1", "tr
     fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
                          epoch_astrometry = true, epoch_rv = true,
                          drop_rv_outliers = false, data_structure = nothing,
+                         local_dirs = String[], epoch_astrometry_path = nothing,
+                         epoch_rv_path = nothing, manifest = nothing,
                          cache_dir = nereus_cache_dir("GaiaDR4/archive"),
                          offline = ENV["NEREUS_OFFLINE"] in ("1", "true", "yes"),
                          refresh = false, archive = nothing, verbose = true)
         -> GaiaDR4Epoch
 
-Gaia DR4 epoch astrometry and/or epoch RVs of one source, from the ESA
-archive or the on-disk cache.
+Gaia DR4 epoch astrometry and/or epoch RVs of one source, from local files,
+the on-disk cache or the ESA archive, in that order.
 
-Give the DR4 `source_id`, or a `dr3_source_id` to map through the archive's
-DR3 neighbourhood table (one counterpart required). Products are discovered
-from the DataLink response for the source and cached content-addressed under
-`cache_dir`; with the cache record in place nothing is requested, and
-`offline = true` never requests (a missing record is then an error).
-`refresh = true` ignores the cache records and fetches again.
+Give the DR4 `source_id`, or a `dr3_source_id` (mapped through a downloader
+manifest or neighbourhood file among the local files, then the cache, then
+the archive's DR3 neighbourhood table; one counterpart required).
 
-A product the archive does not publish for the source comes back as
-`nothing` (epoch RVs exist only for bright stars, G_RVS <= 14).
-`data_structure` overrides the DataLink data-structure choice (default: the
-Gaia data model). `archive` is a [`GaiaArchive`](@ref) session (one is made
-when needed).
+**Local files.** `epoch_astrometry_path` / `epoch_rv_path` name a product file
+(or a directory to look in), `local_dirs` directories holding products: the
+research-repo downloader's layout (`<dir>/<source_id>/EPOCH_ASTROMETRY_<key>.xml`,
+`..._RVS_SINGLE_<key>.zip`, ...) or ESA bulk files (`EpochAstrometry_<a>-<b>.csv.gz`,
+only the HEALPix range holding the source is read). DataLink VOTables, ECSV
+and CSV, plain, gzipped or zipped, are read. When any of these three is given,
+**the network is never used**: what is not found locally or in the cache is
+taken as not published. Directories in `NEREUS_GAIA_DR4_DIR` (`:`-separated)
+are searched too when none is given, but there cache and archive follow.
+
+**Cache and archive.** Products fetched from the archive are cached
+content-addressed under `cache_dir`; with the cache record in place nothing
+is requested, `offline = true` never requests, `refresh = true` ignores the
+cache records. Products are discovered from the DataLink response for the
+source; `data_structure` overrides the data-structure choice (default: the
+Gaia data model). `archive` is a [`GaiaArchive`](@ref) session.
+
+A product not published for the source comes back as `nothing` (epoch RVs
+exist only for bright stars, G_RVS <= 14).
 """
 function fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
                               epoch_astrometry::Bool = true, epoch_rv::Bool = true,
                               drop_rv_outliers::Bool = false,
                               data_structure::Union{Nothing, AbstractString} = nothing,
+                              local_dirs = String[],
+                              epoch_astrometry_path::Union{Nothing, AbstractString} = nothing,
+                              epoch_rv_path::Union{Nothing, AbstractString} = nothing,
+                              manifest::Union{Nothing, AbstractString} = nothing,
                               cache_dir::AbstractString = nereus_cache_dir("GaiaDR4/archive"),
                               offline::Bool = _gaia_offline_default(),
                               refresh::Bool = false,
@@ -947,25 +1226,46 @@ function fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
     (epoch_astrometry || epoch_rv) || throw(ArgumentError(
         "nothing to fetch: epoch_astrometry and epoch_rv are both false"))
     root = String(cache_dir)
+    dirs = String[String(d) for d in (local_dirs isa AbstractString ? [local_dirs] : local_dirs)]
+    explicit = Dict{Symbol, String}()
+    epoch_astrometry_path === nothing || (explicit[:epoch_astrometry] = String(epoch_astrometry_path))
+    epoch_rv_path === nothing || (explicit[:epoch_rv] = String(epoch_rv_path))
+    local_only = !isempty(dirs) || !isempty(explicit) || manifest !== nothing
+    for p in vcat(dirs, collect(values(explicit)), manifest === nothing ? String[] : [String(manifest)])
+        ispath(p) || throw(ArgumentError("Gaia DR4 local path $(repr(p)) does not exist"))
+    end
+    if !local_only
+        for d in split(get(ENV, "NEREUS_GAIA_DR4_DIR", ""), ':'; keepempty = false)
+            isdir(d) ? push!(dirs, String(d)) :
+                @warn "NEREUS_GAIA_DR4_DIR entry $(repr(d)) is not a directory; ignored"
+        end
+    end
     sess = Ref{Union{Nothing, GaiaArchive}}(archive)
-    function net()
+    function net(what)
+        local_only && throw(GaiaArchiveError(
+            "$what is not in the local Gaia DR4 files or the cache, and local files were " *
+            "given, so the archive is not contacted"))
         offline && throw(GaiaArchiveError("offline, and the Gaia DR4 cache under $root " *
-                                          "lacks what this fit needs (run once online)"))
+                                          "lacks $what (run once online)"))
         sess[] === nothing && (sess[] = GaiaArchive())
         _gaia_login!(sess[])
         return sess[]
     end
 
-    # 1. the DR4 source_id
+    # 1. the DR4 source_id: local manifest / neighbourhood file, cache, archive
     dr3 = dr3_source_id === nothing ? nothing : Int64(_parse_gaia_id(dr3_source_id))
     sid = if dr3 === nothing
         _parse_gaia_dr4_id(source_id)
     else
-        rec = refresh ? nothing : _gaia_ref_read(root, "dr3", dr3)
-        if rec !== nothing
+        s = _gaia_local_dr3_map(dr3, vcat(dirs, collect(values(explicit))), manifest)
+        rec = (s !== nothing || refresh) ? nothing : _gaia_ref_read(root, "dr3", dr3)
+        if s !== nothing
+            verbose && @info "Gaia DR3 $dr3 -> DR4 $s (local files)"
+            s
+        elseif rec !== nothing
             Int64(rec["source_id"])
         else
-            a = net()
+            a = net("the DR4 counterpart of DR3 $dr3")
             s = resolve_gaia_dr4_source_id(dr3; archive = a)
             _gaia_ref_write(root, "dr3", dr3, Dict{String, Any}(
                 "dr3_source_id" => dr3, "source_id" => s, "table" => a.xmatch[1],
@@ -975,31 +1275,62 @@ function fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
         end
     end
 
-    # 2. the products, cache first
-    rec = refresh ? nothing : _gaia_ref_read(root, "dr4", sid)
-    rec === nothing && (rec = Dict{String, Any}("source_id" => sid, "release" => GAIA_DR4_RELEASE,
-                                                "products" => Dict{String, Any}()))
-    prods_rec = rec["products"]
     want = Symbol[]
     epoch_astrometry && push!(want, :epoch_astrometry)
     epoch_rv && push!(want, :epoch_rv)
     blobs = Dict{Symbol, Union{Nothing, Vector{UInt8}}}()
-    todo = Symbol[]
+    used = Dict{String, Any}()                      # provenance per product
+
+    # 2. local files
     for w in want
+        files = haskey(explicit, w) ? _gaia_local_files(explicit[w], sid, w; named = true) :
+                _gaia_local_files(vcat(dirs, String[isdir(p) ? p : dirname(p) for p in values(explicit)]), sid, w)
+        for f in files
+            b = read(f)
+            _gaia_has_rows(w, b, sid) || continue
+            blobs[w] = b
+            used[String(w)] = Dict{String, Any}("local_file" => abspath(f),
+                "kind" => _gaia_file_kind(f), "sha256" => bytes2hex(sha256(b)),
+                "bytes" => length(b))
+            verbose && @info "Gaia DR4 $sid: $(w) from $f"
+            break
+        end
+        haskey(blobs, w) && continue
+        haskey(explicit, w) && throw(ArgumentError(
+            "$(explicit[w]) holds no $(w) rows for Gaia DR4 $sid"))
+    end
+
+    # 3. the cache, then the archive
+    rest = [w for w in want if !haskey(blobs, w)]
+    rec = refresh ? nothing : _gaia_ref_read(root, "dr4", sid)
+    rec === nothing && (rec = Dict{String, Any}("source_id" => sid, "release" => GAIA_DR4_RELEASE,
+                                                "products" => Dict{String, Any}()))
+    prods_rec = rec["products"]
+    todo = Symbol[]
+    for w in rest
         if haskey(prods_rec, String(w))
             e = prods_rec[String(w)]
             if e === nothing
                 blobs[w] = nothing                       # recorded as not published
+                used[String(w)] = nothing
                 continue
             end
             b = _gaia_cache_get(root, String(e["sha256"]))
-            b === nothing ? push!(todo, w) : (blobs[w] = b)
+            b === nothing ? push!(todo, w) : (blobs[w] = b; used[String(w)] = e)
         else
             push!(todo, w)
         end
     end
+    if !isempty(todo) && local_only
+        # local files only: what is in neither is not available here
+        for w in todo
+            blobs[w] = nothing
+            used[String(w)] = nothing
+        end
+        empty!(todo)
+    end
     if !isempty(todo)
-        a = net()
+        a = net("the DataLink products of DR4 $sid")
         verbose && @info "Gaia archive: DataLink products of DR4 $sid"
         products, errs, dlbody = _gaia_datalink(a, sid; data_structure)
         rec["datalink"] = Dict{String, Any}("sha256" => _gaia_cache_put!(root, dlbody),
@@ -1036,23 +1367,17 @@ function fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
                 blobs[w] = r.body
                 break
             end
+            used[String(w)] = prods_rec[String(w)]
             delete!(rec, "notes_$(w)")
             isempty(notes) || (rec["notes_$(w)"] = notes)
         end
         _gaia_ref_write(root, "dr4", sid, rec)
     end
 
-    # 3. parse
+    # 4. parse
     astro = nothing
     if epoch_astrometry && blobs[:epoch_astrometry] !== nothing
-        for doc in _gaia_votables(blobs[:epoch_astrometry])
-            try
-                astro = read_gaia_epoch_votable(doc, sid)
-                break
-            catch err
-                err isa ArgumentError || rethrow()
-            end
-        end
+        astro = read_gaia_epoch_votable(blobs[:epoch_astrometry], sid)
     end
     rv = nothing
     if epoch_rv && blobs[:epoch_rv] !== nothing
@@ -1060,8 +1385,7 @@ function fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
     end
     prov = Dict{String, Any}("source_id" => sid, "dr3_source_id" => dr3,
                              "release" => GAIA_DR4_RELEASE, "cache_dir" => root,
-                             "products" => Dict{String, Any}(k => v for (k, v) in prods_rec
-                                                             if Symbol(k) in want))
+                             "products" => used)
     astro === nothing || (prov["n_ccd"] = length(astro.iad.t))
     if rv !== nothing
         prov["n_rv"] = length(rv.bjd); prov["n_rv_invalid"] = rv.n_invalid
