@@ -228,7 +228,12 @@ function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
         kite_area2 = zero(T)
         Πmkap1 = kap0                           # not read on this branch
     else
-        kite_area2 = sqrt(Transits.sqarea_triangle(one(T), r, b))
+        # Zero at the contacts b = 1 + r and b = r - 1, where rounding can put the
+        # radicand an ulp below it (-8.9e-17 at r >= 1, a DomainError in sqrt):
+        # there it is the contact's own value, 0, so the flux is continuous through
+        # it, and a Dual gets zero partials rather than 0 × Inf.
+        sqarea = Transits.sqarea_triangle(one(T), r, b)
+        kite_area2 = sqarea > 0 ? sqrt(sqarea) : zero(sqarea)
         r2m1 = (r - 1) * (r + 1)
         kap0 = atan(kite_area2, r2m1 + b2)
         Πmkap1 = atan(kite_area2, r2m1 - b2)
