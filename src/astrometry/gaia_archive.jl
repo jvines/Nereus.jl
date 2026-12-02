@@ -16,13 +16,13 @@
 #      neighbourhood table in the gaiadr4 schema is found there. A DR3 id with
 #      no counterpart or with several is an error naming them: a counterpart is
 #      never picked by proximity. A DR3 id is never used as a DR4 id.
-#   2. The DataLink `links` service is asked for `ID = "Gaia DR4 <source_id>"`.
-#      Products come from the response itself: rows with an `access_url`, and
-#      rows pointing at a service descriptor whose input parameters (retrieval
-#      type, data structure, format, release) are filled from the row and the
-#      advertised options. DR4 renamed several structures relative to DR3, so
-#      product names are matched by meaning (EPOCH + ASTROMETRY, RVS + SINGLE +
-#      PARAMETERS ...), never against a fixed list.
+#   2. Each product is requested from the data server directly
+#      (`<data-server>/data?ID=Gaia DR4 <sid>&RETRIEVAL_TYPE=<RT>&
+#      LINKING_PARAMETER=SOURCE_ID`, what the DataLink `#this` rows point at):
+#      EPOCH_ASTROMETRY then EPOCH_ASTROMETRY_BRIGHT, and
+#      EPOCH_PARAMETERS_RVS_SINGLE. The DataLink `links` service is not asked
+#      (slow or unavailable under load); `discover_gaia_dr4_products` still
+#      parses a links answer for callers that have one.
 #   3. Each product's bytes are stored content-addressed (SHA-256) under the
 #      cache directory, with a small JSON record per source naming the objects.
 #      A rerun with the records in place makes no request; `offline = true`
