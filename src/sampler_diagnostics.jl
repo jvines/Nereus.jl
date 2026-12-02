@@ -172,7 +172,13 @@ function _result_tempered_quotable(result)
     sw = hasproperty(result, :acceptance_swap) ? getproperty(result, :acceptance_swap) : nothing
     (βs isa AbstractVector && sw isa AbstractVector && !isempty(βs)) ||
         return (false, "the run does not record its ladder and swap rates")
-    return _tempered_quotable(βs, sw)
+    # The half-run values, where the report keeps them (`_evidence_halves`).
+    halves = (NaN, NaN)
+    for rf in (:evidence, :evidence_report)
+        r = hasproperty(result, rf) ? getproperty(result, rf) : nothing
+        (r !== nothing && hasproperty(r, :halves)) && (halves = r.halves; break)
+    end
+    return _tempered_quotable(βs, sw; halves)
 end
 
 # The evidence block of summary.json, for run_job (`_populate_summary!`) and the

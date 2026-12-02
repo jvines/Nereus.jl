@@ -167,12 +167,46 @@ end
     n_obs = length(t)
     invP  = 1.0 / P                                      # one divide per period…
     nb    = n_phase_bins
-    @inbounds for i in 1:n_obs
-        x  = t[i] * invP                                 # …not per cadence
-        ph = x - floor(x)                                # ∈ [0,1)
-        b  = min(nb, 1 + unsafe_trunc(Int, ph * nb))     # ph ≥ 0 ⇒ trunc == floor
-        bin_w[b]  += w[i]
-        bin_wf[b] += wf[i]
+    if length(bin_w) >= 4nb && length(bin_wf) >= 4nb
+        # Four interleaved accumulator sets (cadence i goes to set i mod 4). Time-
+        # ordered cadences fall in the same phase bin run after run, so a single
+        # set serialises the adds on one memory location (store-to-load latency);
+        # four independent chains run about 2.5x faster. Same per-bin sums up to
+        # the order of the additions (1e-16 relative).
+        @inbounds begin
+            n4 = n_obs - n_obs % 4
+            i = 1
+            while i <= n4
+                for u in 0:3
+                    x  = t[i + u] * invP
+                    ph = x - floor(x)
+                    b  = min(nb, 1 + unsafe_trunc(Int, ph * nb)) + u * nb
+                    bin_w[b]  += w[i + u]
+                    bin_wf[b] += wf[i + u]
+                end
+                i += 4
+            end
+            while i <= n_obs
+                x  = t[i] * invP
+                ph = x - floor(x)
+                b  = min(nb, 1 + unsafe_trunc(Int, ph * nb))
+                bin_w[b]  += w[i]
+                bin_wf[b] += wf[i]
+                i += 1
+            end
+            for b in 1:nb
+                bin_w[b]  = (bin_w[b] + bin_w[b + nb]) + (bin_w[b + 2nb] + bin_w[b + 3nb])
+                bin_wf[b] = (bin_wf[b] + bin_wf[b + nb]) + (bin_wf[b + 2nb] + bin_wf[b + 3nb])
+            end
+        end
+    else
+        @inbounds for i in 1:n_obs
+            x  = t[i] * invP                                 # …not per cadence
+            ph = x - floor(x)                                # ∈ [0,1)
+            b  = min(nb, 1 + unsafe_trunc(Int, ph * nb))     # ph ≥ 0 ⇒ trunc == floor
+            bin_w[b]  += w[i]
+            bin_wf[b] += wf[i]
+        end
     end
 
     best_snr   = 0.0
@@ -296,6 +330,7 @@ function _box_least_squares(
     rho_star::Union{Nothing, Float64} = nothing,
     duration_multipliers::Vector{Float64} = [0.3, 0.5, 0.7, 1.0, 1.3],
     flank_frac::Float64 = 0.0,
+    spawn::Bool = false,
 )
     n_obs = length(t)
     n_per = length(periods)
@@ -324,8 +359,8 @@ function _box_least_squares(
         # >= 1.12 and took the whole pre-fit transit search down with it (see
         # src/threading.jl).
         n_slots = _nthread_chunks()
-        BW  = [zeros(Float64, n_phase_bins) for _ in 1:n_slots]
-        BWF = [zeros(Float64, n_phase_bins) for _ in 1:n_slots]
+        BW  = [zeros(Float64, 4 * n_phase_bins) for _ in 1:n_slots]
+        BWF = [zeros(Float64, 4 * n_phase_bins) for _ in 1:n_slots]
         chunks = _chunk_ranges(n_per, n_slots)
         Threads.@threads :static for slot in 1:length(chunks)
             for pi in chunks[slot]
@@ -338,9 +373,30 @@ function _box_least_squares(
                 period_t0[pi]    = t0; period_dur[pi]   = du
             end
         end
+    elseif spawn && Threads.nthreads() > 1 && n_per >= 64
+        # Dynamically scheduled chunks (Threads.@spawn, not @threads :static, so it
+        # is legal from inside a sampler's static region and idle threads pick the
+        # chunks up). Every period is independent and writes its own slot, so the
+        # result is bit-identical to the serial loop.
+        chunks = _chunk_ranges(n_per, 4 * Threads.nthreads())
+        tasks = map(chunks) do ch
+            Threads.@spawn begin
+                bw  = zeros(Float64, 4 * n_phase_bins)
+                bwf = zeros(Float64, 4 * n_phase_bins)
+                @inbounds for pi in ch
+                    durs_pi = rho_star === nothing ? durations :
+                              _duty_grid(rho_star, periods[pi], duration_multipliers)
+                    s, d, t0, du = _bls_one_period(t, w, wf, W, periods[pi], durs_pi,
+                                                    n_phase_bins, bw, bwf; flank_frac=flank_frac)
+                    period_score[pi] = s; period_depth[pi] = d
+                    period_t0[pi]    = t0; period_dur[pi]   = du
+                end
+            end
+        end
+        foreach(wait, tasks)
     else
-        bin_w  = zeros(Float64, n_phase_bins)
-        bin_wf = zeros(Float64, n_phase_bins)
+        bin_w  = zeros(Float64, 4 * n_phase_bins)
+        bin_wf = zeros(Float64, 4 * n_phase_bins)
         @inbounds for pi in 1:n_per
             durs_pi = rho_star === nothing ? durations :
                       _duty_grid(rho_star, periods[pi], duration_multipliers)
@@ -401,7 +457,8 @@ function _refine_bls_period(t::Vector{Float64}, w::Vector{Float64},
                              wf::Vector{Float64}, W::Float64, P_coarse::Float64,
                              t0_coarse::Float64, dur_coarse::Float64;
                              half_frac::Float64 = 0.006,
-                             n1::Int = 1000, n2::Int = 300)
+                             n1::Int = 1000, n2::Int = 300,
+                             spawn::Bool = false)
     n = length(t)
     if !(n > 0 && P_coarse > 0 && dur_coarse > 0)
         t0_abs = (n > 0 && P_coarse > 0) ?
@@ -416,7 +473,9 @@ function _refine_bls_period(t::Vector{Float64}, w::Vector{Float64},
     half_dur = 0.5 * dur_coarse
     # In-box flux SNR at one trial period (non-binned, fixed phase).
     snr_at = function (P)
-        sw = 0.0; swf = 0.0
+        # `local`: the enclosing function also has sw/swf (the depth below), and a
+        # closure would share them, a data race when the sweep is spawned.
+        local sw = 0.0; local swf = 0.0
         @inbounds for i in 1:n
             d = t[i] - t_anchor
             r = d - P * round(d / P)        # circular distance ∈ [-P/2, P/2)
@@ -431,10 +490,28 @@ function _refine_bls_period(t::Vector{Float64}, w::Vector{Float64},
     # ~dur/baseline so the sharp SNR peak isn't stepped over).
     P_lo = P_coarse * (1 - half_frac); P_hi = P_coarse * (1 + half_frac)
     best_snr = -Inf; best_P = P_coarse
-    for j in 0:(n1 - 1)
-        P = P_lo + (P_hi - P_lo) * (j / (n1 - 1))
-        s = snr_at(P)
-        s > best_snr && (best_snr = s; best_P = P)
+    trial_P(j) = P_lo + (P_hi - P_lo) * (j / (n1 - 1))
+    if spawn && Threads.nthreads() > 1
+        # The 1000 trial periods are independent: evaluate them in dynamically
+        # scheduled chunks, then take the argmax in the serial order (first strict
+        # maximum), so the result is bit-identical to the serial sweep.
+        snr1 = Vector{Float64}(undef, n1)
+        tasks = map(_chunk_ranges(n1, 2 * Threads.nthreads())) do ch
+            Threads.@spawn for j in ch
+                snr1[j] = snr_at(trial_P(j - 1))
+            end
+        end
+        foreach(wait, tasks)
+        for j in 0:(n1 - 1)
+            s = snr1[j + 1]
+            s > best_snr && (best_snr = s; best_P = trial_P(j))
+        end
+    else
+        for j in 0:(n1 - 1)
+            P = trial_P(j)
+            s = snr_at(P)
+            s > best_snr && (best_snr = s; best_P = P)
+        end
     end
     # Stage 2: zoom ±3 stage-1 spacings around the stage-1 max.
     span1 = (P_hi - P_lo) / (n1 - 1)

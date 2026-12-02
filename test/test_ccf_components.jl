@@ -1,8 +1,8 @@
 # CCF profiles as Gaussian line components (src/ccf_data.jl,
 # src/ccf_likelihood.jl): the container, the layout, the likelihood against a
 # hand computation, each component type, gradients, recovery of injected
-# blends, the edge cases, a joint fit that shares the orbit, checkpoints, and
-# the evidence estimators. Every sampler through run_job is in
+# blends, a single line not taken for two, the edge cases, a joint fit that
+# shares the orbit, checkpoints, and the evidence estimators. Every sampler through run_job is in
 # test_ccf_runjob_samplers.jl; the NOI-101822 parity in
 # test_ccf_parity_noi101822.jl.
 using Test
@@ -428,5 +428,48 @@ end
             end
         end
         @test lz[2] - lz[1] > 10                            # the blend is detected
+    end
+
+    @testset "one line: a second component is not detected" begin
+        # CCFs of a single static line, fitted with that line alone and with an
+        # extra component tied to the orbit. The extra component can only soak
+        # up noise: the best fit gains no more than chance gives four extra
+        # parameters, and the evidence prefers one component.
+        single = [CS_BLEND[1]]
+        common = (jitter = :shared, continuum = :shared, depth_scale = :none)
+        synth = (n_epochs = 6, scale_sd = 0.0, cont_sd = 0.0, seed = 6)
+        lz = Dict{Int, Float64}(); lmax = Dict{Int, Float64}()
+        for (nc, fit) in ((1, single), (2, CS_BLEND))
+            pri = Dict{String, Nereus.PriorSpec}()
+            for c in fit
+                pri["ccf_gamma_SIM_$(c[1])"] = UniformPrior(-10.0, 30.0)
+                pri["ccf_fwhm_SIM_$(c[1])"] = UniformPrior(4.0, 40.0)
+                pri["ccf_depth_SIM_$(c[1])"] = UniformPrior(0.0, 0.5)
+                c[2] == 1 && (pri["ccf_K_SIM_$(c[1])"] = UniformPrior(-40.0, 40.0))
+            end
+            pri["ccf_cont_SIM"] = UniformPrior(0.95, 1.05)
+            pri["ccf_jit_SIM"] = LogUniformPrior(1e-4, 0.1)
+            p, data, truth = cs_model(; comps = single, fit, priors = pri, synth, common...)
+            r, _ = _map(p, data)
+            th = Nereus.Theta{Float64}(p); Nereus.set_unfrozen!(th, r.x_map)
+            lmax[nc] = ccf_log_likelihood(th, data)
+            if nc == 1
+                # the single line is recovered
+                σ = _sigmas(NereusTarget(p, data; unconstrained = false), r.x_map)
+                for (par, tv) in (("gamma", 10.0), ("fwhm", 12.0), ("depth", 0.15))
+                    i = findfirst(==("ccf_$(par)_SIM_A"), r.param_names)
+                    @test abs(r.x_map[i] - tv) < 4σ[i]
+                end
+            end
+            _, lzn, _ = sample_nested(NereusTarget(p, data; unconstrained = false), data;
+                                      n_live = 150, dlogz = 0.5, seed = 2,
+                                      show_progress = false)
+            @test isfinite(lzn)
+            lz[nc] = lzn
+        end
+        # ln L gain of four nuisance parameters on pure noise: χ²₄/2, below 10
+        # far beyond 3σ
+        @test lmax[2] - lmax[1] < 10
+        @test lz[1] > lz[2]                                  # no second line
     end
 end

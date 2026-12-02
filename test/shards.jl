@@ -65,6 +65,9 @@ const TEST_UNITS = [
     (name = "astrometry/test_astrometry_model_plot.jl", seconds = 51, files = ["astrometry/test_astrometry_model_plot.jl"]),
     (name = "astrometry/test_iad_multi_instrument_e2e.jl", seconds = 22, files = ["astrometry/test_iad_multi_instrument_e2e.jl"]),
     (name = "astrometry/test_gaia_epoch_guards.jl", seconds = 2, files = ["astrometry/test_gaia_epoch_guards.jl"]),
+    (name = "astrometry/test_gaia_dr4_archive.jl", seconds = 90, files = ["astrometry/test_gaia_dr4_archive.jl"]),
+    (name = "astrometry/test_gaia_dr4_live.jl", seconds = 1, files = ["astrometry/test_gaia_dr4_live.jl"]),
+    (name = "astrometry/test_gaia_dr4_release_fixtures.jl", seconds = 5, files = ["astrometry/test_gaia_dr4_release_fixtures.jl"]),
     (name = "test_builder.jl", seconds = 11, files = ["test_builder.jl"]),
     (name = "test_new_samplers.jl", seconds = 150, files = ["test_new_samplers.jl"]),
     (name = "test_runner_dispatch.jl", seconds = 271, files = ["test_runner_dispatch.jl"]),
@@ -171,6 +174,7 @@ const TEST_UNITS = [
     (name = "test_indicator_floor_ws.jl", seconds = 4, files = ["test_indicator_floor_ws.jl"]),
     (name = "test_indicator_nan_mask.jl", seconds = 60, files = ["test_indicator_nan_mask.jl"]),
     (name = "test_zero_planet_job.jl", seconds = 30, files = ["test_zero_planet_job.jl"]),
+    (name = "test_shared_rv_jitter.jl", seconds = 60, files = ["test_shared_rv_jitter.jl"]),
     (name = "test_noise_kwargs_plain_vectors.jl", seconds = 10, files = ["test_noise_kwargs_plain_vectors.jl"]),
     (name = "test_occupancy_noise_labels.jl", seconds = 10, files = ["test_occupancy_noise_labels.jl"]),
     (name = "test_noise_swap_state.jl", seconds = 300, files = ["test_noise_swap_state.jl"]),
@@ -245,6 +249,8 @@ const TEST_UNITS = [
     (name = "test_bls_informed_phot.jl", seconds = 4, files = ["test_bls_informed_phot.jl"]),
     (name = "test_evidence_curved.jl", seconds = 4, files = ["test_evidence_curved.jl"]),
     (name = "test_evidence_gaussian.jl", seconds = 0, files = ["test_evidence_gaussian.jl"]),
+    (name = "test_evidence_settling.jl", seconds = 20, files = ["test_evidence_settling.jl"]),
+    (name = "test_evidence_settling_samplers.jl", seconds = 60, files = ["test_evidence_settling_samplers.jl"]),
     (name = "test_evidence_headline.jl", seconds = 14, files = ["test_evidence_headline.jl"]),
     (name = "test_mode_laplace.jl", seconds = 8, files = ["test_mode_laplace.jl"]),
     (name = "verify_rajpaul_kernel_fd.jl", seconds = 0, files = ["verify_rajpaul_kernel_fd.jl"]),
@@ -288,11 +294,12 @@ const TEST_UNITS = [
     # 4 threads), not yet on the CI runner.
     (name = "test_graceful_stop.jl", seconds = 70, files = ["test_graceful_stop.jl"]),
     (name = "test_thread_slots.jl", seconds = 152, files = ["test_thread_slots.jl"]),
+    (name = "test_tdpt_speed.jl", seconds = 10, files = ["test_tdpt_speed.jl"]),
     # CCF profiles as Gaussian line components (data.ccf): container, layout,
     # likelihood, recovery, joint fit, resume, evidence; every engine; the
     # NOI-101822 parity (skipped unless NEREUS_NOI101822_CCF_DIR is set).
     # Standalone times, 4 threads, arm64 (2026-11-22), compile included.
-    (name = "test_ccf_components.jl", seconds = 820, files = ["test_ccf_components.jl"]),
+    (name = "test_ccf_components.jl", seconds = 900, files = ["test_ccf_components.jl"]),
     (name = "test_ccf_runjob_samplers.jl", seconds = 280, files = ["test_ccf_runjob_samplers.jl"]),
     (name = "test_ccf_parity_noi101822.jl", seconds = 1, files = ["test_ccf_parity_noi101822.jl"]),
     # CCF γ trends, shared_fwhm, pixel_correlation = :neff. Standalone, 4

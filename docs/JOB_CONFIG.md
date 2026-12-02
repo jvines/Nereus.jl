@@ -231,6 +231,9 @@ rather than a single number trusted.
     "relastrom": { "csv": "/work/in/relastrom.csv" },             // direct-imaging, OR `values`
     "gaia_dr3":  { "params": [86.5, 1.2, 35.2, 12.1, -5.4],       // [α, δ, ϖ, μα*, μδ]
                    "cov": [[/* 5×5 */]], "t_ref": 2016.0 },
+    "gaia_dr4":  { "dr3_source_id": 3937211745905473024,          // OR "source_id" (DR4); fetched + cached at run time
+                   "epoch_astrometry": true, "epoch_rv": true },  // see docs/src/gaia_dr4.md
+                                         // "local_dir" / "epoch_astrometry_path" / "epoch_rv_path": local files, no network
 
     "transit_times": [                     // measured mid-transit times, one block per planet
       {
@@ -322,6 +325,8 @@ rather than a single number trusted.
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
     "stability": "none",                   // none | amd | gladman (src/runner.jl:293,1169)
+    // sharing: instruments (series) that share ONE parameter. See "Shared parameters" below.
+    "sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022"]] },
 
     // ttv_backend: consulted only for *_TTV_NB modes (src/runner.jl:1195-1198)
     "ttv_backend": "ttvfaster",            // ttvfaster (default) | nbody
@@ -545,7 +550,10 @@ rather than a single number trusted.
     ],
     "plot_kwargs": {                       // shared; each plotter gets the keys it accepts
       "bf_cutoff": 10.0,                   // best-fit cluster filter: lp within ln(bf_cutoff) of max
-      "subtract_gp": true
+      "subtract_gp": true,
+      "inst_palette": "cool"               // RV fold + time series instrument colors: "cool" (pastel
+                                           // cool samples) or "classical" (categorical:
+                                           // Okabe-Ito, then 8 more; wraps past 16)
     },
 
     // Posterior predictive checks — default ON; emits ppc.png + ppc.json. RV/phot only.
@@ -613,7 +621,7 @@ sampler also takes `max_seconds`, `max_evals` and, for `transdim_pt_emcee`,
 
 ### `data`
 The `data` block must contain at least one of `rv`, `transit_photometry`,
-`iad`, `gost`, `hgca`, `relastrom`, `gaia_dr3`, `rm_nights`, `tomography`,
+`iad`, `gost`, `hgca`, `relastrom`, `gaia_dr3`, `gaia_dr4`, `rm_nights`, `tomography`,
 `transit_times`, `ccf` (`_validate_config`). `rm_nights` and `tomography` belong to an
 obliquity fit and need a `model.obliquity` block — see
 [obliquity_jobs.md](src/obliquity_jobs.md). `transit_times` alone is a complete
@@ -634,7 +642,10 @@ fit (a linear or TTV ephemeris from published mid-times).
 - **`transit_photometry`** — a list; each LC has its own `instrument` and
   `exposure_time` (seconds; stored per-cadence in days, `src/runner.jl:838-844`).
   Instrument names are sorted-unique → integer indices.
-- **`iad`** — `hip_id` (auto-fetches the Hipparcos IAD bundle) or `values`
+- **`iad`** — `hip_id` (auto-fetches the Hipparcos IAD bundle), `source_id`
+  (Gaia DR4 epoch astrometry, fetched from the archive like `gaia_dr4`; `path`
+  or `NEREUS_GAIA_DR4_XML` reads a local VOTable, `release: "prerelease"` the
+  June 2026 pre-release) or `values`
   (`t`, `abscissa`, `abscissa_err`, `psi`, `parallax_factor`, `pm_factor`).
   Two keys per block. `"jitter"` (default `true`) gives each IAD instrument
   its own `sigma_iad_<name>` along-scan jitter (mas, added in
@@ -678,6 +689,19 @@ fit (a linear or TTV ephemeris from published mid-times).
 - **`relastrom`** — `{csv}` or `values` (`t`, `ra_off`, `dec_off`, `ra_err`,
   `dec_err`, `planet_idx?`).
 - **`gaia_dr3`** — `{params:[α,δ,ϖ,μα*,μδ], cov:5×5, t_ref}`.
+- **`gaia_dr4`** — Gaia DR4 epoch astrometry and/or epoch RVs of one star,
+  fetched from the ESA archive at run time (TAP + DataLink) and cached
+  content-addressed for offline reruns: `source_id` (DR4) or `dr3_source_id`
+  (mapped through `gaiadr4.dr3_neighbourhood`; none or several counterparts is
+  an error), `epoch_astrometry` / `epoch_rv` (default `true`). The astrometry
+  is one more IAD instrument (`GaiaDR4_<source_id>`, or `instrument`; `jitter`
+  and `clip_outliers` as for `iad`), the RVs one more RV instrument
+  (`GAIA_RVS`, or `rv_instrument`) with its own offset and jitter. Also
+  `drop_rv_outliers`, `offline`, `refresh`, `cache_dir`, `data_structure`.
+  Local files instead of the archive (never contacted then): `local_dir`,
+  `epoch_astrometry_path`, `epoch_rv_path`, `manifest`.
+  `GAIA_USER` / `GAIA_PASSWORD` log in to the archive. Full description:
+  [gaia_dr4.md](src/gaia_dr4.md).
 - **`transit_times`** — measured mid-transit times: a list
   of per-planet blocks (schema above). See "Transit times" below.
 - **`ccf`** — CCF profiles fitted as Gaussian line components, static or tied
@@ -842,6 +866,30 @@ astrometry). A **circumprimary planet** is a SEPARATE slot (e.g. `RV_ONLY` /
   the classic double-lined fold (primary +K_A vs secondary −K_B), and on a
   planet slot is primary-only. `M_pri` is vestigial for a pure SB2 (M_A is
   derived from the two amplitudes).
+
+### `model.sharing` — shared jitter, offset, limb darkening
+
+`{category: [[series, ...], ...]}`. The series in one inner list share one
+parameter; a series in no list keeps its own. Categories: `sigma` (RV jitter),
+`gamma` (RV offset), `ld` (limb darkening), `pm_jitter`, `pm_offset`,
+`pm_dilution`, `as_jitter`.
+
+Several RV series of one instrument differ in zero point but not in noise, and
+one or two points cannot constrain a jitter of their own. Share the jitter and
+keep the offsets:
+
+```json
+"sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022", "FEROS_EXPRESS_2026"]] }
+```
+
+This gives one parameter `sigma_FEROS_EXPRESS+FEROS_EXPRESS_2022+FEROS_EXPRESS_2026`
+(the names joined with `+`) and the three offsets `gamma_FEROS_EXPRESS`,
+`gamma_FEROS_EXPRESS_2022`, `gamma_FEROS_EXPRESS_2026`. Prior overrides in
+`priors` use that group name. The parameter is an ordinary slot, so every
+sampler, trans-dim, checkpoint/resume and the plots handle it with no further
+option; `rv_timeseries` draws each series with its own offset and the group's
+jitter. An unknown series, or one in two groups of the same category, is an
+error.
 
 ### `model.stability`
 `none | amd | gladman` (`src/runner.jl:293,1169`). AMD/Gladman both need `M_s`.

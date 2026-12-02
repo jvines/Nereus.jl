@@ -291,6 +291,29 @@ function _evidence_from(eb::EvidenceBlocks, from::Integer, n_chains::Integer)
     return out
 end
 
+# The tempered value a sampler quotes (`est`: :hybrid for pt_emcee, trans-dim
+# pt_emcee and pt_whitening, :ss_plus for pt_hmc, :ti_plus for sample_pt) from
+# the first and from the second half of the blocks starting at step `from` or
+# later, split by block count: `(first, second)`, or (NaN, NaN) with fewer than
+# four blocks. Each half is its own accumulator over its own steps; the two are
+# compared (`_tempered_settled`), never combined.
+function _evidence_halves(eb::EvidenceBlocks, from::Integer, βs::AbstractVector;
+                          est::Symbol = :hybrid)
+    est in (:hybrid, :ss_plus, :ti_plus) ||
+        throw(ArgumentError("est must be :hybrid, :ss_plus or :ti_plus; got :$est"))
+    idx = [i for i in eachindex(eb.start) if eb.start[i] >= from]
+    length(idx) >= 4 || return (NaN, NaN)
+    h = length(idx) ÷ 2
+    function val(ii)
+        acc = _evidence_from(EvidenceBlocks(eb.len, eb.start[ii], eb.acc[ii]),
+                             from, length(βs))
+        est === :hybrid && return hybrid_evidence(acc, βs)[1]
+        est === :ss_plus && return ss_plus(acc, βs)[1]
+        return ti_plus(acc, βs)[1]
+    end
+    return (val(idx[1:h]), val(idx[(h + 1):end]))
+end
+
 # ------------------------------------------------------------------
 # The decision, the record and the one message.
 # ------------------------------------------------------------------

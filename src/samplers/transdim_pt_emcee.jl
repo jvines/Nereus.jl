@@ -658,6 +658,9 @@ selection on planet count.
   non-convergence) -- the statistics of `convergence_report`. A slot active in
   under half the draws gates on R̂ only; one active in under 1 % is not
   assessed. Noise-model parameters, γ, jitter and offsets are not gated.
+  On a ladder that reaches β = 0 the gate also waits until H+ from the first
+  and the second half of the recorded steps agree within
+  `TEMPERED_SETTLE_TOL`, as in `sample_pt_emcee`.
   `science_params` replaces the slot-and-`rho_s` part of the set with the names
   given (`n_planets` stays in it).
 - `rhat_threshold::Real = 1.01`, `tail_ess_threshold::Real = 1000`,
@@ -2139,9 +2142,20 @@ function sample_transdim_pt_emcee(
     # Tempered M-H acceptance: β·Δlog_L + Δlog_π + log_q.
     function do_transdim_step!(step::Int)
         in_burnin = step <= n_burnin
-        chunks_td = _chunk_ranges(n_temps * n_walkers_eff, n_slots)
-        Threads.@threads :static for slot in 1:length(chunks_td)
-            for task_idx in chunks_td[slot]
+        # Tasks are pulled one at a time from a shared counter (dynamic schedule):
+        # a cold-end birth/death runs a periodogram and costs orders of magnitude
+        # more than a hot-rung no-op, so any fixed split leaves threads waiting at
+        # the barrier. Order is interleaved across temperatures so the expensive
+        # tasks are also spread in time. Buffers stay keyed by `slot`, one task at
+        # a time per slot; every task has its own RNG, so the result does not
+        # depend on which thread ran which task.
+        n_td_tasks = n_temps * n_walkers_eff
+        td_next = Threads.Atomic{Int}(0)
+        Threads.@threads :static for slot in 1:min(n_slots, n_td_tasks)
+            while true
+                kt = Threads.atomic_add!(td_next, 1) + 1
+                kt > n_td_tasks && break
+                task_idx = _interleaved_task(kt, n_temps, n_walkers_eff)
                 halt[] && break
                 t = (task_idx - 1) ÷ n_walkers_eff + 1
                 w = (task_idx - 1) % n_walkers_eff + 1
@@ -3183,6 +3197,12 @@ function sample_transdim_pt_emcee(
                 if convergence_stop
                     pass = step >= min_steps && maxr < rhat_threshold &&
                            mte > tail_ess_threshold
+                    # As sample_pt_emcee: on a ladder that reaches β = 0 also wait
+                    # for the tempered evidence to settle (`TEMPERED_SETTLE_TOL`).
+                    if pass && minimum(βs) == 0
+                        pass = _tempered_settled(
+                            _evidence_halves(ev_blocks, b_end + 1, βs))[1]
+                    end
                     conv_run = pass ? conv_run + 1 : 0
                     conv_run >= n_converged_checks && (converged_at = step)
                 end
@@ -3334,7 +3354,8 @@ function sample_transdim_pt_emcee(
     end
 
     # --- Evidence
-    ev_report = evidence_report(ev_acc, βs)
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
     log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
             isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
             ev_report.ti[1]
@@ -3358,7 +3379,7 @@ function sample_transdim_pt_emcee(
     # fixed dimension), so it is quoted only when its ladder can carry it:
     # `_tempered_quotable` (src/samplers/evidence.jl), as for sample_pt_emcee
     # and sample_pt_hmc. The raw stack stays in `evidence_report`.
-    tq_ok, tq_why = _tempered_quotable(βs, acc_swap; swap_min)
+    tq_ok, tq_why = _tempered_quotable(βs, acc_swap; swap_min, halves = ev_report.halves)
     if !(tq_ok && isfinite(log_z))
         @warn "sample_transdim_pt_emcee: no quotable log-evidence for this run: the " *
               "tempered stack is not quotable ($(tq_ok ? "it is not finite" : tq_why)). " *

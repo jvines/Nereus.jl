@@ -56,7 +56,7 @@ length consistency.
 | `exposure_times` | `Vector{Float64}` | Per-cadence exposure time **in days** (same units as `t_phot`). Empty ⇒ instantaneous model evaluation (no finite-exposure supersampling). When present, length must match `t_phot`. |
 | `relastrom` | `Union{Nothing, RelAstromData}` | Relative astrometry (RA/Dec offsets per epoch) — direct-imaging companions. |
 | `hgca` | `Union{Nothing, HGCAData}` | Hipparcos–Gaia Catalogue of Accelerations row (Brandt 2018, 2021). Auto-stage with `fetch_hgca(hip_id)`. The **validated** Hipparcos–Gaia path (recovers the orvara orbit on HD 159062). |
-| `iad` | `Union{Nothing, IADData}` | Along-scan Intermediate Astrometric Data. Auto-stage Hipparcos with `fetch_hip_iad(hip_id)`; **Gaia DR4 epoch astrometry** loads into the *same* channel via `read_gaia_epoch_votable` / `fetch_gaia_dr4_prerelease` (see below). Constrains the epoch abscissae; the Hip+Gaia IAD joint additionally needs `gaia_dr3` (implemented, not yet validated). |
+| `iad` | `Union{Nothing, IADData}` | Along-scan Intermediate Astrometric Data. Auto-stage Hipparcos with `fetch_hip_iad(hip_id)`; **Gaia DR4 epoch astrometry** loads into the *same* channel via `read_gaia_epoch_votable` / `fetch_gaia_dr4_prerelease`, or fetched at run time from the ESA archive with `fetch_gaia_dr4_epoch` (`data.gaia_dr4` in a job; [Gaia DR4 epoch data](gaia_dr4.md)) (see below). Constrains the epoch abscissae; the Hip+Gaia IAD joint additionally needs `gaia_dr3` (implemented, not yet validated). |
 | `gost` | `Union{Nothing, GOSTData}` | Gaia scanning law from the GOST tool (predicted scan epochs + angles). **Without it**, an `hgca`/`g23h` Gaia epoch is averaged over a stratified-jittered nominal scan grid (one deterministic epoch per 5 d bin; a strictly uniform grid aliases periods near 5/n d into a spurious proper motion) across the release's observing window (DR3 2014-07-25 to 2017-05-28; DR2 to 2016-05-23) rather than the instantaneous reflex, and `Data` logs an `@info`; GOST gives the exact scan law. Auto-stage with `fetch_gost(ra, dec)`. **Auxiliary, not a standalone measurement** — GOST only window-averages (Mode B) the Gaia epoch(s) of a paired `hgca`/`gaia_dr3`/`g23h` (a five-parameter fit through the transits inside the release window); supplied alone (or only with `iad`) it is inert and the constructor warns. |
 | `g23h` | `Union{Nothing, G23HData}` | G23H five-PM Gaia DR2/DR3 + Hipparcos joint product (Thompson+ 2026, arXiv:2602.00235). |
 | `gaia_dr3` | `Union{Nothing, GaiaDR3Data}` | Gaia DR3 5-parameter astrometric solution. |
@@ -391,8 +391,10 @@ src = read_gaia_epoch_votable(path, 3937211745905473024)   # one source (HD 1147
 data = Data(; iad = src.iad)                   # → the standard IAD path
 ```
 
-`read_gaia_epoch_votable` is a pure-Julia decoder for the VOTable BINARY2
-payload (base64, variable-length per-CCD arrays); it keeps the
+`read_gaia_epoch_votable` reads the VOTable column by column from its own
+FIELD declarations (TABLEDATA, BINARY or BINARY2; the pre-release's
+variable-length per-CCD arrays and the DR4 data model's fixed `[10]` arrays
+alike), from a path or the bytes of a product; it keeps the
 `used_by_agis_al == true` abscissae, converts times to MJD (TCB,
 barycentric-corrected) and Δt to Julian years relative to the DR4 reference
 epoch J2017.5, and returns an `IADData` with `psi = deg2rad(scan_pos_angle)`,

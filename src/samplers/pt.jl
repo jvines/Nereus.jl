@@ -530,6 +530,9 @@ function _sample_pt_transdim(
     # doubling rounds where ⟨log L⟩_β is dominated by transient.
     # `evidence_warmup_rounds` is set above, with the fingerprint.
     evidence_acc = EvidenceAccumulator(n_chains)
+    # The same sums in blocks of iterations, for the half-run settling check
+    # (`_evidence_halves`, `TEMPERED_SETTLE_TOL`): 64 blocks over the run.
+    ev_blocks = EvidenceBlocks(max(1, total_samples ÷ 64), Int[], EvidenceAccumulator[])
     logL_buf = Vector{Float64}(undef, n_chains)
     # Swaps proposed and accepted per adjacent pair, counted where the evidence
     # is (after the warmup rounds): `_tempered_quotable` reads their rates.
@@ -584,6 +587,7 @@ function _sample_pt_transdim(
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
+        _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, 0)
         # Checkpoints written before the swap counts were kept resume with the
         # counts from the resume on.
         if hasproperty(ck, :swap_n)
@@ -723,6 +727,8 @@ function _sample_pt_transdim(
                     logL_buf[k] = replicas[k].log_L
                 end
                 update_evidence!(evidence_acc, logL_buf, betas)
+                update_evidence!(_evidence_block!(ev_blocks, iter, 0, n_chains),
+                                 logL_buf, betas)
             end
 
             # Store cold chain sample
@@ -768,7 +774,7 @@ function _sample_pt_transdim(
                 _pt_write_checkpoint(ck_path, ck_fp, iter, replicas, rng,
                     chain_rngs, chain_ctrs, chain_ws, cold_samples,
                     cold_n_planets, cold_noise, cold_planet_active,
-                    evidence_acc, prev_np_post, circ, params; swap_n, swap_a,
+                    evidence_acc, prev_np_post, circ, params; swap_n, swap_a, ev_blocks,
                 extra = _pt_period_jump_ck(pj_plan, pj_proposed, pj_accepted))
                 last_ck = time()
                 iter == halt_after && throw(InterruptException())
@@ -826,7 +832,7 @@ function _sample_pt_transdim(
             _pt_write_checkpoint(ck_path, ck_fp, iter, replicas, rng,
                 chain_rngs, chain_ctrs, chain_ws, cold_samples,
                 cold_n_planets, cold_noise, cold_planet_active,
-                evidence_acc, prev_np_post, circ, params; swap_n, swap_a,
+                evidence_acc, prev_np_post, circ, params; swap_n, swap_a, ev_blocks,
                 extra = _pt_period_jump_ck(pj_plan, pj_proposed, pj_accepted))
             last_ck = time()
             iter == halt_after && throw(InterruptException())
@@ -865,7 +871,8 @@ function _sample_pt_transdim(
     # post-warmup iterations ran (n_rounds ≤ warmup), fall back to the
     # final-replica trapezoidal TI to keep something on the wire.
     report = evidence_acc.started ?
-              evidence_report(evidence_acc, betas) :
+              _with_halves(evidence_report(evidence_acc, betas),
+                           _evidence_halves(ev_blocks, 0, betas; est = :ti_plus)) :
               EvidenceReport(
                   (_thermodynamic_integration(replicas, betas), 0.0),
                   (_thermodynamic_integration(replicas, betas), Inf),
@@ -880,7 +887,7 @@ function _sample_pt_transdim(
     # where log Z is 164).
     swap_rate = swap_a ./ max.(swap_n, 1)
     _warn_min_swap("sample_pt", betas, swap_a ./ swap_n)
-    tq_ok, tq_why = _tempered_quotable(betas, swap_rate; swap_min)
+    tq_ok, tq_why = _tempered_quotable(betas, swap_rate; swap_min, halves = report.halves)
     if tq_ok && !isfinite(log_ev)
         tq_ok, tq_why = false, "TI+ is not finite"
     end
@@ -898,7 +905,7 @@ function _sample_pt_transdim(
     if !tq_ok
         @warn "sample_pt: no quotable log-evidence for this run: the tempered " *
               "stack is not quotable ($tq_why). log Z is NaN; the TI/TI+/SS+/H+ " *
-              "values above are not quotable either. Add chains (n_chains)." ti_plus = log_ev
+              "values above are not quotable either. Add chains (n_chains), or rounds (n_rounds) when the rungs were still settling." ti_plus = log_ev
         log_ev = NaN
     end
 
@@ -972,7 +979,7 @@ function _pt_write_checkpoint(path, fp, iter, replicas, rng, chain_rngs,
                               chain_ctrs, chain_ws, cold_samples, cold_n_planets,
                               cold_noise, cold_planet_active, evidence_acc,
                               prev_np_post, circ, params; swap_n, swap_a,
-                              extra = (;))
+                              ev_blocks = nothing, extra = (;))
     write_checkpoint(path, "pt", fp, (; iter, extra...,
         values = [r.theta.values for r in replicas],
         td_states = [r.theta.td for r in replicas],
@@ -984,6 +991,7 @@ function _pt_write_checkpoint(path, fp, iter, replicas, rng, chain_rngs,
         rwm_accepts = [ws.rwm_accepts for ws in chain_ws],
         cold_samples, cold_n_planets, cold_noise, cold_planet_active,
         evidence = evidence_acc, prev_np_post, swap_n, swap_a,
+        (ev_blocks === nothing ? (;) : (; evidence_blocks = ev_blocks))...,
         circ_draws = circ === nothing ? nothing : circ.draws,
         circ_tick = circ === nothing ? 0 : circ.tick,
         windows = circular_windows(params)))

@@ -6,7 +6,8 @@
                         robust_ylim=false)
 
 RV observations over time with best-fit model and residuals.
-Multi-instrument data shown with different markers/colors.
+Multi-instrument data shown with different markers/colors; `inst_palette = :classical`
+uses the categorical instrument colors instead of the cool samples (see [`inst_color`](@ref)).
 3:1 data/residual panel layout.
 
 Both panels frame every point with its error bar. `robust_ylim=true`
@@ -24,7 +25,9 @@ function plot_rv_timeseries(chains, params, data;
                              show_total::Bool=true,
                              show_activity::Bool=true,
                              decompose::Bool=false,
-                             robust_ylim::Bool=false)
+                             robust_ylim::Bool=false,
+                             inst_palette=:cool)
+    inst_palette = _inst_palette(inst_palette)
     with_theme(nereus_theme()) do
         fig = Figure(; size=figsize)
         ga = fig[1, 1] = GridLayout()
@@ -168,7 +171,7 @@ function plot_rv_timeseries(chains, params, data;
                 has_trend && (kep_at_i .+= rv_trend(theta_med, data, data.t_rv[mask]))
                 res_i = raw_i .- kep_at_i .- act_at_data[mask]
                 append!(frame_y, raw_i); append!(frame_e, err_i); append!(frame_r, res_i)
-                mc = inst_color(i, length(inst_names)); mk = inst_marker(i)
+                mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
                 errorbars!(ax, t_i, raw_i, err_i; color=mc, linewidth=ERRBAR_LW)
                 scatter!(ax, t_i, raw_i; color=mc, marker=mk, markersize=12,
                          strokewidth=2.0, strokecolor=:black, label=ins)
@@ -212,7 +215,7 @@ function plot_rv_timeseries(chains, params, data;
                 err_i = data.rv_err[mask]
                 res_i = residuals[mask]
                 append!(frame_y, dec_i); append!(frame_e, err_i); append!(frame_r, res_i)
-                mc = inst_color(i, length(inst_names)); mk = inst_marker(i)
+                mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
 
                 if has_activity
                     append!(frame_raw, rv_i)
@@ -492,7 +495,11 @@ end
                        n_draws=10000)
 
 RV data phase-folded on one planet's period, other planets subtracted.
-Points colored by instrument (`inst_color`).
+Points colored by instrument (`inst_color`). `inst_palette = :cool` (default) spreads
+the instruments over pastel samples of the cool colormap; `inst_palette = :classical`
+gives the "classical" fold with categorical colors (Okabe-Ito, colorblind-safe, then
+eight more; see `CLASSICAL_INST_COLORS`). In a job config it goes in
+`output.plot_kwargs`, and then the RV time series uses the same colors.
 Matches EMPEROR's paint_fold_rv: 10K model points, 10K CI draws.
 
 For an SB2 fit: folding the binary block delegates to the double-lined
@@ -514,7 +521,9 @@ function plot_rv_phasefold(chains, params, data;
                             bf_cutoff::Real=10.0,
                             credmass::Real=0.85,
                             subtract_gp::Bool=true,
-                            robust_ylim::Bool=false)
+                            robust_ylim::Bool=false,
+                            inst_palette=:cool)
+    inst_palette = _inst_palette(inst_palette)
     # SB2 binary block → the dedicated double-lined fold.
     if planet <= length(params.layout.planet_blocks) &&
        params.layout.planet_blocks[planet] isa SB2Block
@@ -689,7 +698,7 @@ function plot_rv_phasefold(chains, params, data;
                         data.rv_err[mask];
                         color=(:gray, 0.15), linewidth=1.0)
             scatter!(ax, phases_data[mask], rv_folded[mask];
-                      color=inst_color(i, length(inst_names)),
+                      color=inst_color(i, length(inst_names); palette=inst_palette),
                       marker=inst_marker(i), markersize=13,
                       strokewidth=1.5, strokecolor=:black,
                       alpha=data_alpha, label=ins)
@@ -698,7 +707,7 @@ function plot_rv_phasefold(chains, params, data;
                         data.rv_err[mask];
                         color=(:gray, 0.15), linewidth=1.0)
             scatter!(ax_r, phases_data[mask], residuals[mask];
-                      color=inst_color(i, length(inst_names)),
+                      color=inst_color(i, length(inst_names); palette=inst_palette),
                       marker=inst_marker(i), markersize=13,
                       strokewidth=1.5, strokecolor=:black,
                       alpha=data_alpha)

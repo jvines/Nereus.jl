@@ -742,10 +742,8 @@ function _load_iad_spec(spec::AbstractDict)
     if cat in ("gaia_dr4", "gaia_epoch", "dr4")
         sid = get(spec, "source_id", nothing)
         sid === nothing && error("gaia_dr4 astrometry needs a source_id")
-        path = get(spec, "path", get(ENV, "NEREUS_GAIA_DR4_XML", ""))
-        xml = (path == "" || !isfile(String(path))) ?
-              fetch_gaia_dr4_prerelease() : String(path)
-        return read_gaia_epoch_votable(xml, Int(sid)).iad
+        return _gaia_dr4_reference_iad(sid; path = String(get(spec, "path", "")),
+                                       release = String(get(spec, "release", "")))
     elseif cat in ("hipparcos", "hip", "iad")
         hip = get(spec, "hip", nothing)
         hip === nothing && error("hipparcos astrometry needs a hip number")
