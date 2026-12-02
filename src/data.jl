@@ -540,7 +540,7 @@ function _resolve_hip_scans(iad, hip_scans, needed::Bool)
             "$(win[1]) to $(win[2])); the Hipparcos epoch is a five-parameter fit " *
             "through them and needs at least 5. Pass `fetch_hip_iad(hip_id)`."))
         if iad_ok
-            inwin(d) = findall(t -> win[1] <= t <= win[2], d.t)
+            inwin(d) = (w = _window_on(win, d.t); findall(t -> w[1] <= t <= w[2], d.t))
             a, b = inwin(iad), inwin(hip_scans)
             (iad.t[a] == hip_scans.t[b] && iad.psi[a] == hip_scans.psi[b]) ||
                 throw(ArgumentError(

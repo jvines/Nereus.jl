@@ -174,7 +174,7 @@
     function _rvas_setup_with_iad_gost()
         instruments = InstrumentConfig(rv = ["HARPS"], pm = String[])
 
-        t_rv = collect(55000.0 : 30.0 : 55360.0)
+        t_rv = collect(55000.0 : 30.0 : 55360.0) .+ 2_400_000.5
         rv = zeros(length(t_rv))
         rv_err = fill(1.0, length(t_rv))
 
@@ -305,10 +305,10 @@
         )
         # Build two parallel datasets, one without GOST (Mode A), one
         # with GOST (Mode B), everything else identical.
-        data_A = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0],
+        data_A = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                       rv_err = [1.0, 1.0],
                       relastrom = relast, hgca = hgca)
-        data_B = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0],
+        data_B = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                       rv_err = [1.0, 1.0],
                       relastrom = relast, hgca = hgca, gost = gost)
         params = Params(
@@ -339,7 +339,7 @@
 
     @testset "Empty IAD/GOST returns 0 cleanly" begin
         instruments = InstrumentConfig(rv = ["HARPS"], pm = String[])
-        t_rv = [55000.0, 55100.0]
+        t_rv = [55000.0, 55100.0] .+ 2_400_000.5
         data = Data(t_rv = t_rv, rv = [1.0, -1.0], rv_err = [1.0, 1.0])
         params = Params(
             parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
@@ -418,7 +418,7 @@
                 cov    = cov,
                 plx    = 25.0, plx_err = 0.05, hip_id = 1,
             )
-            data = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0],
+            data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                         rv_err = [1.0, 1.0], g23h = g23h)
             params = Params(
                 parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
@@ -474,7 +474,7 @@
                 epochs = epochs5, pmra = pmra_obs, pmdec = pmdec_obs,
                 cov = cov, plx = plx, plx_err = 0.05, hip_id = 1,
             )
-            data = Data(t_rv = [55000.0, 55300.0], rv = [10.0, -10.0],
+            data = Data(t_rv = [55000.0, 55300.0] .+ 2_400_000.5, rv = [10.0, -10.0],
                         rv_err = [1.0, 1.0], g23h = g23h)
             params = Params(
                 max_kplanet = 1, planet_modes = [RVAS],
@@ -501,8 +501,8 @@
             set_param!(theta, "M_sec_k1", M_sec)
             set_param!(theta, "sesinw_k1", sqrt(e) * sin(ω))
             set_param!(theta, "secosw_k1", sqrt(e) * cos(ω))
-            t_ref_data = (55000.0 + 55300.0) / 2
-            set_param!(theta, "Mo_k1", 2π * (t_ref_data - tp) / P_d)
+            t_ref_data = (55000.0 + 55300.0) / 2 + 2_400_000.5
+            set_param!(theta, "Mo_k1", 2π * (t_ref_data - (tp + 2_400_000.5)) / P_d)
             set_param!(theta, "inc_k1", i)
             set_param!(theta, "Omega_k1", Ω)
             set_param!(theta, "plx", plx)
@@ -578,7 +578,7 @@
                       parallax_factor = parallax_factor,
                       pm_factor = pm_factor)
 
-        data = Data(t_rv = [49000.0, 49300.0], rv = [10.0, -10.0],
+        data = Data(t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [10.0, -10.0],
                     rv_err = [1.0, 1.0], iad = iad)
         params = Params(
             max_kplanet = 1, planet_modes = [RVAS],
@@ -606,8 +606,8 @@
         set_param!(theta, "M_sec_k1", M_sec)
         set_param!(theta, "sesinw_k1", sqrt(e) * sin(ω))
         set_param!(theta, "secosw_k1", sqrt(e) * cos(ω))
-        t_ref_data = (49000.0 + 49300.0) / 2
-        set_param!(theta, "Mo_k1", 2π * (t_ref_data - tp) / P_d)
+        t_ref_data = (49000.0 + 49300.0) / 2 + 2_400_000.5
+        set_param!(theta, "Mo_k1", 2π * (t_ref_data - (tp + 2_400_000.5)) / P_d)
         set_param!(theta, "inc_k1", i_true)
         set_param!(theta, "Omega_k1", Ω_true)
         set_param!(theta, "plx", plx)
@@ -659,7 +659,7 @@
                             abscissa = abscissa[1:4],
                             abscissa_err = abscissa_err[1:4],
                             psi = psi[1:4])
-        data_short = Data(t_rv = [49000.0, 49300.0], rv = [10.0, -10.0],
+        data_short = Data(t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [10.0, -10.0],
                           rv_err = [1.0, 1.0], iad = iad_short)
         params_short = Params(
             max_kplanet = 1, planet_modes = [RVAS],

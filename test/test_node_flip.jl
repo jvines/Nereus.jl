@@ -106,7 +106,7 @@ using Nereus: IADData, NodeFlip, node_flips, node_flip!, logdensity_bounded
         @test fc.shift == [pos(tc, "Omega_k1"), pos(tc, "Mo_k1")] && isempty(fc.negate)
 
         # RVs break the symmetry: K[cos(ν + ω) + e cos ω] changes sign.
-        tr = _target(w_obs; rv = (HARPS = (data = (t = t[1:30], rv = zeros(30),
+        tr = _target(w_obs; rv = (HARPS = (data = (t = t[1:30] .+ 2_400_000.5, rv = zeros(30),
                                                    rv_err = ones(30)),
                                            sigma = LogUniformPrior(0.01, 10.0)),))
         @test isempty(node_flips(tr.params, tr.data))
@@ -114,7 +114,7 @@ using Nereus: IADData, NodeFlip, node_flips, node_flip!, logdensity_bounded
         ta = _target(w_obs; Omega = UniformPrior(0.0, π))
         @test isempty(node_flips(ta.params, ta.data))
         tt = _reparam(time = :Tc, drop = ["Mo_k1"],
-                      set = Dict{String,PriorSpec}("Tc_k1" => UniformPrior(57500.0, 58500.0)))
+                      set = Dict{String,PriorSpec}("Tc_k1" => UniformPrior(57500.0 + 2_400_000.5, 58500.0 + 2_400_000.5)))
         @test isempty(node_flips(tt.params, tt.data))
 
         # The transit phase: offered, with φ_c moved along.
@@ -283,7 +283,7 @@ using Nereus: IADData, NodeFlip, node_flips, node_flip!, logdensity_bounded
                                             sesinw = UniformPrior(-1.0, 1.0),
                                             secosw = UniformPrior(-1.0, 1.0),
                                             Mo = UniformPrior(0.0, 2π)),),
-                            rv = (HARPS = (data = (t = tv, rv = rv, rv_err = fill(2.0, 40)),
+                            rv = (HARPS = (data = (t = tv .+ 2_400_000.5, rv = rv, rv_err = fill(2.0, 40)),
                                            sigma = LogUniformPrior(0.01, 10.0)),))
         run(nf) = (tg = mk(); sample_pt_emcee(tg, tg.data; n_temps = 4, n_walkers = 16,
                                                n_steps = 80, n_burnin = 40, seed = 3,

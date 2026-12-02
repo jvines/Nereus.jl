@@ -16,7 +16,7 @@ using Random, Statistics
 
 @testset "astrometric coupling move" begin
     function build(mode; nplanet = 1)
-        t_rv = collect(55000.0:20.0:55400.0)
+        t_rv = collect(55000.0:20.0:55400.0) .+ 2_400_000.5
         hgca = HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
                         pmra = (5.0, 4.95, 4.9), pmdec = (-3.0, -3.05, -3.1),
                         sigma_pmra = (0.05,0.05,0.05), sigma_pmdec = (0.05,0.05,0.05),

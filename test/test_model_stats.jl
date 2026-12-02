@@ -34,7 +34,7 @@ function _rv_setup(; seed = 42, n_obs = 60, offset = 0.0, kw...)
     rng = MersenneTwister(seed)
     t = sort!(120.0 .* rand(rng, n_obs))
     err = fill(1.0, n_obs)
-    data0 = Data(; t_rv = t, rv = zeros(n_obs), rv_err = err, rv_inst = ones(Int, n_obs))
+    data0 = Data(; t_rv = t .+ 2_460_000.0, rv = zeros(n_obs), rv_err = err, rv_inst = ones(Int, n_obs))
     mk(d) = Params(; parametrization = ParametrizationConfig(; time = :Mo, kw...),
                    max_kplanet = 1, planet_modes = [RV_ONLY],
                    instruments = InstrumentConfig(rv = ["SIM"]), data = d, M_s = 1.0)
@@ -47,7 +47,7 @@ function _rv_setup(; seed = 42, n_obs = 60, offset = 0.0, kw...)
         haskey(p0.layout.name_to_idx, k) && set_param!(th, k, v)
     end
     clean, _ = rv_predictions(th, data0)
-    data = Data(; t_rv = t, rv = clean .+ offset .+ sqrt(1.25) .* randn(rng, n_obs),
+    data = Data(; t_rv = t .+ 2_460_000.0, rv = clean .+ offset .+ sqrt(1.25) .* randn(rng, n_obs),
                 rv_err = err, rv_inst = ones(Int, n_obs))
     return rng, mk(data), data, truth
 end
@@ -154,7 +154,7 @@ end
     n = 80
     t = sort!(60.0 .* rand(rng, n))
     rv = 4.0 .* sin.(2π .* t ./ 9.0) .+ randn(rng, n)
-    data = Data(; t_rv = t, rv = rv, rv_err = fill(1.0, n), rv_inst = ones(Int, n))
+    data = Data(; t_rv = t .+ 2_460_000.0, rv = rv, rv_err = fill(1.0, n), rv_inst = ones(Int, n))
     sho = CeleriteSHO()
     params = Params(; parametrization = ParametrizationConfig(; time = :Mo),
                     max_kplanet = 0, planet_modes = PlanetDataSources[],
@@ -200,9 +200,9 @@ end
 
 @testset "model_stats: joint RV + photometry -- n per channel" begin
     rng = MersenneTwister(9)
-    P0, T0 = 3.11, 1.2
-    tp = collect(range(0.0, 12.0; length = 900))
-    trv = sort!(30.0 .* rand(rng, 25))
+    P0, T0 = 3.11, 2_460_000.0 + 1.2
+    tp = collect(range(2_460_000.0, 2_460_012.0; length = 900))
+    trv = 2_460_000.0 .+ sort!(30.0 .* rand(rng, 25))
     tg0 = build_target(
         planets = (b = (P = UniformPrior(P0 - 0.05, P0 + 0.05),
                         Tc = UniformPrior(T0 - 0.05, T0 + 0.05),
@@ -326,7 +326,7 @@ end
                                 "dec_off" => [-55.3, -57.0, -60.0],
                                 "ra_err" => [1.0, 1.1, 1.2], "dec_err" => [0.9, 1.0, 1.1],
                                 "corr" => [0.3, -0.2, 0.0], "planet_idx" => [1, 1, 1]))
-    rv = Dict("source" => "RV", "data" => Dict("RV" => (t = [58000.0, 58100.0, 58200.0, 58300.0],
+    rv = Dict("source" => "RV", "data" => Dict("RV" => (t = [58000.0, 58100.0, 58200.0, 58300.0] .+ 2_400_000.5,
                                                      rv = [0.0, 1.0, 2.0, 2.5],
                                                      rv_err = [1.0, 1.0, 1.0, 1.0])))
     priors = Dict("plx" => Dict("type" => "normal", "mu" => 13.7, "sigma" => 0.03),

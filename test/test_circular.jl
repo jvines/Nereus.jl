@@ -32,7 +32,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     function _seam_data()
         rng = MersenneTwister(42)
         N = 60
-        t = sort(55000 .+ 200 .* rand(rng, N))
+        t = sort(2_455_000.5 .+ 200 .* rand(rng, N))
         tg0 = _target(t, zeros(N))
         th = Theta{Float64}(tg0.params)
         e, ω = 0.3, 1.0
@@ -60,7 +60,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     end
 
     @testset "which parameters are circular" begin
-        tg = _target(collect(55000.0:10:55300.0), zeros(31))
+        tg = _target(collect(2_455_000.5:10:2_455_300.5), zeros(31))
         cfg = tg.params.config
         @test Nereus.circular_names(tg.params) == Set(["Mo_k1"])
         @test Nereus.is_circular("Omega_k2", UniformPrior(0.0, 2π), cfg)
@@ -119,7 +119,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     end
 
     @testset "run_job / fit_* re-chart the returned draws" begin
-        tg = _target(collect(55000.0:10:55300.0), zeros(31))
+        tg = _target(collect(2_455_000.5:10:2_455_300.5), zeros(31))
         p = tg.params
         i = findfirst(==("Mo_k1"), p.layout.unfrozen_names)
         ch = _split_chains(p)
@@ -156,7 +156,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     @testset "draws outside the window are brought in" begin
         # OFTI folds Ω into [0, 2π) whatever the prior says; a [-π, π) prior then
         # gets draws above π. They must land back inside the layout window.
-        tg = _target(collect(55000.0:10:55300.0), zeros(31);
+        tg = _target(collect(2_455_000.5:10:2_455_300.5), zeros(31);
                      Mo = UniformPrior(-π, π))
         p = tg.params
         ch = _split_chains(p; μ = 2.0, σ = 0.05)      # mod2pi'd: all in [0, 2π)
@@ -169,7 +169,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     end
 
     @testset "fit_health measures a seam in the chart the engine used" begin
-        tg = _target(collect(55000.0:10:55300.0), zeros(31))
+        tg = _target(collect(2_455_000.5:10:2_455_300.5), zeros(31))
         rail(r) = only(c for c in r.checks if c.name === :prior_rail)
         chk(ch, win) = rail(assess_fit(ch; prior_bounds = Dict(:Mo_k1 => win),
                                        param_names = [:Mo_k1], circular = ["Mo_k1"]))
@@ -195,7 +195,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     end
 
     @testset "science table reports an angle near 0 as one interval" begin
-        tg = _target(collect(55000.0:10:55300.0), zeros(31))
+        tg = _target(collect(2_455_000.5:10:2_455_300.5), zeros(31))
         p = tg.params
         ch = _split_chains(p)
         Nereus.recenter_circular!(ch, p)
@@ -209,7 +209,7 @@ _cdist(a, b) = rem2pi(a - b, RoundNearest)
     end
 
     @testset "derived ω straddling ±180° is one interval" begin
-        tg = _target(collect(55000.0:10:55300.0), zeros(31))
+        tg = _target(collect(2_455_000.5:10:2_455_300.5), zeros(31))
         p = tg.params
         rng = MersenneTwister(5)
         nm = p.layout.unfrozen_names

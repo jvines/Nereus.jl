@@ -65,7 +65,7 @@ function _epoch_orbit_target(; n_fov = 40, σ = 0.08, seed = 11, two = false,
     inj = active === nothing ? eachindex(orbs) : active
     for j in 1:n
         reflex = sum(Nereus.along_scan_projection(
-                         Nereus.star_reflex_offset(orbs[k], t[j], M_secs[k])..., psi[j])
+                         Nereus.star_reflex_offset(orbs[k], target.data.iad.t[j], M_secs[k])..., psi[j])
                      for k in inj; init = 0.0)
         zp = inst[j] == 1 ? (1.3, -0.7) : (-4.0, 2.5)
         target.data.iad.abscissa[j] = reflex + 13.6 * plxf[j] +

@@ -26,9 +26,11 @@ using LinearAlgebra, Statistics, Random, Distributions, MCMCChains
     # inside its stated preconditions.
     rng = MersenneTwister(20260826)
     n = 120
-    t = sort!(1200 .* rand(rng, n))
+    T0 = 2_460_000.0   # full BJD_TDB epoch the relative grid is shifted by
+    t_rel = sort!(1200 .* rand(rng, n))
+    t = T0 .+ t_rel
     P0, K0 = 4.2308, 55.0
-    rv = K0 .* sin.(2π .* t ./ P0) .+ 2.0 .* randn(rng, n)
+    rv = K0 .* sin.(2π .* t_rel ./ P0) .+ 2.0 .* randn(rng, n)
     er = fill(2.0, n)
     target = build_target(
         planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 120.0),

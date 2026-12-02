@@ -88,7 +88,7 @@ function _units_target2(a, M_sec; kind = :rel, plx = 20.0, σ = 0.05, bump = 0.0
           inc = SinePrior(), Omega = UniformPrior(0.0, 2pi), Mo = UniformPrior(0.0, 2pi))
     P_d = 365.25 * sqrt(a^3 / (1.0 + M_sec))
     t_rv = sort(55000.0 .+ 4 * P_d .* rand(rng, 24))
-    rvdat = (t = t_rv, rv = 5 .* sin.(2π .* t_rv ./ P_d) .+ randn(rng, 24),
+    rvdat = (t = t_rv .+ 2_400_000.5, rv = 5 .* sin.(2π .* t_rv ./ P_d) .+ randn(rng, 24),
              rv_err = fill(1.0, 24))
     rv = (X = (data = rvdat, sigma = LogUniformPrior(0.1, 10.0)),)
     epochs5 = mjd_epochs((1991.25, 2004.6, 2015.0, 2015.5, 2016.0))

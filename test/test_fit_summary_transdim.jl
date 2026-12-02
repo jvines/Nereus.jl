@@ -5,8 +5,9 @@ using Nereus, Random, Test
 
 function _sine_rv(seed)
     rng = Random.MersenneTwister(seed)
-    t = sort!(200 .* rand(rng, 40))
-    rv = 15 .* sin.(2π .* t ./ 12.3) .+ randn(rng, 40)
+    t0 = sort!(200 .* rand(rng, 40))
+    t = t0 .+ 2_460_000.0   # full BJD_TDB
+    rv = 15 .* sin.(2π .* t0 ./ 12.3) .+ randn(rng, 40)
     return Dict("SIM" => (t = t, rv = rv, rv_err = fill(1.0, 40)))
 end
 

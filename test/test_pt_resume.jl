@@ -26,7 +26,7 @@ _pr_target(t, rv) = build_target(
 # 0.02 rad from the seam, as in test_circular.jl: the cold chain straddles
 # 0 ≡ 2π during warmup, so the re-cut moves the window.
 const _PR_T, _PR_RV = let rng = MersenneTwister(42), N = 60
-    t = sort(55000 .+ 200 .* rand(rng, N))
+    t = sort(2_455_000.0 .+ 200 .* rand(rng, N))
     tg = _pr_target(t, zeros(N))
     th = Theta{Float64}(tg.params)
     e, ω = 0.3, 1.0

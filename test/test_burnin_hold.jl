@@ -50,8 +50,9 @@ _bh_iad_target(; jitter = true) = build_target(
 # --- A one-planet RV target, for a hold the caller chooses.
 Random.seed!(5)
 const _BH_N = 50
-const _BH_T = sort!(300 .* rand(_BH_N))
-const _BH_RV = 30.0 .* sin.(2π .* _BH_T ./ 5.7) .+ 2.0 .* randn(_BH_N)
+const _BH_TREL = sort!(300 .* rand(_BH_N))
+const _BH_T = _BH_TREL .+ 2_460_000.0     # full BJD_TDB
+const _BH_RV = 30.0 .* sin.(2π .* _BH_TREL ./ 5.7) .+ 2.0 .* randn(_BH_N)
 _bh_rv_target() = build_target(
     planets = (b = (P = LogUniformPrior(5.0, 6.5), K = LogUniformPrior(5.0, 80.0),
                     sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),

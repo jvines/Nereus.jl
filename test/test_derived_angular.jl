@@ -16,7 +16,7 @@ function _da_setup(mass::Symbol; planet_modes = [RVAS])
                     pmra = (0., 0., 0.), pmdec = (0., 0., 0.),
                     sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
                     plx = 10.0, plx_err = 0.1, hip_id = 1)
-    data = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0], rv_err = [1.0, 1.0],
+    data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0], rv_err = [1.0, 1.0],
                 relastrom = relast, hgca = hgca)
     pri = mass === :K_driven ?
           Dict("P_k1" => LogUniformPrior(100.0, 20000.0),

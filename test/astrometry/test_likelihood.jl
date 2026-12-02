@@ -10,7 +10,7 @@
         instruments = InstrumentConfig(rv=["HARPS"], pm=String[])
 
         # Synthetic 1-yr RV baseline
-        t_rv = collect(55000.0 : 30.0 : 55360.0)
+        t_rv = collect(55000.0 : 30.0 : 55360.0) .+ 2_400_000.5
         rv = zeros(length(t_rv))
         rv_err = fill(1.0, length(t_rv))
 

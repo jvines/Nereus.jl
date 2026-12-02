@@ -465,12 +465,15 @@ using ForwardDiff
     @testset "GD reaches the photometric likelihood" begin
         # A short synthetic transit sampled densely enough to resolve ingress
         # and egress separately; the GD signal lives in their difference.
-        P, Tc, rp, b, aRs = 2.827969, 0.0, 0.116, 0.75, 6.815
+        P, Tc, rp, b, aRs = round(2.827969 * 2^20) / 2^20, 2_460_000.0, 0.116, 0.75, 6.815
+        # Tc is full BJD_TDB; P is a dyadic rational so Tp = Tc - P/4 is exact at 2.46e6
         # ODD sample count so index (n+1)/2 lands exactly on Tc -- the
         # reflection about mid-transit is then exact and the asymmetry metric
         # measures physics rather than a half-cadence offset against the
         # ingress slope (which alone forged ~46 ppm of spurious signal).
-        t = collect(range(Tc - 0.09, Tc + 0.09; length = 301))
+        # Offsets are multiples of 2^-20 d, so Tc + offset is exact at 2.46e6 and the
+        # grid stays exactly symmetric about Tc.
+        t = Tc .+ round.(range(-0.09, 0.09; length = 301) .* 2^20) ./ 2^20
         flux = ones(length(t))
         err = fill(2.4e-5, length(t))          # per-cadence, roughly
 
@@ -619,7 +622,9 @@ using ForwardDiff
             end
             g = ForwardDiff.gradient(ll_of, v0)
             fd = map(eachindex(v0)) do k
-                h = 1e-6 * max(abs(v0[k]), 1e-3)
+                # Tc is a full BJD (2.46e6): a power-of-two step is exactly
+                # representable there, so the difference carries no rounding.
+                h = gnames[k] == "Tc_k1" ? 2.0^-20 : 1e-6 * max(abs(v0[k]), 1e-3)
                 e = (1:length(v0)) .== k
                 (ll_of(v0 .+ h .* e) - ll_of(v0 .- h .* e)) / 2h
             end

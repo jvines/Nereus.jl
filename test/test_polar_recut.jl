@@ -31,7 +31,7 @@ const _PR_FX(v) = Dict("type" => "FixedPrior", "args" => [v])
 # its default U(0, π), lifted to `PolarFold`, and λ. The light curve is Nereus's
 # own forward model at i★ = 90°, λ = 0.6 rad.
 function _pr_gd(; flux = nothing, unconstrained = false)
-    P, Tc, rp, b, aRs, n = 2.827969, 0.0, 0.116, 0.75, 6.815, 301
+    P, Tc, rp, b, aRs, n = 2.827969, 2_460_000.0, 0.116, 0.75, 6.815, 301
     t = collect(range(Tc - 0.09, Tc + 0.09; length = n))
     priors = Dict{String, Any}(
         "P_k1" => _PR_FX(P), "Tc_k1" => _PR_FX(Tc), "b_k1" => _PR_FX(b),

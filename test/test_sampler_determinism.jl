@@ -47,8 +47,8 @@ using Test, Nereus, Random, Statistics
         script = """
         using Nereus, Random, Printf
         Random.seed!(7)
-        n = 60; t = sort!(400 .* rand(n))
-        rv = 40.0 .* sin.(2π .* t ./ 4.23) .+ 1.5 .* randn(n)
+        n = 60; T0 = 2_460_000.0; t = sort!(T0 .+ 400 .* rand(n))
+        rv = 40.0 .* sin.(2π .* (t .- T0) ./ 4.23) .+ 1.5 .* randn(n)
         target = build_target(
             planets=(b=(P=LogUniformPrior(4.0,4.5), K=LogUniformPrior(10.0,90.0),
                         sesinw=UniformPrior(-1.0,1.0), secosw=UniformPrior(-1.0,1.0),

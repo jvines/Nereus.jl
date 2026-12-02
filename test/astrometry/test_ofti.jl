@@ -16,7 +16,7 @@ using PlanetOrbits
             ra_err = [1.0, 1.0],
             dec_err = [1.0, 1.0],
         )
-        data = Data(t_rv=[55000.0, 55100.0], rv=[0.0,0.0], rv_err=[1.0,1.0],
+        data = Data(t_rv=[55000.0, 55100.0] .+ 2_400_000.5, rv=[0.0,0.0], rv_err=[1.0,1.0],
                     relastrom=relast)
         params = Params(max_kplanet=1, planet_modes=[RVAS],
             instruments=instruments, data=data, stability=:none, M_s=1.0,
@@ -28,7 +28,7 @@ using PlanetOrbits
     @testset "Errors out without relAST data" begin
         instruments = InstrumentConfig(rv=["X"])
         # No relastrom
-        data = Data(t_rv=[55000.0, 55100.0], rv=[0.0,0.0], rv_err=[1.0,1.0])
+        data = Data(t_rv=[55000.0, 55100.0] .+ 2_400_000.5, rv=[0.0,0.0], rv_err=[1.0,1.0])
         params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet=1, planet_modes=[RV_ONLY],
             instruments=instruments, data=data, stability=:none, M_s=1.0)
         target = NereusTarget(params, data)
@@ -88,10 +88,10 @@ using PlanetOrbits
         )
 
         # Synthetic RV (sparse)
-        t_rv = collect(55000.0:30.0:55700.0)
+        t_rv = collect(55000.0:30.0:55700.0) .+ 2_400_000.5
         rv = Float64[]
         for t in t_rv
-            sol = orbitsolve(orb_true, t)
+            sol = orbitsolve(orb_true, t - 2_400_000.5)   # orb_true is on the MJD axis
             push!(rv, radvel(sol, M_sec_true) + 1.0 * randn(rng))
         end
         data = Data(t_rv=t_rv, rv=rv, rv_err=fill(1.0, length(t_rv)),
@@ -135,7 +135,7 @@ using PlanetOrbits
             ra_err = [1.0, 1.0, 1.0],
             dec_err = [1.0, 1.0, 1.0],
         )
-        data = Data(t_rv=[55000.0, 55300.0], rv=[0.0, 0.0], rv_err=[5.0, 5.0],
+        data = Data(t_rv=[55000.0, 55300.0] .+ 2_400_000.5, rv=[0.0, 0.0], rv_err=[5.0, 5.0],
                     relastrom=relast)
         params = Params(
             max_kplanet=1, planet_modes=[RVAS],
@@ -179,7 +179,7 @@ using PlanetOrbits
             ra_err = [0.001, 0.001],
             dec_err = [0.001, 0.001],
         )
-        data = Data(t_rv=[55000.0, 55300.0], rv=[10.0, -10.0],
+        data = Data(t_rv=[55000.0, 55300.0] .+ 2_400_000.5, rv=[10.0, -10.0],
                     rv_err=[1.0, 1.0], relastrom=relast)
         params = Params(
             max_kplanet=1, planet_modes=[RVAS],

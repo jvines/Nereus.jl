@@ -11,7 +11,7 @@
 
     function _make_setup(mass_mode::Symbol)
         instruments = InstrumentConfig(rv=["X"])
-        t_rv = [55000.0, 55100.0]
+        t_rv = [55000.0, 55100.0] .+ 2_400_000.5
         hgca = HGCAData(
             epochs=mjd_epochs((1991.25, 2004.6, 2016.0)),
             pmra=(0.,0.,0.), pmdec=(0.,0.,0.),
@@ -165,8 +165,8 @@ end
     function _make_rvpmas_setup(; use_rho_s::Bool=false, M_s::Float64=1.0,
                                   R_s::Float64=1.0)
         instruments = InstrumentConfig(rv=["X"], pm=["Y"])
-        t_rv = [55000.0, 55100.0]
-        t_phot = [55050.0, 55051.0]
+        t_rv = [55000.0, 55100.0] .+ 2_400_000.5
+        t_phot = [55050.0, 55051.0] .+ 2_400_000.5
         hgca = HGCAData(
             epochs=mjd_epochs((1991.25, 2004.6, 2016.0)),
             pmra=(0.,0.,0.), pmdec=(0.,0.,0.),
@@ -330,7 +330,7 @@ end
         # Make sure the fix doesn't accidentally affect the RVAS-only
         # (no PM) configuration.
         instruments = InstrumentConfig(rv=["X"])
-        t_rv = [55000.0, 55100.0]
+        t_rv = [55000.0, 55100.0] .+ 2_400_000.5
         hgca = HGCAData(
             epochs=mjd_epochs((1991.25, 2004.6, 2016.0)),
             pmra=(0.,0.,0.), pmdec=(0.,0.,0.),

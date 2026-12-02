@@ -52,7 +52,7 @@ const GAIA = GaiaDR3Data(params = (0.0, 0.0, 25.0, 0.3, -0.2),
                          t_ref = jyear_to_mjd(2016.0))
 
 function _gw_setup(; gost, kw...)
-    data = Data(; t_rv = [57000.0, 57300.0], rv = [10.0, -10.0], rv_err = [1.0, 1.0],
+    data = Data(; t_rv = [57000.0, 57300.0] .+ 2_400_000.5, rv = [10.0, -10.0], rv_err = [1.0, 1.0],
                 gost = gost, kw...)
     params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
                     instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -106,16 +106,16 @@ end
         @test hgca_log_likelihood(th_all, d_all) == hgca_log_likelihood(th_dr3, d_dr3)
 
         orb, M_sec, M_pri, plx = _gw_orbit_of(th_all, d_all)
-        pmra, pmdec = Nereus._hgca_model_pm(th_all, HGCA, d_all, M_pri, plx, d_all.t_ref)
-        q = gost_5param_fit(orb, G_ALL, M_sec; t_ref = HGCA.epochs[3], window = W3)
+        pmra, pmdec = Nereus._hgca_model_pm(th_all, d_all.hgca, d_all, M_pri, plx, d_all.t_ref)
+        q = gost_5param_fit(orb, d_all.gost, M_sec; t_ref = d_all.hgca.epochs[3], window = W3)
         @test (pmra[3], pmdec[3]) == (q[4], q[5])
         # No Hipparcos scans in this fixture: the Hipparcos end is the
         # instantaneous fallback (test_hip_epoch_models.jl covers the fit).
-        oH = Nereus.star_reflex_offset(orb, HGCA.epochs[1], M_sec)
-        dt = (HGCA.epochs[3] - HGCA.epochs[1]) / 365.25
+        oH = Nereus.star_reflex_offset(orb, d_all.hgca.epochs[1], M_sec)
+        dt = (d_all.hgca.epochs[3] - d_all.hgca.epochs[1]) / 365.25
         @test pmra[2]  == (q[1] - oH[1]) / dt
         @test pmdec[2] == (q[2] - oH[2]) / dt
-        @test (pmra[1], pmdec[1]) == Nereus.star_reflex_pm(orb, HGCA.epochs[1], M_sec)
+        @test (pmra[1], pmdec[1]) == Nereus.star_reflex_pm(orb, d_all.hgca.epochs[1], M_sec)
     end
 
     @testset "G23H: DR2 and DR3 epochs each through their own window" begin
@@ -124,31 +124,31 @@ end
         @test g23h_log_likelihood(th_all, d_all) == g23h_log_likelihood(th_dr3, d_dr3)
 
         orb, M_sec, M_pri, plx = _gw_orbit_of(th_all, d_all)
-        pmra, pmdec = Nereus._g23h_model_pm(th_all, G23H, d_all, M_pri, plx, d_all.t_ref)
+        pmra, pmdec = Nereus._g23h_model_pm(th_all, d_all.g23h, d_all, M_pri, plx, d_all.t_ref)
         # Each release's fit is referred to its catalogue epoch, which the
         # positional differences need; the proper motion is the same fit's, to
         # rounding (it used to be compared bit for bit with the fit at the
         # transits' mean epoch, `gost_window_avg_pm`).
-        q3 = gost_5param_fit(orb, G_ALL, M_sec; t_ref = G23H.epochs[5], window = W3)
-        q2 = gost_5param_fit(orb, G_ALL, M_sec; t_ref = G23H.epochs[3], window = W2)
+        q3 = gost_5param_fit(orb, d_all.gost, M_sec; t_ref = d_all.g23h.epochs[5], window = W3)
+        q2 = gost_5param_fit(orb, d_all.gost, M_sec; t_ref = d_all.g23h.epochs[3], window = W2)
         @test (pmra[5], pmdec[5]) == (q3[4], q3[5])
         @test (pmra[3], pmdec[3]) == (q2[4], q2[5])
         @test collect((pmra[5], pmdec[5])) ≈
-              collect(gost_window_avg_pm(orb, G_ALL, M_sec; window = W3)) rtol = 1e-10
+              collect(gost_window_avg_pm(orb, d_all.gost, M_sec; window = W3)) rtol = 1e-10
         # No Hipparcos scans here: the Hipparcos epoch is the instantaneous
         # reflex (with a warning). Hip→Gaia and DR3−DR2 are positional
         # differences over the epoch differences, not instantaneous proper
         # motions at 2004.6 and 2015.75 as they used to be.
-        @test (pmra[1], pmdec[1]) == Nereus.star_reflex_pm(orb, G23H.epochs[1], M_sec)
-        oH = Nereus.star_reflex_offset(orb, G23H.epochs[1], M_sec)
-        @test pmra[2]  == (q3[1] - oH[1]) / ((G23H.epochs[5] - G23H.epochs[1]) / 365.25)
-        @test pmdec[2] == (q3[2] - oH[2]) / ((G23H.epochs[5] - G23H.epochs[1]) / 365.25)
-        @test pmra[4]  == (q3[1] - q2[1]) / ((G23H.epochs[5] - G23H.epochs[3]) / 365.25)
-        @test pmdec[4] == (q3[2] - q2[2]) / ((G23H.epochs[5] - G23H.epochs[3]) / 365.25)
+        @test (pmra[1], pmdec[1]) == Nereus.star_reflex_pm(orb, d_all.g23h.epochs[1], M_sec)
+        oH = Nereus.star_reflex_offset(orb, d_all.g23h.epochs[1], M_sec)
+        @test pmra[2]  == (q3[1] - oH[1]) / ((d_all.g23h.epochs[5] - d_all.g23h.epochs[1]) / 365.25)
+        @test pmdec[2] == (q3[2] - oH[2]) / ((d_all.g23h.epochs[5] - d_all.g23h.epochs[1]) / 365.25)
+        @test pmra[4]  == (q3[1] - q2[1]) / ((d_all.g23h.epochs[5] - d_all.g23h.epochs[3]) / 365.25)
+        @test pmdec[4] == (q3[2] - q2[2]) / ((d_all.g23h.epochs[5] - d_all.g23h.epochs[3]) / 365.25)
 
         # Transits after DR2 but inside DR3 move the DR3 epoch, not the DR2 one.
         d_nox, th_nox = _gw_setup(gost = G_NOX, g23h = G23H)
-        pr, pd = Nereus._g23h_model_pm(th_nox, G23H, d_nox, M_pri, plx, d_nox.t_ref)
+        pr, pd = Nereus._g23h_model_pm(th_nox, d_nox.g23h, d_nox, M_pri, plx, d_nox.t_ref)
         @test (pr[3], pd[3]) == (pmra[3], pmdec[3])
         @test (pr[5], pd[5]) != (pmra[5], pmdec[5])
     end
@@ -173,7 +173,7 @@ end
         @test _gw_setup(gost = no_dr2, hgca = HGCA) isa Tuple   # HGCA needs DR3 only
         # GOST with nothing to model is inert, not an error.
         inert = @test_logs (:warn, r"INERT") match_mode = :any Data(;
-            t_rv = [57000.0, 57300.0], rv = [1.0, -1.0], rv_err = [1.0, 1.0], gost = late)
+            t_rv = [57000.0, 57300.0] .+ 2_400_000.5, rv = [1.0, -1.0], rv_err = [1.0, 1.0], gost = late)
         @test inert isa Data
     end
 end

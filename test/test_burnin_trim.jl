@@ -21,9 +21,10 @@ using Nereus: TransDimConfig, reset_transdim_caches!, _trim_detect, _trim_rows,
 
 Random.seed!(20261115)
 const _BT_N = 60
-const _BT_T = sort!(400 .* rand(_BT_N))
-const _BT_RV = 40.0 .* sin.(2π .* _BT_T ./ 4.23) .+
-               10.0 .* sin.(2π .* _BT_T ./ 4.40 .+ 1.0) .+ 1.5 .* randn(_BT_N)
+const _BT_TREL = sort!(400 .* rand(_BT_N))
+const _BT_T = _BT_TREL .+ 2_460_000.0     # full BJD_TDB
+const _BT_RV = 40.0 .* sin.(2π .* _BT_TREL ./ 4.23) .+
+               10.0 .* sin.(2π .* _BT_TREL ./ 4.40 .+ 1.0) .+ 1.5 .* randn(_BT_N)
 
 _bt_target(Plo = 4.0, Phi = 4.6) = build_target(
     planets = (b = (P = LogUniformPrior(Plo, Phi), K = LogUniformPrior(1.0, 90.0),

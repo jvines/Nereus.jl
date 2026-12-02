@@ -142,7 +142,7 @@ end
     end
     iad = load_hip_iad(path)                          # reads: residual, no reference
     @test iad.abscissa_kind == [:residual] && iad.ref_params == [ntuple(_ -> 0.0, 5)]
-    rv = (t_rv = [1.0, 2.0, 3.0], rv = zeros(3), rv_err = ones(3))
+    rv = (t_rv = [1.0, 2.0, 3.0] .+ 2_459_000.0, rv = zeros(3), rv_err = ones(3))   # full BJD beside the IAD
     @test_throws "all-zero ref_params" Data(; rv..., iad = iad)
     @test Data(; rv..., iad = load_hip_iad(path; ref_params = (0.0, 0.0, 10.82, 33.46, -67.91))) isa Data
     @test Data(; rv..., iad = load_hip_iad(path; abscissa_kind = :absolute)) isa Data

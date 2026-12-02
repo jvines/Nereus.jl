@@ -10,7 +10,7 @@ using Statistics: median
 
 const _NR_N = 60
 const _NR_T, _NR_RV = let r = MersenneTwister(7)
-    t = sort!(100 .* rand(r, _NR_N))
+    t = 2_460_000.0 .+ sort!(100 .* rand(r, _NR_N))
     t, [Nereus.rv_keplerian(ti, 4.23, 40.0, 0.4, 1.0, 0.0, median(t)) for ti in t] .+
        1.5 .* randn(r, _NR_N)
 end

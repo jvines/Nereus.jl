@@ -46,7 +46,7 @@ using Random, Statistics
 
     # ---- the mask must actually gate the astrometric likelihood ----------
     @testset "decoupling removes the reflex from the astrometry" begin
-        t_rv = collect(55000.0:20.0:55400.0)
+        t_rv = collect(55000.0:20.0:55400.0) .+ 2_400_000.5   # MJD values as full BJD_TDB
         hgca = HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
                         pmra = (5.0, 4.95, 4.9), pmdec = (-3.0, -3.05, -3.1),
                         sigma_pmra = (0.05, 0.05, 0.05),
@@ -88,7 +88,7 @@ using Random, Statistics
 
     @testset "decoupling does not touch the RV" begin
         # The whole point: the companion still exists and the RV still sees it.
-        t_rv = collect(55000.0:20.0:55400.0)
+        t_rv = collect(55000.0:20.0:55400.0) .+ 2_400_000.5   # MJD values as full BJD_TDB
         d = Data(t_rv = t_rv, rv = 30 .* randn(MersenneTwister(5), length(t_rv)),
                  rv_err = fill(5.0, length(t_rv)), rv_inst = ones(Int, length(t_rv)))
         p = Params(max_kplanet = 1, planet_modes = [RV_ONLY],

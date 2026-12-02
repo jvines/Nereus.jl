@@ -240,9 +240,9 @@ using Random, Statistics
     @testset "marginalize_gamma holds with a photometry noise model" begin
         t, v, e, inst = pack(["HARPS"])
         n = length(t)
-        tp = collect(range(0.0, 5.0; length = 40))
+        tp = collect(range(0.0, 5.0; length = 40)) .+ 2459000.0   # full BJD, as the RVs
         d = Data(t_rv = t, rv = v, rv_err = e, rv_inst = inst, t_phot = tp,
-                 flux = 1 .+ 1e-3 .* sin.(tp), flux_err = fill(1e-3, 40),
+                 flux = 1 .+ 1e-3 .* sin.(tp .- 2459000.0), flux_err = fill(1e-3, 40),
                  phot_inst = ones(Int, 40))
         mk(noise) = Params(; max_kplanet = 0, planet_modes = Nereus.PlanetDataSources[],
                            instruments = InstrumentConfig(rv = ["HARPS"], pm = ["T"]),

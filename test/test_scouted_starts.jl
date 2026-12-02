@@ -20,7 +20,7 @@ const _SC_N = 220
 const _SC_RNG = MersenneTwister(11)
 const _SC_T = sort(57000 .+ 1800 .* rand(_SC_RNG, _SC_N))
 const _SC_PSI = 2π .* rand(_SC_RNG, _SC_N)
-const _SC_TRV = sort(57000 .+ 1800 .* rand(_SC_RNG, 40))
+const _SC_TRV = sort(mjd_to_bjd.(57000 .+ 1800 .* rand(_SC_RNG, 40)))   # RV on full BJD_TDB; IAD stays MJD
 
 function _sc_build(w, rv; unconstrained, efree = false,
                    msec = LogUniformPrior(0.003, 0.03))

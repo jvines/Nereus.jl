@@ -14,8 +14,8 @@ using Nereus: TransDimConfig, reset_transdim_caches!, TEMPERED_SETTLE_TOL, _with
 
 const _ESS_N = 40
 const _ESS_T, _ESS_RV = let rng = MersenneTwister(20261202)
-    t = sort!(300 .* rand(rng, _ESS_N))
-    t, 30.0 .* sin.(2π .* t ./ 5.1) .+ 2.0 .* randn(rng, _ESS_N)
+    t0 = sort!(300 .* rand(rng, _ESS_N))
+    t0 .+ 2_460_000.0, 30.0 .* sin.(2π .* t0 ./ 5.1) .+ 2.0 .* randn(rng, _ESS_N)
 end
 
 _ess_target(; ecc = true) = build_target(

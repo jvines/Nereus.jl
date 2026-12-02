@@ -118,7 +118,7 @@ end
                     pmra = (0., 0., 0.), pmdec = (0., 0., 0.),
                     sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
                     plx = 10.0, plx_err = 0.1, hip_id = 1)
-    data = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0], rv_err = [1.0, 1.0],
+    data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0], rv_err = [1.0, 1.0],
                 relastrom = relast, hgca = hgca)
     params = Params(max_kplanet = 1, planet_modes = [RVAS],
                     instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -137,9 +137,9 @@ end
     # default epoch: the data's reference epoch
     d0 = only(compute_derived(chains, params; M_s = 1.0, t_ref = data.t_ref)).values
     d1 = only(compute_derived(chains, params; M_s = 1.0, t_ref = data.t_ref,
-                              separation_epoch = 56500.0)).values
+                              separation_epoch = (56500.0 + 2_400_000.5))).values
     @test haskey(d0, "sep_mas") && haskey(d0, "pa_deg")
-    for (d, t_ep) in ((d0, data.t_ref), (d1, 56500.0)), i in 1:n
+    for (d, t_ep) in ((d0, data.t_ref), (d1, (56500.0 + 2_400_000.5))), i in 1:n
         th = _dt_theta(params, chains, i)
         orb, _ = Nereus._planet_orbit(th, 1, astrom_M_pri(th), astrom_plx(th), data.t_ref)
         dra, ddec = Nereus.relastrom_offset(orb, t_ep)

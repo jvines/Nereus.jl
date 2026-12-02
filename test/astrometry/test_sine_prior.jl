@@ -72,7 +72,7 @@
     @testset "Wired through packed_priors (PACKED_WRAPPED_SINE on an orbit)" begin
         # Build a tiny model that uses SinePrior on inc
         instruments = InstrumentConfig(rv=["X"])
-        t_rv = collect(0.0:1.0:50.0)
+        t_rv = collect(2_459_000.0:1.0:2_459_050.0)   # full BJD beside the HGCA
         data = Data(t_rv=t_rv, rv=zeros(length(t_rv)), rv_err=fill(1.0, length(t_rv)),
                     hgca = HGCAData(
                         epochs=mjd_epochs((1991.25, 2004.6, 2016.0)),

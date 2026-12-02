@@ -13,8 +13,9 @@ using Serialization
 
 Random.seed!(7)
 const _RS_N = 60
-const _RS_T = sort!(400 .* rand(_RS_N))
-const _RS_RV = 40.0 .* sin.(2π .* _RS_T ./ 4.23) .+ 1.5 .* randn(_RS_N)
+const _RS_T0 = 2_460_000.0                        # full BJD_TDB; phases measured from here
+const _RS_T = _RS_T0 .+ sort!(400 .* rand(_RS_N))
+const _RS_RV = 40.0 .* sin.(2π .* (_RS_T .- _RS_T0) ./ 4.23) .+ 1.5 .* randn(_RS_N)
 
 # A fresh target per run: the re-cut moves circular windows on the target itself.
 _rs_target(rv = _RS_RV; kw...) = build_target(; kw...,

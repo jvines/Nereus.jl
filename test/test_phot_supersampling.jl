@@ -64,7 +64,7 @@ using Nereus: _phot_n_super_point, _phot_transit_product, _parse_photometry_bloc
     end
 
     @testset "exposure_time per cadence in a photometry block" begin
-        t = collect(0.0:0.01:0.05)
+        t = 2_460_000.0 .+ collect(0.0:0.01:0.05)
         blk(ex) = Dict("values" => Dict("bjd" => t, "flux" => ones(length(t)),
                                         "flux_err" => fill(1e-3, length(t))),
                        "instrument" => "TESS", "exposure_time" => ex)

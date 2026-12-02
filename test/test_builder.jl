@@ -3,7 +3,7 @@
 @testset "build_target" begin
 
     # Tiny synthetic RV data, used across most test cases.
-    _rvdat() = (t      = [55000.0, 55100.0, 55200.0, 55300.0],
+    _rvdat() = (t      = [55000.0, 55100.0, 55200.0, 55300.0] .+ 2_400_000.5,
                 rv     = [10.0, -5.0, 8.0, -3.0],
                 rv_err = [1.0, 1.0, 1.0, 1.0])
 
@@ -50,12 +50,12 @@
 
     @testset "RVAS a-driven, with relAST + HGCA + Gaussian M_pri" begin
         relast = RelAstromData(
-            t = [55000.0, 55365.0],
+            t = [55000.0, 55365.0] .+ 2_400_000.5,   # full BJD_TDB: Data keeps it as given
             ra_off = [10.0, 12.0], dec_off = [-5.0, -3.0],
             ra_err = [1.0, 1.0], dec_err = [1.0, 1.0],
         )
         hgca = HGCAData(
-            epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
+            epochs = map(mjd_to_bjd, mjd_epochs((1991.25, 2004.6, 2016.0))),
             pmra   = (5.0, 4.95, 4.9),
             pmdec  = (-3.0, -3.05, -3.1),
             sigma_pmra  = (0.2, 0.2, 0.2),

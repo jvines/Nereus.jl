@@ -35,7 +35,7 @@ _ws_target(t, rv) = build_target(
     rv = (HARPS = (data = (t = t, rv = rv, rv_err = fill(2.0, length(t))),
                    sigma = LogUniformPrior(0.5, 10.0)),))
 const _WS_T, _WS_RV = let rng = MersenneTwister(42), n = 60
-    t = sort(55000 .+ 200 .* rand(rng, n))
+    t = sort(2_455_000.0 .+ 200 .* rand(rng, n))      # full BJD_TDB
     th = Theta{Float64}(_ws_target(t, zeros(n)).params)
     for (nm, v) in ("P_k1" => 12.3, "K_k1" => 25.0,
                     "sesinw_k1" => sqrt(_WS_E) * sin(_WS_W),

@@ -139,8 +139,9 @@ using Nereus: _chunk_ranges, _nthread_slots, _nthread_chunks, _interleaved_task
 
         function rv_target(seed = 2027; n_obs = 30)
             rng = MersenneTwister(seed)
-            t   = sort(rand(rng, n_obs) .* 40.0)
-            rv  = 12.0 .* sin.(2π .* t ./ 8.0) .+ randn(rng, n_obs)
+            t0  = 2_460_000.0                    # full BJD_TDB; phases measured from here
+            t   = t0 .+ sort(rand(rng, n_obs) .* 40.0)
+            rv  = 12.0 .* sin.(2π .* (t .- t0) ./ 8.0) .+ randn(rng, n_obs)
             data = Data(; t_rv = t, rv = rv, rv_err = fill(1.0, n_obs))
             params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RV_ONLY],
                              instruments = InstrumentConfig(rv = ["SIM"]),
@@ -171,7 +172,7 @@ using Nereus: _chunk_ranges, _nthread_slots, _nthread_chunks, _interleaved_task
             relast = RelAstromData(t = [55000.0, 55365.0, 55730.0],
                                    ra_off = [10.0, 12.0, 8.0], dec_off = [-5.0, -3.0, -7.0],
                                    ra_err = fill(1.0, 3), dec_err = fill(1.0, 3))
-            data = Data(t_rv = [55000.0, 55300.0], rv = [0.0, 0.0],
+            data = Data(t_rv = mjd_to_bjd.([55000.0, 55300.0]), rv = [0.0, 0.0],
                         rv_err = [5.0, 5.0], relastrom = relast)
             params = Params(max_kplanet = 1, planet_modes = [RVAS],
                 instruments = InstrumentConfig(rv = ["X"]), data = data,
