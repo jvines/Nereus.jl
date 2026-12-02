@@ -151,6 +151,42 @@ end
     end
 end
 
+@testset "alpha_star / alpha_rel and the sin i versions" begin
+    n = 6
+    params = _da_setup(:a_driven)
+    chains = _da_chains(params, n, _da_gen(:a_driven))
+    d = only(compute_derived(chains, params; M_s = 1.0)).values
+    for i in 1:n
+        th = _da_theta(params, chains, i)
+        a = th.values[params.layout.name_to_idx["a_k1"]]
+        ms = th.values[params.layout.name_to_idx["M_sec_k1"]]
+        mp = astrom_M_pri(th); plx = astrom_plx(th)
+        @test d["alpha_rel"][i] ≈ a * plx rtol = 1e-12
+        @test d["alpha_star"][i] ≈ a * ms / (mp + ms) * plx rtol = 1e-12
+    end
+    @test !haskey(d, "a_star_sini")
+    e = Dict(first(Nereus.science_derived(chains, params; M_s = 1.0)))
+    @test e["alpha_star_k1"]["unit"] == "mas" && e["alpha_rel_k1"]["unit"] == "mas"
+
+    p2 = _da_setup(:M_sec_driven; planet_modes = [RV_ONLY])
+    c2 = _da_chains(p2, n, (x, i) -> x == "P_k1" ? 3000.0 + 100i :
+                    x == "M_sec_k1" ? 0.002 * i : _da_gen(:M_sec_driven)(x, i))
+    d2 = only(compute_derived(c2, p2; M_s = 1.0)).values
+    @test !haskey(d2, "alpha_star")
+    for i in 1:n
+        th = _da_theta(p2, c2, i)
+        K = planet_K(th, 1); P = planet_P(th, 1)
+        ecc = 0.1^2 + 0.2^2
+        asini = K * P * 86400 * sqrt(1 - ecc^2) / (2π) / Nereus.AU_M
+        @test d2["a_star_sini"][i] ≈ asini rtol = 1e-12
+        if haskey(d2, "alpha_star_sini")
+            @test d2["alpha_star_sini"][i] ≈ asini * astrom_plx(th) rtol = 1e-12
+        end
+    end
+    e2 = Dict(first(Nereus.science_derived(c2, p2; M_s = 1.0)))
+    @test e2["a_star_sini_k1"]["unit"] == "AU"
+end
+
 # No m << M approximation in the derived masses and semi-major axes.
 @testset "derived masses and a use the exact mass function" begin
     MS_MJ = Nereus.M_SUN_G / Nereus.M_JUP_G

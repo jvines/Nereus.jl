@@ -632,6 +632,14 @@ radii, temperatures, transit observables) a planet reports:
   astrometric signature. Evaluated per draw with `planet_a`, `planet_M_sec`
   (which inverts the mass function under `:K_driven`), `astrom_M_pri` and
   `astrom_plx`, so all parametrizations agree with the likelihood.
+- `alpha_rel` and `alpha_star` (mas) for the same planets: the relative orbit
+  `a·ϖ` (= `a_mas`) and the host star's reflex orbit `a·ϖ·M_sec/(M_pri+M_sec)`
+  (= `alpha_star_uas`/1000). `alpha_star` is the STAR's orbit, the quantity
+  comparable with the a0 of Gaia and Hipparcos for a dark companion, not the
+  photocentre's.
+- `a_star_sini` (AU) = K P √(1 − e²)/2π and, when the model has a parallax,
+  `alpha_star_sini` (mas) = `a_star_sini`·ϖ, for an RV planet without
+  astrometry (no inclination). Left out without a parallax.
 
 Stellar parameters (M_s, R_s, T_eff) can be scalars or distributions
 (vectors of samples matching the chain length).
@@ -912,6 +920,27 @@ function compute_derived(chains, params::Params;
             if want_ang
                 derived["a_mas"] = a_mas
                 derived["alpha_star_uas"] = alpha_uas
+                # The same angles in mas under the table's `alpha_*` names:
+                # alpha_rel is the relative orbit, alpha_star the host's reflex
+                # orbit (a_star = a M_sec/(M_pri+M_sec) times the parallax).
+                derived["alpha_rel"] = a_mas
+                derived["alpha_star"] = alpha_uas ./ 1000
+            end
+        end
+
+        # Without an inclination (RV only) the star's orbit is known projected:
+        # a_star sin i = K P sqrt(1 - e^2)/2pi (AU), and times the parallax,
+        # when the model has one (sampled or frozen), the angle alpha_star sin i
+        # (mas). Skipped without a parallax.
+        K_star = has_rv ? K : get(derived, "K", nothing)
+        if !want_ang && K_star !== nothing
+            asini_star = K_star .* (P .* _DS) .* sqrt.(max.(1 .- e .^ 2, 0.0)) ./
+                         (2π) ./ AU_M
+            derived["a_star_sini"] = asini_star
+            if haskey(params.layout.name_to_idx, "plx")
+                plx_vec = :plx in chain_syms ? _draws(chains, :plx) :
+                          fill(get_param(Theta{Float64}(params), "plx"), n_samples)
+                derived["alpha_star_sini"] = asini_star .* plx_vec
             end
         end
 
