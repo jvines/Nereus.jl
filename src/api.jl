@@ -345,8 +345,22 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                 "RV instrument $(repr(rname)) is in the RV channel and comes from " *
                 "`gaia_dr4` too; the same velocities would be counted twice. Drop it " *
                 "from the RV channel, or name the Gaia series with `rv_instrument`"))
-            rv = merge(rv, NamedTuple{(Symbol(rname),)}(((data = (t = collect(Float64, g.rv.bjd),
-                    rv = collect(Float64, g.rv.rv), rv_err = collect(Float64, g.rv.rv_err)),),)))
+            other_t = isempty(rv) ? Float64[] :
+                reduce(vcat, [collect(Float64, x.data.t) for x in values(rv)])
+            gt = _gaia_rv_times(g.rv.bjd, other_t)
+            gdat = (t = gt, rv = collect(Float64, g.rv.rv),
+                    rv_err = collect(Float64, g.rv.rv_err))
+            # Activity indicators the RV channel reads: the Gaia epochs have none,
+            # so they carry NaN (masked), as on the job route.
+            if indicator_cols !== nothing
+                n = length(gt)
+                for nm in String.(collect(indicator_cols))
+                    gdat = merge(gdat, NamedTuple{(Symbol(nm),)}((fill(NaN, n),)))
+                    any(x -> hasproperty(x.data, Symbol(nm, "_err")), values(rv)) &&
+                        (gdat = merge(gdat, NamedTuple{(Symbol(nm, "_err"),)}((fill(NaN, n),))))
+                end
+            end
+            rv = merge(rv, NamedTuple{(Symbol(rname),)}(((data = gdat,),)))
         end
         if g.astrometry !== nothing
             aname = String(get(gd, "instrument", "GaiaDR4_$(g.source_id)"))
@@ -458,9 +472,9 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
     #
     # Astrometry present => a + M_sec: the whole reason to add astrometry is a
     # TRUE mass, and a K-driven block cannot express one.
-    # Gaia epoch RVs with no RV channel (nor astrometry): the K-driven block, from
-    # the Gaia velocities, as `fit_rv` takes it from its own.
-    gaia_rv_only = !(planets isa NamedTuple) && n_rv_ch == 0 && !isempty(rv) &&
+    # RVs only (an RV channel, Gaia epoch RVs, or both; no astrometry and no
+    # photometry): the K-driven block from all the velocities, as `fit_rv` takes it.
+    gaia_rv_only = !(planets isa NamedTuple) && !isempty(rv) && isempty(phot) &&
         iad === nothing && hgca === nothing && gost === nothing && relast === nothing
     if gaia_rv_only
         dv = collect(values(rv))
