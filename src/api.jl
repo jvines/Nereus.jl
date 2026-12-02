@@ -257,6 +257,13 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                 "two RV channels; put every RV instrument in one channel's `data`"))
             rv = _rv_namedtuple(ch)
             rv_opts = _rv_channel_options(ch, collect(String, string.(keys(rv))))
+            # Gaia DR4 epoch RVs named by the RV channel itself.
+            if haskey(ch, "gaia_dr4") && ch["gaia_dr4"] !== nothing
+                gaia_dr4 === nothing || throw(ArgumentError(
+                    "Gaia DR4 RVs are given by the RV channel's `gaia_dr4` and by the " *
+                    "`gaia_dr4` keyword; give them once"))
+                gaia_dr4 = _rv_channel_gaia_dr4(ch["gaia_dr4"])
+            end
             indicator_cols = rv_opts.indicator_cols
             # The channel's trend_order and the keyword are one setting: a
             # disagreement is an error, not a silent precedence.
@@ -664,8 +671,10 @@ function fit_rv(rv; planets = 1, engine = nothing, transdim = nothing,
     src = String(get(ch, "source", ""))
     src == "RV" || throw(ArgumentError(
         "fit_rv takes an RV channel or an instrument map; got a $(repr(src)) channel"))
-    _require_instrument_map(get(ch, "data", Dict()), "RV", (:t, :rv, :rv_err))
-    if !(planets isa NamedTuple)
+    gaia_only = isempty(get(ch, "data", Dict())) && get(ch, "gaia_dr4", nothing) !== nothing
+    gaia_only || _require_instrument_map(get(ch, "data", Dict()), "RV", (:t, :rv, :rv_err))
+    # Gaia RVs alone: the default planet block is built from them in `_target_from`.
+    if !(planets isa NamedTuple) && !gaia_only
         d = collect(values(get(ch, "data", Dict())))
         isempty(d) && throw(ArgumentError("fit_rv: no RV data given"))
         allt  = reduce(vcat, [collect(x.t)  for x in d])
@@ -1050,7 +1059,7 @@ An unknown key throws: an option nobody reads must not look accepted.
 """
 function _rv_channel_options(ch::AbstractDict, names::Vector{String})
     known = ("source", "data", "jitter", "trend_order", "gamma_per_instrument",
-             "share", "marginalize_gamma", "indicators", "indicator_cols")
+             "share", "marginalize_gamma", "indicators", "indicator_cols", "gaia_dr4")
     bad = [String(k) for k in keys(ch) if !(String(k) in known)]
     isempty(bad) || throw(ArgumentError(
         "RV channel: unknown option(s) $(join(repr.(bad), ", ")); it takes " *
@@ -2448,4 +2457,22 @@ function _rows_to_matrix(rows)
     M = Matrix{Float64}(undef, length(r), length(first(r)))
     for (i, row) in enumerate(r); M[i, :] = Float64.(collect(row)); end
     return M
+end
+
+# The RV channel's `gaia_dr4`: a Gaia DR4 `source_id` (or "Gaia DR4 <id>"), or a dict
+# of the `data.gaia_dr4` options (`source_id` | `dr3_source_id`, `rv_instrument`,
+# `drop_rv_outliers`, `offline`, `local_dir`, `epoch_rv_path`, `manifest`, ...). It
+# brings the epoch RVs only; the epoch astrometry belongs to the astrometry channel's
+# `iad` (catalogue "gaia_dr4").
+function _rv_channel_gaia_dr4(x)
+    d = x isa AbstractDict ? Dict{String,Any}(String(k) => v for (k, v) in pairs(x)) :
+        Dict{String,Any}("source_id" => x)
+    get(d, "epoch_astrometry", false) === true && throw(ArgumentError(
+        "RV channel `gaia_dr4` brings the Gaia DR4 epoch RVs only; give the epoch " *
+        "astrometry as an astrometry `iad` entry with catalogue \"gaia_dr4\""))
+    get(d, "epoch_rv", true) === false && throw(ArgumentError(
+        "RV channel `gaia_dr4` with `epoch_rv = false` brings nothing; drop it"))
+    d["epoch_astrometry"] = false
+    d["epoch_rv"] = true
+    return d
 end
