@@ -7,14 +7,6 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (Gaia DR4)
 
-- **Astrometry beside RVs in full BJD.** The periastron time the time anchor decodes to is on the RVs' base, and it
-  went to the astrometry (IAD, Gaia epoch astrometry, GOST, HGCA, G23H, relAST, OFTI) unconverted, so with RVs in full
-  BJD every astrometric epoch (MJD) sat ~2.4e6 d, hundreds of orbits, before it. The astrometric phase then turned with
-  the period at Δt/P² per day, and the period posterior broke into a comb with teeth P²/2.4e6 d apart (~20 d at
-  P ~ 6900 d), one tooth holding most draws against what looked like a hard edge. The astrometry now takes Tp on its
-  MJD (`astrom_time_offset`, from `data.t_ref` above 2e6); derived separations and the astrometric plots convert the
-  epochs they evaluate the orbit at (`astrom_time`). Fits with RVs in MJD are unchanged. Every fit with full-BJD RVs
-  or photometry and any astrometry has to be rerun.
 - **Gaia DR4 epoch RVs on the fit's time base.** They were added in BJD_TDB while the intermediate astrometry is in MJD,
   so a fit with both (the `data.gaia_dr4` default) put the two channels 2,400,000.5 d apart under one `tp`. They now
   go to MJD unless the other RV series are in full BJD. Typed fits: Gaia RVs beside an RV channel that reads

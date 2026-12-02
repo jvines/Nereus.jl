@@ -60,13 +60,13 @@ function _fit_precompile_inputs()
     # Transit and joint: a 3 d box transit over 9 d.
     rng2 = Random.MersenneTwister(11)
     P = 3.0
-    tr = collect(range(0.0, 9.0; length = 300))
-    ph = mod.(tr .+ 0.5P, P) .- 0.5P
+    tr = collect(range(2459000.0, 2459009.0; length = 300))
+    ph = mod.(tr .- 2459000.0 .+ 0.5P, P) .- 0.5P
     flux = [abs(x) < 0.07 ? 0.99 : 1.0 for x in ph] .+ 2e-4 .* randn(rng2, 300)
     phot = Dict("T" => (t = tr, flux = flux, flux_err = fill(2e-4, 300)))
-    tt = collect(0.0:0.7:9.0)
+    tt = collect(2459000.0:0.7:2459009.0)
     rvj = Dict("source" => "RV", "data" => Dict("A" => (
-        t = tt, rv = 20.0 .* sin.(2π .* tt ./ P) .+ 1.5 .* randn(rng2, length(tt)),
+        t = tt, rv = 20.0 .* sin.(2π .* (tt .- 2459000.0) ./ P) .+ 1.5 .* randn(rng2, length(tt)),
         rv_err = fill(2.0, length(tt)))))
     phj = Dict("source" => "PM", "data" => phot)
     planets = (k1 = (P = UniformPrior(2.9, 3.1), K = UniformPrior(0.0, 100.0),

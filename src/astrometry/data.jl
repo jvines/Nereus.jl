@@ -1074,9 +1074,9 @@ transits of a merged Hipparcos + Gaia `IADData` out of that fit.
 const HIPPARCOS_WINDOW = ((1989.84 - 2000.0) * 365.25 + 51544.5,
                           (1993.20 - 2000.0) * 365.25 + 51544.5)
 
-# Scans of `t` inside `win`, both ends inclusive.
+# Scans of `t` inside `win` (on `t`'s base, `_window_on`), both ends inclusive.
 _n_in_window(t::AbstractVector{<:Real}, win::Tuple{Real, Real}) =
-    count(x -> win[1] <= x <= win[2], t)
+    (w = _window_on(win, t); count(x -> w[1] <= x <= w[2], t))
 
 """
     _gost_window(gost, (t0, t1)) -> GOSTData or nothing
@@ -1086,7 +1086,8 @@ fall inside: a five-parameter fit needs five, and `gost_5param_fit` returns
 zeros below that, which would read as a real projection.
 """
 function _gost_window(gost::GOSTData, win::Tuple{Real, Real})
-    keep = (gost.t .>= win[1]) .& (gost.t .<= win[2])
+    w = _window_on(win, gost.t)
+    keep = (gost.t .>= w[1]) .& (gost.t .<= w[2])
     count(keep) >= 5 || return nothing
     return GOSTData(gost.t[keep], gost.psi[keep], gost.parallax_factor[keep],
                     gost.along_scan_pos[keep])
@@ -1325,3 +1326,51 @@ by HGCA (3 epochs) and G23H (5 epochs) constructors.
 """
 mjd_epochs(epochs_jyear::NTuple{N, <:Real}) where {N} =
     NTuple{N, Float64}(jyear_to_mjd.(epochs_jyear))
+
+# ---------------------------------------------------------------------
+# On full BJD_TDB
+# ---------------------------------------------------------------------
+#
+# The astrometric products are MJD-style barycentric times by construction
+# (the published Hipparcos/Gaia epochs, GOST, HGCA/G23H epochs, relative
+# astrometry); `Data` puts every one of them on full BJD_TDB, the one time
+# format of a fit (src/timebase.jl), so a single periastron time serves every
+# channel. Idempotent: a container already on BJD is returned as it is.
+
+# `x` with field `f` replaced by `v`, through the positional constructor.
+_with_fields(x::T, kv::Pair{Symbol}...) where {T} =
+    T((begin
+        i = findfirst(p -> first(p) === f, kv)
+        i === nothing ? getfield(x, f) : last(kv[i])
+    end for f in fieldnames(T))...)
+
+_bjd_vec(t, what) = Float64[mjd_to_bjd(x; what = what) for x in t]
+_bjd_tuple(t::NTuple{N, Float64}, what) where {N} =
+    NTuple{N, Float64}(mjd_to_bjd(x; what = what) for x in t)
+
+astrom_to_bjd(::Nothing) = nothing
+astrom_to_bjd(x::RelAstromData) = _with_fields(x, :t => _bjd_vec(x.t, "relative-astrometry epoch"))
+astrom_to_bjd(x::IADData) = _with_fields(x, :t => _bjd_vec(x.t, "intermediate-astrometry epoch"))
+astrom_to_bjd(x::GOSTData) = _with_fields(x, :t => _bjd_vec(x.t, "GOST epoch"))
+astrom_to_bjd(x::HGCAData) = _with_fields(x,
+    :epochs => _bjd_tuple(x.epochs, "HGCA epoch"),
+    :epochs_ra => _bjd_tuple(x.epochs_ra, "HGCA epoch"),
+    :epochs_dec => _bjd_tuple(x.epochs_dec, "HGCA epoch"))
+astrom_to_bjd(x::G23HData) = _with_fields(x,
+    :epochs => _bjd_tuple(x.epochs, "G23H epoch"),
+    :epochs_ra => _bjd_tuple(x.epochs_ra, "G23H epoch"),
+    :epochs_dec => _bjd_tuple(x.epochs_dec, "G23H epoch"))
+astrom_to_bjd(x::GaiaDR3Data) = _with_fields(x, :t_ref => mjd_to_bjd(x.t_ref; what = "Gaia DR3 reference epoch"))
+
+"""
+    _window_on(win, t) -> (lo, hi)
+
+A mission window (`HIPPARCOS_WINDOW`, `GAIA_DR2_WINDOW`, `GAIA_DR3_WINDOW`, all
+published in MJD) on the base of the time `t` it is compared with: full BJD
+when `t` is, as inside every fit; MJD for an MJD product before it enters one.
+"""
+_window_on(win::Tuple{Real, Real}, t::Real) =
+    (t > FULL_JD_MIN && win[2] < 1.0e5) ? (win[1] + 2_400_000.5, win[2] + 2_400_000.5) :
+                                          (Float64(win[1]), Float64(win[2]))
+_window_on(win::Tuple{Real, Real}, t::AbstractVector{<:Real}) =
+    isempty(t) ? (Float64(win[1]), Float64(win[2])) : _window_on(win, first(t))

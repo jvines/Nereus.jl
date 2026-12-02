@@ -182,7 +182,7 @@ aware (handles `:a_driven` mode where the period is derived from a).
     _trace_orbit(orb, t_start, P; n_pts=400) -> (Δra, Δdec)
 
 Sample the companion's sky-plane offset over one full orbital period
-starting at `t_start` (MJD). Returns vectors of (mas, mas).
+starting at `t_start` (BJD). Returns vectors of (mas, mas).
 """
 function _trace_orbit(orb, t_start::Real, P::Real; n_pts::Int = 400)
     ts = collect(range(t_start, t_start + P; length = n_pts))
@@ -362,7 +362,7 @@ function plot_orbit_skyplane(chains, params, data;
                 try
                     orb, _ = Nereus._planet_orbit(theta, planet_idx,
                                                     M_pri, plx, data.t_ref)
-                    Δra, Δdec, _ = _trace_orbit(orb, astrom_time(data.t_ref), P;
+                    Δra, Δdec, _ = _trace_orbit(orb, data.t_ref, P;
                                                   n_pts = 250)
                     lines!(ax, Δra, Δdec;
                             color = (NEREUS_COLORS.ci, 0.15),
@@ -385,7 +385,7 @@ function plot_orbit_skyplane(chains, params, data;
                 orb_med, _ = Nereus._planet_orbit(theta_med, planet_idx,
                                                     M_pri_med, plx_med,
                                                     data.t_ref)
-                Δra_m, Δdec_m, ts_m = _trace_orbit(orb_med, astrom_time(data.t_ref),
+                Δra_m, Δdec_m, ts_m = _trace_orbit(orb_med, data.t_ref,
                                                      P_med; n_pts = 600)
                 orbit_xspan = maximum(Δra_m) - minimum(Δra_m)
                 orbit_yspan = maximum(Δdec_m) - minimum(Δdec_m)
@@ -401,7 +401,7 @@ function plot_orbit_skyplane(chains, params, data;
                 e_med, _ = planet_e_w(theta_med, planet_idx)
                 tp_med = anchor_to_tp(time_kind, t_anc, P_med, e_med, ω_med, data.t_ref,
                                       params.config.parametrization.t_ref_c)
-                periastron_pos = relastrom_offset(orb_med, astrom_time(tp_med))
+                periastron_pos = relastrom_offset(orb_med, tp_med)
             catch err
                 @warn "Could not trace median orbit" exception=err
             end
@@ -429,7 +429,7 @@ function plot_orbit_skyplane(chains, params, data;
                     Δra_i  = Vector{Float64}(undef, length(t_i))
                     Δdec_i = Vector{Float64}(undef, length(t_i))
                     @inbounds for k in eachindex(t_i)
-                        Δra_i[k], Δdec_i[k] = relastrom_offset(orb_for_obs, astrom_time(t_i[k]))
+                        Δra_i[k], Δdec_i[k] = relastrom_offset(orb_for_obs, t_i[k])
                     end
                     scatter!(ax, Δra_i, Δdec_i;
                               color = t_i .- t_min,
@@ -550,7 +550,7 @@ instrument carries a `sigma_iad_<name>` jitter, as RV error bars include
 
 Panels:
   top    — residual vs ψ (scan position angle, rad)
-  bottom — residual vs MJD
+  bottom — residual vs BJD
 
 Multi-instrument aware: the marginalisation it subtracts is the same one
 `iad_log_likelihood` performs — a shared (μα*, μδ) and one along-scan
@@ -581,7 +581,7 @@ function plot_iad_residuals(chains, params, data;
                        xlabel = "ψ (rad)",
                        ylabel = _abscissa_label("mas"))
         ax_t   = Axis(fig[2, 1];
-                       xlabel = "MJD",
+                       xlabel = "BJD",
                        ylabel = _abscissa_label("mas"))
 
         # The max-lp draw of the best-fit cluster, with its trans-dim active
@@ -633,12 +633,12 @@ function plot_iad_residuals(chains, params, data;
                text = "χ²/N = $(round(rms^2; digits=2))",
                align = (:left, :top), space = :relative, fontsize = 16)
 
-        # Colorbar for the time encoding (markers colored by MJD)
+        # Colorbar for the time encoding (markers colored by BJD)
         t_min_iad = minimum(iad.t); t_span_iad = maximum(iad.t) - t_min_iad
         Colorbar(fig[1:2, 2];
                   colormap = NEREUS_CMAP,
                   limits = (0.0, t_span_iad),
-                  label = "MJD − $(round(Int, t_min_iad))",
+                  label = "BJD − $(round(Int, t_min_iad))",
                   labelsize = 16, ticklabelsize = 14)
 
         _angle_units!([ax_psi, ax_t]; dims = :y, label = _abscissa_label)
@@ -750,7 +750,7 @@ end
 
 HGCA proper-motion residuals at the three catalogue epochs (Hipparcos /
 Hipparcos–Gaia / Gaia): `Δμ = μ_obs − μ_model − μ_b` in α* (top) and δ
-(bottom) vs MJD, with the per-epoch 1σ, and the marginalized χ² — the
+(bottom) vs BJD, with the per-epoch 1σ, and the marginalized χ² — the
 fit's, not an approximation of it:
 
   - `μ_model` is `_hgca_model_pm`, the model `hgca_log_likelihood` uses
@@ -824,7 +824,7 @@ function plot_pm_residuals(chains, params, data;
 
         ax_ra  = Axis(fig[1, 1];
                        ylabel = _dmu_ra_label("mas/yr"))
-        ax_dec = Axis(fig[2, 1]; xlabel = "MJD",
+        ax_dec = Axis(fig[2, 1]; xlabel = "BJD",
                                    ylabel = _dmu_dec_label("mas/yr"))
         linkxaxes!(ax_ra, ax_dec)
         hidexdecorations!(ax_ra; grid = false, ticks = false)
@@ -865,7 +865,7 @@ function plot_pm_residuals(chains, params, data;
         Colorbar(fig[1:2, 2];
                   colormap = NEREUS_CMAP,
                   limits = (0.0, t_span),
-                  label = "MJD − $(round(Int, t_min))",
+                  label = "BJD − $(round(Int, t_min))",
                   labelsize = 16, ticklabelsize = 14)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
@@ -1106,7 +1106,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             Δra_t  = Vector{Float64}(undef, n_track)
             Δdec_t = Vector{Float64}(undef, n_track)
             @inbounds for (j, t) in enumerate(t_track)
-                r, d = relastrom_offset(orb_med, astrom_time(t))
+                r, d = relastrom_offset(orb_med, t)
                 Δra_t[j]  = r
                 Δdec_t[j] = d
             end
@@ -1122,7 +1122,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             Δra_rv  = Vector{Float64}(undef, length(data.t_rv))
             Δdec_rv = Vector{Float64}(undef, length(data.t_rv))
             @inbounds for (j, t) in enumerate(data.t_rv)
-                r, d = relastrom_offset(orb_med, astrom_time(t))
+                r, d = relastrom_offset(orb_med, t)
                 Δra_rv[j]  = r
                 Δdec_rv[j] = d
             end
@@ -1263,7 +1263,7 @@ function plot_relastrom_timeseries(chains, params, data;
     with_theme(nereus_theme()) do
         fig = Figure(; size = figsize)
         ax_sep = Axis(fig[1, 1]; ylabel = _sep_label("mas"))
-        ax_pa  = Axis(fig[2, 1]; xlabel = "MJD",
+        ax_pa  = Axis(fig[2, 1]; xlabel = "BJD",
                                   ylabel = "PA (deg)")
         linkxaxes!(ax_sep, ax_pa)
         hidexdecorations!(ax_sep; grid = false, ticks = false)
@@ -1391,8 +1391,8 @@ end
                              figsize=(1100, 700), bf_cutoff=5.0)
 
 Two-panel residual diagnostic for relative-astrometry epochs:
-  top    — Δρ  = ρ_obs − ρ_med  vs MJD  [mas]
-  bottom — ΔPA = PA_obs − PA_med vs MJD [deg, wrapped to (-180, 180]]
+  top    — Δρ  = ρ_obs − ρ_med  vs BJD  [mas]
+  bottom — ΔPA = PA_obs − PA_med vs BJD [deg, wrapped to (-180, 180]]
 
 Posterior-median orbit is used to compute the model `ρ_med`, `PA_med`
 at each observed epoch. Errorbars from per-epoch RA/Dec uncertainty
@@ -1414,7 +1414,7 @@ function plot_relastrom_residuals(chains, params, data;
     with_theme(nereus_theme()) do
         fig = Figure(; size = figsize)
         ax_sep = Axis(fig[1, 1]; ylabel = _dsep_label("mas"))
-        ax_pa  = Axis(fig[2, 1]; xlabel = "MJD",
+        ax_pa  = Axis(fig[2, 1]; xlabel = "BJD",
                                   ylabel = "ΔPA (deg)")
         linkxaxes!(ax_sep, ax_pa)
         hidexdecorations!(ax_sep; grid = false, ticks = false)
@@ -1497,8 +1497,8 @@ end
 Per-epoch proper-motion residuals for G23H (Thompson+ 2026) catalog
 data. Five epochs: Hip, HG long-baseline, Gaia DR2, DR3-DR2, DR3.
 
-  top    — Δμ_α* = μ_α*_obs − μ_α*_model  vs MJD   [mas/yr]
-  bottom — Δμ_δ  = μ_δ_obs  − μ_δ_model  vs MJD   [mas/yr]
+  top    — Δμ_α* = μ_α*_obs − μ_α*_model  vs BJD   [mas/yr]
+  bottom — Δμ_δ  = μ_δ_obs  − μ_δ_model  vs BJD   [mas/yr]
 
 Model PM = `_g23h_model_pm`, the likelihood's own: fits through the
 Hipparcos scans (`data.hip_scans`) and the DR2 / DR3 GOST windows, and the
@@ -1519,7 +1519,7 @@ function plot_g23h_residuals(chains, params, data;
     with_theme(nereus_theme()) do
         fig = Figure(; size = figsize)
         ax_ra  = Axis(fig[1, 1]; ylabel = _dmu_ra_label("mas/yr"))
-        ax_dec = Axis(fig[2, 1]; xlabel = "MJD",
+        ax_dec = Axis(fig[2, 1]; xlabel = "BJD",
                                    ylabel = _dmu_dec_label("mas/yr"))
         linkxaxes!(ax_ra, ax_dec)
         hidexdecorations!(ax_ra; grid = false, ticks = false)
@@ -1593,7 +1593,7 @@ function plot_g23h_residuals(chains, params, data;
         Colorbar(fig[1:2, 2];
                   colormap = NEREUS_CMAP,
                   limits = (0.0, t_span),
-                  label = "MJD − $(round(Int, t_min))",
+                  label = "BJD − $(round(Int, t_min))",
                   labelsize = 16, ticklabelsize = 14)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
@@ -1633,8 +1633,8 @@ end
                     bf_cutoff=5.0)
 
 Two-panel reflex proper-motion trajectory across the GOST scan window:
-  top    — μ_α*_reflex(t) (mas/yr)   vs MJD
-  bottom — μ_δ_reflex(t)  (mas/yr)   vs MJD
+  top    — μ_α*_reflex(t) (mas/yr)   vs BJD
+  bottom — μ_δ_reflex(t)  (mas/yr)   vs BJD
 
 Best-fit (max-lp) curve in black; the 16-84% band of `n_draws` posterior
 draws in orchid. Curve and band are the same quantity -- the summed reflex
@@ -1670,7 +1670,7 @@ function plot_pm_anomaly(chains, params, data;
     with_theme(nereus_theme()) do
         fig = Figure(; size = figsize)
         ax_ra  = Axis(fig[1, 1]; ylabel = _reflex_ra_label("mas/yr"))
-        ax_dec = Axis(fig[2, 1]; xlabel = "MJD",
+        ax_dec = Axis(fig[2, 1]; xlabel = "BJD",
                                    ylabel = _reflex_dec_label("mas/yr"))
         linkxaxes!(ax_ra, ax_dec)
         hidexdecorations!(ax_ra; grid = false, ticks = false)
@@ -1691,9 +1691,9 @@ function plot_pm_anomaly(chains, params, data;
         # release with fewer than five scans in its window is left out.
         pal = cool_pastel(2)
         dr_proj = [(label = "Gaia DR2 (GOST)", win = GAIA_DR2_WINDOW,
-                    t = jyear_to_mjd(2015.5), color = pal[1], marker = :circle),
+                    t = mjd_to_bjd(jyear_to_mjd(2015.5)), color = pal[1], marker = :circle),
                    (label = "Gaia DR3 (GOST)", win = GAIA_DR3_WINDOW,
-                    t = jyear_to_mjd(2016.0), color = pal[2], marker = :rect)]
+                    t = mjd_to_bjd(jyear_to_mjd(2016.0)), color = pal[2], marker = :rect)]
         filter!(d -> Nereus._n_in_window(gost.t, d.win) >= 5, dr_proj)
 
         # Dense time grid spanning all astrometric epochs (Hip + Gaia +

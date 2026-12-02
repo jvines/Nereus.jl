@@ -352,9 +352,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                 "RV instrument $(repr(rname)) is in the RV channel and comes from " *
                 "`gaia_dr4` too; the same velocities would be counted twice. Drop it " *
                 "from the RV channel, or name the Gaia series with `rv_instrument`"))
-            other_t = isempty(rv) ? Float64[] :
-                reduce(vcat, [collect(Float64, x.data.t) for x in values(rv)])
-            gt = _gaia_rv_times(g.rv.bjd, other_t)
+            gt = require_bjd(collect(Float64, g.rv.bjd); what = "Gaia DR4 epoch RVs")
             gdat = (t = gt, rv = collect(Float64, g.rv.rv),
                     rv_err = collect(Float64, g.rv.rv_err))
             # Activity indicators the RV channel reads: the Gaia epochs have none,

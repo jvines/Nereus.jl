@@ -159,7 +159,7 @@ parameters.
 - `i::Real`     : inclination (rad)
 - `M_pri::Real` : primary (host) mass (M_sun)
 - `M_sec::Real` : companion mass (M_sun)
-- `tp::Real`    : time of periastron passage (MJD)
+- `tp::Real`    : time of periastron passage (full BJD_TDB)
 - `plx::Real`   : parallax (mas)
 
 Returns an autodiff-clean `Visual{KepOrbit{T}, T}` where `T` is the
@@ -184,7 +184,7 @@ end
     relastrom_offset(orbit, t) -> (Δra, Δdec)
 
 Companion's sky-plane offset relative to the host star at time `t`
-(MJD), in mas. Use this for `RelAstromData` likelihood evaluation.
+(full BJD_TDB), in mas. Use this for `RelAstromData` likelihood evaluation.
 
 Wraps `PlanetOrbits.orbitsolve(orbit, t)` followed by `raoff` / `decoff`.
 """
@@ -196,7 +196,7 @@ end
 """
     star_reflex_offset(orbit, t, M_sec) -> (Δra*, Δdec)
 
-Stellar reflex sky-plane offset at time `t` (MJD), in mas. This is the
+Stellar reflex sky-plane offset at time `t` (full BJD_TDB), in mas. This is the
 *star's* displacement relative to the system barycentre, scaled by
 `M_sec / (M_pri + M_sec)` and sign-flipped relative to the companion.
 
@@ -263,7 +263,7 @@ each epoch with [`_reflex_offset`](@ref).
 """
 struct ReflexKernel{T}
     n_per_day::T    # mean motion [rad/day]
-    tp::T           # epoch of periastron passage [MJD]
+    tp::T           # epoch of periastron passage [full BJD_TDB]
     e::T
     sqrt1me2::T     # sqrt(1 - e^2)
     sA::T; sB::T; sF::T; sG::T   # Thiele-Innes elements, pre-scaled [mas]
@@ -326,7 +326,7 @@ end
 """
     _reflex_offset(kernel, t) -> (Δra*, Δdec)
 
-Stellar reflex offset [mas] at epoch `t` [MJD]. Equal to
+Stellar reflex offset [mas] at epoch `t` [full BJD_TDB]. Equal to
 `star_reflex_offset(orb, t, M_sec)` to floating-point rounding.
 """
 @inline function _reflex_offset(k::ReflexKernel, t::Real)
@@ -395,7 +395,7 @@ end
 """
     star_reflex_pm(orbit, t, M_sec) -> (μ_ra*, μ_dec)
 
-Stellar reflex proper motion at time `t` (MJD), in mas/yr. This is the
+Stellar reflex proper motion at time `t` (full BJD_TDB), in mas/yr. This is the
 instantaneous reflex PM induced by the companion at this epoch.
 
 Used by HGCA Mode A (compare instantaneous PM at three reference
@@ -595,7 +595,8 @@ function scan_5param_fit(orb, scans, M_sec::Real;
         n >= 5 || return zeros(T, 5)
         t_mean = _scan_tsum(scans) / n
     else
-        lo, hi = Float64(window[1]), Float64(window[2])
+        lo, hi = _scan_n(scans) > 0 ? _window_on(window, _scan_t(scans, 1)) :
+                                      (Float64(window[1]), Float64(window[2]))
         n = 0; t_sum = 0.0
         @inbounds for j in 1:_scan_n(scans)
             t = _scan_t(scans, j)
@@ -753,10 +754,7 @@ function _planet_orbit(theta::Theta, k::Int, M_pri::Real, plx::Real,
     # `max(e, zero(e))` returned the constant and lost ∂/∂e.
     e_safe = _anomaly_e(e)
     pc = theta.params.config.parametrization
-    # Tp on the astrometry's MJD: the anchor decodes on the fit's time base,
-    # which is full (B)JD when the RVs are (`astrom_time_offset`).
-    Tp = anchor_to_tp(pc.time, t_anc, P, e_safe, ω, t_ref, pc.t_ref_c) -
-         astrom_time_offset(t_ref)
+    Tp = anchor_to_tp(pc.time, t_anc, P, e_safe, ω, t_ref, pc.t_ref_c)
     # Get M_sec via the parametrization-aware accessor: in :K_driven
     # this internally inverts the mass function from the sampled K;
     # in :M_sec_driven it reads the directly-sampled value.

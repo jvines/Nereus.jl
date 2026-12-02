@@ -272,31 +272,6 @@ function tc_to_phic(Tc::Real, P::Real, t_ref_c::Real)
 end
 
 """
-    astrom_time_offset(t_ref) -> Float64
-
-What to subtract from a time on the fit's time base to put it on the MJD the
-astrometry is in (Hipparcos and Gaia intermediate astrometry, GOST, HGCA/G23H
-epochs, relative astrometry). The fit's time base is the one its RVs and
-photometry are in, read off `t_ref` (`data.t_ref`): full (B)JD above 2e6 gives
-`2_400_000.5` (MJD = JD - 2400000.5); anything else is taken as MJD and gives 0.
-
-One orbit is shared across channels, so the periastron time the time anchor
-decodes to is on the fit's base. Handed to the astrometry unconverted, a
-full-JD Tp put the astrometric epochs ~2.4e6 d (hundreds of orbits) before
-it: the astrometric phase then moves by Δt·ΔP/P² with the period, and the
-period posterior broke into a comb with teeth P²/2.4e6 d apart.
-"""
-@inline astrom_time_offset(t_ref::Real) = t_ref > 2.0e6 ? 2_400_000.5 : 0.0
-
-"""
-    astrom_time(t) -> t_mjd
-
-A time on the MJD the astrometry is in: `t` in full (B)JD (above 2e6) less
-2400000.5, any other `t` unchanged (already MJD).
-"""
-@inline astrom_time(t::Real) = t > 2.0e6 ? t - oftype(float(t), 2_400_000.5) : float(t)
-
-"""
     anchor_to_tp(time, ta, P, e, ω, t_ref, t_ref_c) -> Tp
 
 Time of periastron passage from the time-anchor value `ta` under the time

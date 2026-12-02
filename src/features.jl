@@ -498,6 +498,7 @@ function _replay_config(outdir::AbstractString; chains_path::AbstractString)
     end
     chains, meta = load_chains(chains_path)
     data, irv, ipm, ias, iiad, _ = _build_data(_get(cfg, :data; default = Dict());
+                                       star = _get(cfg, :star; default = nothing),
                                                obliquity = _obliquity_cfg(cfg),
                                                pm_planets = _cfg_pm_planets(cfg))
     star = _build_star(_get(cfg, :star; default = Dict()))

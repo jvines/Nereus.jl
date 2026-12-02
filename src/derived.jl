@@ -576,7 +576,7 @@ end
 function _sep_pa(k::Int, t_ref::Float64, t_sep::Float64)
     return function (theta)
         orb, _ = _planet_orbit(theta, k, astrom_M_pri(theta), astrom_plx(theta), t_ref)
-        dra, ddec = relastrom_offset(orb, astrom_time(t_sep))   # the orbit is on MJD
+        dra, ddec = relastrom_offset(orb, t_sep)
         return (Float64(hypot(dra, ddec)), Float64(atan(dra, ddec)))
     end
 end

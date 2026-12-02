@@ -184,7 +184,7 @@ function _catalogue_epoch(orb, M_sec, scans, window, t_ra::Float64, t_dec::Float
     if scans === nothing && (window == GAIA_DR3_WINDOW || window == GAIA_DR2_WINDOW)
         # No GOST plan: average over a stratified-jittered nominal scan set across the
         # release's window instead of the instantaneous reflex.
-        scans = _nominal_gaia_scans(window)
+        scans = _nominal_gaia_scans(_window_on(window, t_ra))
     end
     if scans === nothing
         if t_ra == t_dec
@@ -1859,9 +1859,7 @@ function obs_based_log_prior(theta::Theta{T}, data) where {T<:Real}
         M_tot = M_pri + M_sec
         t_anc = planet_time_anchor(theta, k)
         pc = theta.params.config.parametrization
-        # On the relAST epochs' MJD, as `_planet_orbit` puts it.
-        Tp = anchor_to_tp(pc.time, t_anc, P_d, e, ω, t_ref, pc.t_ref_c) -
-             astrom_time_offset(t_ref)
+        Tp = anchor_to_tp(pc.time, t_anc, P_d, e, ω, t_ref, pc.t_ref_c)
 
         e_safe = _anomaly_e(e)       # as `_planet_orbit` clamps it
         sqrt_1me2 = sqrt(1 - e_safe * e_safe)
