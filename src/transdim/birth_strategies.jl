@@ -1080,6 +1080,9 @@ BLSCache() = BLSCache(Float64[], Float64[], Float64[], Float64[], Float64[],
                        Float64[], INFORMED_CACHE_INTERVAL)
 
 const _BLS_CACHES = Dict{UInt64, BLSCache}()
+# Build the BLS peaks on dynamically scheduled tasks (bit-identical to the serial
+# sweep); a switch only so a test can compare the two.
+const _BLS_SPAWN = Ref(true)
 const _BLS_CACHE_LOCK = ReentrantLock()
 
 """
@@ -1370,7 +1373,7 @@ function _bls_peaks_filtered(theta::Theta, data::Data,
     # which the default fixed fractional grid only matches at the compressed
     # harmonic (so births alias). _rho is computed above for the grid sizing.
     P_bls, depth_bls, t0_bls, snr_bls, dur_bls =
-        _box_least_squares(t_b, f_b, e_b, periods;
+        _box_least_squares(t_b, f_b, e_b, periods; spawn = _BLS_SPAWN[],
                             n_phase_bins = 100, n_peaks = 2 * n_peaks,
                             rho_star = _rho)
 
@@ -1416,7 +1419,7 @@ function _bls_peaks_filtered(theta::Theta, data::Data,
         dep_c = ci === nothing ? 0.0 : depth_bls[ci]
         if i in refine_set
             Pr, dep, t0, dur, _ = _refine_bls_period(data.t_phot, w_full, wf_full,
-                                                      W_full, P, t0_c, dur_c)
+                                                      W_full, P, t0_c, dur_c; spawn = _BLS_SPAWN[])
             P_ref[i] = Pr
             push!(depth_kept, dep); push!(t0_kept, t0); push!(dur_kept, dur)
         else

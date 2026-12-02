@@ -293,6 +293,7 @@ const TEST_UNITS = [
     # 4 threads), not yet on the CI runner.
     (name = "test_graceful_stop.jl", seconds = 70, files = ["test_graceful_stop.jl"]),
     (name = "test_thread_slots.jl", seconds = 152, files = ["test_thread_slots.jl"]),
+    (name = "test_tdpt_speed.jl", seconds = 10, files = ["test_tdpt_speed.jl"]),
     # CCF profiles as Gaussian line components (data.ccf): container, layout,
     # likelihood, recovery, joint fit, resume, evidence; every engine; the
     # NOI-101822 parity (skipped unless NEREUS_NOI101822_CCF_DIR is set).
