@@ -126,8 +126,8 @@ decodes columns from their FIELD declarations (TABLEDATA, BINARY, BINARY2), so a
 change between fixed and variable-length arrays does not matter.
 
 **Epoch astrometry** is read as described in [Data models](data.md): CCDs with
-`used_by_agis_al = true` and finite values, time in MJD (TCB,
-barycentric-corrected), Δt from J2017.5.
+`used_by_agis_al = true` and finite values, time in MJD on TDB (TCB -> TDB,
+barycentric-corrected; full BJD_TDB once in `Data`), Δt from J2017.5.
 
 **Epoch RVs** keep the rows with `rv_validity_flag = true`, a finite
 `radial_velocity`, a positive `radial_velocity_error` and a finite time; a

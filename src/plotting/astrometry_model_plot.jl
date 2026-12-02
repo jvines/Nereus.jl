@@ -22,8 +22,8 @@
 # drawn the way EMPEROR bins Hipparcos's -- per epoch, as a line along the scan
 # axis, sitting at the model position plus the O−C.
 
-"""Julian year of an MJD (the inverse of `jyear_to_mjd`)."""
-_mjd_to_jyear(mjd::Real) = 2000.0 + (mjd - 51544.5) / 365.25
+"""Julian year of a time on full BJD (an MJD product is put on BJD first)."""
+_bjd_to_jyear(t::Real) = 2000.0 + (mjd_to_bjd(t) - 2_451_545.0) / 365.25
 
 """
     _iad_mission_names(iad; names=nothing) -> Vector{String}
@@ -43,9 +43,9 @@ function _iad_mission_names(iad; names = nothing)
     end
     out = String[]
     for m in 1:n_inst
-        t_mid = median(iad.t[iad.inst .== m])
-        push!(out, t_mid < 51544.5 ? "Hipparcos" :
-                   t_mid >= 56800.0 ? "Gaia" : "Instrument $m")
+        t_mid = mjd_to_bjd(median(iad.t[iad.inst .== m]))
+        push!(out, t_mid < 2_451_545.0 ? "Hipparcos" :
+                   t_mid >= 2_456_800.5 ? "Gaia" : "Instrument $m")
     end
     for nm in unique(out)
         idx = findall(==(nm), out)
@@ -280,7 +280,7 @@ function _am_draw_oc!(ax, S, m::Int; x::Symbol = :epoch, tag = nothing)
     iad = S.iad
     raw = findall(==(m), iad.inst)
     sel = findall(==(m), S.np.inst)
-    xof(t) = x === :phase ? mod.((t .- S.tp) ./ S.P_d, 1.0) : _mjd_to_jyear.(t)
+    xof(t) = x === :phase ? mod.((t .- S.tp) ./ S.P_d, 1.0) : _bjd_to_jyear.(t)
     if any(>(1), S.np.size[sel])
         # No error bars on these: 800 CCD-level bars are a grey curtain.
         scatter!(ax, xof(iad.t[raw]), S.oc[raw]; color = (:gray, 0.4),

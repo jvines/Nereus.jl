@@ -34,6 +34,7 @@ module Nereus
 const PY_API_VERSION = 4
 
 include("constants.jl")
+include("timebase.jl")     # one time format: full BJD_TDB, conversions on read
 include("threading.jl")   # thread-slot helpers: chunk-keyed scratch, _nthread_slots()
 include("kepler.jl")
 include("orbit.jl")
@@ -210,7 +211,10 @@ export
     sesinw_to_ew, esinw_to_ew,
     ew_to_sesinw, ew_to_esinw,
     mo_to_tp, tp_to_mo, tc_to_tp, tp_to_tc, phic_to_tc, tc_to_phic,
-    anchor_to_tp, anchor_to_tc, astrom_time_offset, astrom_time,
+    anchor_to_tp, anchor_to_tc,
+    # Time base (full BJD_TDB)
+    to_bjd, require_bjd, is_full_bjd, mjd_to_bjd, hjd_to_bjd, tcb_to_tdb, fits_time_format,
+    load_lightcurve_fits, TIME_FORMATS,
     # Transit
     transit_flux, transit_flux_uniform,
     kipping_q_to_u, kipping_u_to_q,

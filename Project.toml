@@ -7,6 +7,8 @@ version = "0.9.17"
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 AbstractMCMC = "80f14c24-f653-4e6a-9b94-39d6b0f70001"
 AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"
+AstroLib = "c7932e45-9af1-51e7-9da9-f004cd3a462b"
+AstroTime = "c61b5328-d09d-5e37-a9a8-0eb41c39009c"
 AffineInvariantMCMC = "a0f608ac-68d0-5108-ad9a-0cdca73324f3"
 Base64 = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
 BayesianGLS = "6a71d6f6-17a4-4117-9054-433c146cbe9e"
@@ -71,6 +73,8 @@ p7zip_jll = "3f19e933-33d8-53b3-aaab-bd5110c3b7a0"
 BayesianGLS = {rev = "main", url = "https://github.com/jvines/BGLS.jl"}
 
 [compat]
+AstroLib = "0.4"
+AstroTime = "0.7"
 ADTypes = "1.21.0"
 AbstractMCMC = "5.15.1"
 AdvancedHMC = "0.6"

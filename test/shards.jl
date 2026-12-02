@@ -50,6 +50,7 @@ const TEST_UNITS = [
     (name = "astrometry/test_m_pri.jl", seconds = 1, files = ["astrometry/test_m_pri.jl"]),
     (name = "astrometry/test_obs_prior.jl", seconds = 1, files = ["astrometry/test_obs_prior.jl"]),
     (name = "astrometry/test_astrom_time_base.jl", seconds = 2, files = ["astrometry/test_astrom_time_base.jl"]),
+    (name = "test_time_base.jl", seconds = 20, files = ["test_time_base.jl"]),
     (name = "astrometry/test_ofti.jl", seconds = 3, files = ["astrometry/test_ofti.jl"]),
     (name = "astrometry/test_iad_gost.jl", seconds = 6, files = ["astrometry/test_iad_gost.jl"]),
     (name = "astrometry/test_hip_iad_solution_types.jl", seconds = 8, files = ["astrometry/test_hip_iad_solution_types.jl"]),

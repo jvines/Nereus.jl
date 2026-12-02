@@ -186,6 +186,12 @@ rather than a single number trusted.
     "name": null
   },
 
+  // ---- Time base -----------------------------------------------------
+  // Every time is full BJD_TDB. A data block or a Tp/Tc prior given on
+  // another base declares it: "time_format": "mjd" | "rjd" | "btjd" | "bkjd"
+  // | "hjd_utc" | "hjd_tdb" (HJD needs "star": {"ra": deg, "dec": deg}).
+  // A photometry block with "instrument"/"source" TESS, Kepler or K2 reads
+  // reduced values as that mission's time. Undeclared reduced times are refused.
   // ---- Data (at least ONE of these; src/runner.jl:574-663) ----------
   "data": {
     "rv": {                                // omit for transit-only / astrometry-only

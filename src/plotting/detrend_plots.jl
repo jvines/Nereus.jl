@@ -39,9 +39,8 @@ for TESS data spanning multiple sectors with downlink gaps.
 - `show_mask::Bool=true` — shade transit-masked points if available
 - `fmt::Symbol=:both` — `:png`, `:pdf`, or `:both`
 - `time_offset::Union{Real, Symbol}=:auto` — subtract this offset from
-   `t` before plotting. `:auto` chooses 2457000 (BJD → TJD, TESS) when
-   the median time exceeds 2.45e6, else 0. Pass a number to override
-   (e.g., `2400000` for MJD-style).
+   `t` before plotting. `:auto` (default) plots full BJD_TDB, the one time format
+   of Nereus; a number is subtracted only when you pass one.
 - `sector_id::Union{Nothing, AbstractVector{<:Integer}}` — per-cadence
    sector tag (1-indexed). Each unique value becomes its own plot pane
    with a `⫽` break to its neighbours. Mirrors `detrend_gp`'s API.
@@ -126,15 +125,13 @@ function _paginate_segments(n::Int; maxper::Int = 3)
     return ranges
 end
 
-"""Resolve `time_offset` argument; `:auto` ⇒ 2457000 if data are BJD,
-else 0. Numeric values pass through."""
+"""Resolve `time_offset`: `:auto` ⇒ 0 (full BJD_TDB). Numeric values pass through."""
 function _resolve_time_offset(t::AbstractVector{<:Real},
                                offset::Union{Real, Symbol})
     if offset isa Symbol
         offset === :auto ||
             throw(ArgumentError("time_offset Symbol must be :auto"))
-        med = median(t)
-        return med > 2.45e6 ? 2457000.0 : 0.0
+        return 0.0
     else
         return Float64(offset)
     end
@@ -157,7 +154,7 @@ function _save_fig(fig, base::String, fmt::Symbol; save_pdf::Bool=false)
 end
 
 """Build the broken-axis two-panel plot. `time_offset` is subtracted
-from `t` before plotting (e.g. 2457000 for BJD → TJD).
+from `t` before plotting (0 by default: full BJD_TDB).
 """
 function _plot_detrend_broken(t::Vector{Float64}, flux::Vector{Float64},
                                 flux_err::Vector{Float64}, result;
@@ -180,7 +177,7 @@ function _plot_detrend_broken(t::Vector{Float64}, flux::Vector{Float64},
     n_seg = length(segments)
 
     t_disp = t .- time_offset
-    x_label = time_offset == 0 ? "Time (d)" :
+    x_label = time_offset == 0 ? "BJD_TDB" :
               "Time (BJD − $(round(Int, time_offset)))"
 
     # Per-segment x-axis ranges (in display time)

@@ -54,7 +54,9 @@ One source's Gaia epoch astrometry, parsed from the DR4 (pre-release) VOTable.
                  (`used_by_agis_al == true` only), ready for
                  [`iad_log_likelihood`](@ref). `psi = deg2rad(scan_pos_angle)`,
                  `parallax_factor = parallax_factor_al`, `pm_factor = Δt[yr]`
-                 relative to J2017.5, `t` in MJD (TCB, barycentric-corrected).
+                 relative to J2017.5 (TCB, Gaia's own model), `t` in
+                 MJD on TDB (barycentric-corrected, TCB -> TDB); `Data`
+                 puts it on full BJD_TDB.
 """
 struct GaiaEpochSource
     source_id::Int64
@@ -188,7 +190,7 @@ function _gep_build_source(cols, rows_idx)
             tns = Float64(times[j]) + bc                       # barycentric-corrected ns since 2010.0
             θ   = Float64(θs[j])
             (isfinite(tns) && isfinite(θ) && isfinite(pAL)) || (n_bad += 1; continue)
-            push!(t_mjd,        _GEP_MJD_ORIGIN + tns * _GEP_NS_TO_DAY)
+            push!(t_mjd,        tcb_to_tdb(_GEP_MJD_ORIGIN + tns * _GEP_NS_TO_DAY))   # orbit time: TDB
             push!(pm_fac,       _GEP_TCB_ORIGIN_JYEAR + tns * _GEP_NS_TO_YR - _GEP_DR4_REF_JYEAR)
             push!(psi,          deg2rad(θ))
             push!(plx_fac,      pAL)

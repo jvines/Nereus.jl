@@ -268,6 +268,8 @@ function Params(;
     end
 
     _warn_repeating_time_window(defaults, max_kplanet, parametrization.time)
+    data === nothing || _check_time_priors(defaults, max_kplanet, data.t_ref,
+                                           parametrization.t_ref_c)
 
     # Rebuild config with final priors
     config = ParamsConfig(max_kplanet, parametrization, modes_vec,
@@ -338,4 +340,33 @@ function _phot_trend_orders(spec::AbstractDict, pm_names)
         out[name] = Int(v)
     end
     return 0, out
+end
+
+# A time prior (Tp, Tc) or the φ_c epoch on a different time base from the
+# data: one format, full BJD_TDB (src/timebase.jl), for priors as for data.
+# An ephemeris quoted in BJD - 2457000 next to BJD data would put the orbit
+# millions of days away, so a disagreement is refused, not converted: the
+# prior's base cannot be read off a single number.
+function _check_time_priors(priors, max_kplanet::Int, t_ref::Real, t_ref_c::Real)
+    isfinite(t_ref) || return nothing
+    data_full = t_ref > FULL_JD_MIN
+    side(x) = x > FULL_JD_MIN
+    for k in 1:max_kplanet, nm in ("Tp_k$k", "Tc_k$k")
+        haskey(priors, nm) || continue
+        lo, hi = bounds(priors[nm])
+        c = (isfinite(lo) && isfinite(hi)) ? (lo + hi) / 2 :
+            (m = try Float64(Distributions.mean(priors[nm])) catch; NaN end;
+             isfinite(m) ? m : isfinite(lo) ? lo : isfinite(hi) ? hi : NaN)
+        isfinite(c) || continue
+        side(c) == data_full || throw(ArgumentError(
+            "$nm's prior (around $(round(c; digits = 3))) and the data " *
+            "(reference epoch $(round(t_ref; digits = 3))) are on different time " *
+            "bases. Nereus has one time format, full BJD_TDB: give the prior in BJD_TDB."))
+    end
+    if isfinite(t_ref_c) && side(t_ref_c) != data_full
+        throw(ArgumentError(
+            "t_ref_c = $t_ref_c and the data (reference epoch $(round(t_ref; digits = 3))) " *
+            "are on different time bases; give t_ref_c in full BJD_TDB."))
+    end
+    return nothing
 end
