@@ -67,7 +67,7 @@ _ulps(x, k) = (for _ in 1:abs(k); x = k > 0 ? nextfloat(x) : prevfloat(x); end; 
         h = ForwardDiff.gradient(v -> Transits.compute(ld, v[1], v[2]), [z, p])
         @test g == h
     end
-    n = 0; same = 0
+    n = 0; same = 0; tie = 0
     for _ in 1:20_000
         ldr = lds[rand(rng, 1:length(lds))]
         r = rand(rng) < 0.5 ? 0.3 * rand(rng) : 1.2 * rand(rng)
@@ -77,7 +77,17 @@ _ulps(x, k) = (for _ in 1:abs(k); x = k > 0 ? nextfloat(x) : prevfloat(x); end; 
         h = _out(() -> ForwardDiff.gradient(v -> Transits.compute(ldr, v[1], v[2]), [b, r]))
         h isa Type && continue
         n += 1
-        same += isequal(ForwardDiff.gradient(v -> _quad_flux(ldr, v[1], v[2]), [b, r]), h)
+        g = ForwardDiff.gradient(v -> _quad_flux(ldr, v[1], v[2]), [b, r])
+        # At the exact tangency b + r == 1 the branch is chosen on the value. With
+        # ForwardDiff >= 1, Transits.compute compares Duals with their partials,
+        # takes another branch, and returns NaN or slopes off by ~1e-8 (its kc = eps(k2)): there the
+        # reference is the finite gradient, to 1e-7, not Transits' bits.
+        if b + r == 1
+            tie += 1
+            same += all(isfinite, g) && (!all(isfinite, h) || isapprox(g, h; atol = 1e-7))
+        else
+            same += isequal(g, h)
+        end
     end
     @test n > 15_000 && same == n
     for (b, r) in ((0.3, 0.1), (0.95, 0.12), (0.1, 0.1), (0.5, 0.5))
