@@ -261,7 +261,10 @@ function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
                  (b - r) * 2 * (2 * Eofk - Em1mKdm)
         end
     elseif b + r > 1                                            # cases 2, 8
-        Πofk, Eofk, Em1mKdm = Transits.cel(k2, kc, (b - r)^2 * kc2, zero(T), one(T),
+        # k2 < 1 here in exact arithmetic; at the outer contact rounding can put it an
+        # ulp above 1, where cel asserts; at exactly 1 a Dual with partials also fails
+        # cel's `k2 ≤ 1` (ForwardDiff >= 1 compares partials). There it is 1, zero partials.
+        Πofk, Eofk, Em1mKdm = Transits.cel(_primal(k2) >= 1 ? one(k2) : k2, kc, (b - r)^2 * kc2, zero(T), one(T),
                                            one(T), 3 * kc2 * (b - r) * (b + r), kc2,
                                            zero(T))
         Λ1 = onembmr2 * (Πofk + (-3 + 6 * r2 + 2 * br) * Em1mKdm - fourbr * Eofk) /
