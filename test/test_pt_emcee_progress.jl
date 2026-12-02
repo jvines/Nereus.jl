@@ -205,8 +205,8 @@ end
     @test m !== nothing && m[3] == L90[4].tail_ess_worst
 
     # A fresh run starts the file over.
-    _pg_run(show_progress = false, progress_log = path, n_steps = 60)
-    @test [l.step for l in _pg_lines(path)] == [20, 40, 60, 60]
+    _pg_run(show_progress = false, progress_log = path, n_steps = 100)   # past n_burnin = 80
+    @test [l.step for l in _pg_lines(path)] == [20, 40, 60, 80, 100, 100]
 end
 
 @testset "pt_emcee progress log: resume" begin
