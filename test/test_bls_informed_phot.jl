@@ -223,4 +223,25 @@ end
     @test maximum(rflat[4]) < 7.0
 end
 
+# =====================================================================
+# Spawned (dynamically scheduled) BLS and refinement == the serial sweep
+# =====================================================================
+@testset "spawned BLS / refine are bit-identical to the serial path" begin
+    t, f, e = _mk_box_lc(; P = 3.7, depth = 2e-3, dur = 0.12, t0 = 1.1,
+                           base = 400.0, cad = 20 / 1440, sigma = 5e-4,
+                           noise = true, seed = 11)
+    periods = exp.(range(log(0.7), log(40.0); length = 1500))
+    ser = _BLS(t, f, e, periods; n_peaks = 6, rho_star = 0.5)
+    par = _BLS(t, f, e, periods; n_peaks = 6, rho_star = 0.5, spawn = true)
+    for (a, b) in zip(ser, par)
+        @test a == b                      # exact equality, not isapprox
+    end
+
+    w = 1.0 ./ e .^ 2; W = sum(w); wf = w .* (f .- sum(w .* f) / W)
+    P0 = ser[1][1]
+    r_ser = Nereus._refine_bls_period(t, w, wf, W, P0, ser[3][1], ser[5][1])
+    r_par = Nereus._refine_bls_period(t, w, wf, W, P0, ser[3][1], ser[5][1]; spawn = true)
+    @test r_ser == r_par
+end
+
 end # testset
