@@ -30,6 +30,11 @@ git history (`git log --first-parent develop`).
   `TEMPERED_SETTLE_TOL` (1 in ln Z) the tempered stack is not quoted (`tempered_check` says why: −464.3 then
   −462.5 on that run, 0.2 apart on the long one), and on a ladder that reaches β = 0 `convergence_stop` keeps
   running until the halves agree.
+- **The same settling check in every tempering sampler.** Trans-dim pt_emcee, pt_whitening, pt_hmc and
+  `sample_pt` keep their quoted tempered value (H+; SS+ for pt_hmc, TI+ for `sample_pt`) from each half of the
+  recorded steps in `EvidenceReport.halves` and refuse the tempered stack past `TEMPERED_SETTLE_TOL`; trans-dim
+  pt_emcee's `convergence_stop` waits for the halves on a ladder that reaches β = 0 (the others have no
+  `convergence_stop`). pt_hmc and `sample_pt` checkpoints now carry the evidence blocks.
 
 ## 0.9.15
 
