@@ -2139,13 +2139,20 @@ function sample_transdim_pt_emcee(
     # Tempered M-H acceptance: β·Δlog_L + Δlog_π + log_q.
     function do_transdim_step!(step::Int)
         in_burnin = step <= n_burnin
-        chunks_td = _chunk_ranges(n_temps * n_walkers_eff, n_slots)
-        Threads.@threads :static for slot in 1:length(chunks_td)
-            for k in chunks_td[slot]
-                # Interleave temperatures across chunks: cold-end births/deaths
-                # run a periodogram, so a temperature-major chunking left one
-                # thread with nearly all the work (7 threads, ~1 core busy).
-                task_idx = _interleaved_task(k, n_temps, n_walkers_eff)
+        # Tasks are pulled one at a time from a shared counter (dynamic schedule):
+        # a cold-end birth/death runs a periodogram and costs orders of magnitude
+        # more than a hot-rung no-op, so any fixed split leaves threads waiting at
+        # the barrier. Order is interleaved across temperatures so the expensive
+        # tasks are also spread in time. Buffers stay keyed by `slot`, one task at
+        # a time per slot; every task has its own RNG, so the result does not
+        # depend on which thread ran which task.
+        n_td_tasks = n_temps * n_walkers_eff
+        td_next = Threads.Atomic{Int}(0)
+        Threads.@threads :static for slot in 1:min(n_slots, n_td_tasks)
+            while true
+                kt = Threads.atomic_add!(td_next, 1) + 1
+                kt > n_td_tasks && break
+                task_idx = _interleaved_task(kt, n_temps, n_walkers_eff)
                 halt[] && break
                 t = (task_idx - 1) ÷ n_walkers_eff + 1
                 w = (task_idx - 1) % n_walkers_eff + 1
