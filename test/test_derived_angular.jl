@@ -411,3 +411,56 @@ end
         end
     end
 end
+
+# A transiting astrometric planet (RVPMAS, :K_driven) with the stellar density
+# sampled as the global `rho_s` (use_rho_s): its inclination, and so its mass,
+# a and angular orbit, come from b and a/R★, which read rho_s. The per-draw
+# Theta of the derived table did not copy rho_s, so the geometry saw the
+# fresh-Theta density: sin i ≈ 0 and a 29 M_earth planet came out at 2e29
+# M_earth with a = 1.5e6 au (LTT 9779 b, 2026-12-02). Every draw must match the
+# model's own accessors on the full draw.
+@testset "derived mass and orbit of an RVPMAS planet under use_rho_s" begin
+    instruments = InstrumentConfig(rv = ["X"], pm = ["Y"])
+    hgca = HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
+                    pmra = (0., 0., 0.), pmdec = (0., 0., 0.),
+                    sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
+                    plx = 10.0, plx_err = 0.1, hip_id = 1)
+    data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0], rv_err = [1.0, 1.0],
+                t_phot = [55050.0, 55051.0] .+ 2_400_000.5, flux = [1.0, 1.0], flux_err = [0.001, 0.001],
+                rv_inst = [1, 1], phot_inst = [1, 1], hgca = hgca)
+    params = Params(max_kplanet = 1, planet_modes = [RVPMAS], instruments = instruments, data = data,
+                    stability = :none, M_s = 0.97, R_s = 0.95,
+                    priors = Dict("P_k1" => UniformPrior(0.7, 0.9), "K_k1" => LogUniformPrior(0.1, 100.0)),
+                    parametrization = ParametrizationConfig(time = :Mo, mass = :K_driven, use_rho_s = true,
+                                                            density = :rho_star))
+    @test "rho_s" in params.layout.unfrozen_names
+    n = 5
+    gen = function (x, i)
+        x == "P_k1" && return 0.79 + 0.001i
+        x == "K_k1" && return 19.0 + 0.5i
+        x == "b_k1" && return 0.9
+        x == "rr_k1" && return 0.045
+        x == "rho_s" && return 1.10 + 0.01i
+        x == "sesinw_k1" && return 0.0
+        x == "secosw_k1" && return 0.0
+        x == "Omega_k1" && return 2.0
+        x == "Mo_k1" && return 1.0
+        x == "plx" && return 12.3
+        x == "M_pri" && return 0.97
+        x == "n_p" && return 1.0
+        return 0.5
+    end
+    chains = _da_chains(params, n, gen)
+    d = only(compute_derived(chains, params; M_s = 0.97, R_s = 0.95)).values
+    MSUN_MJUP = Nereus._MS / Nereus._MJ
+    for i in 1:n
+        th = _da_theta(params, chains, i)
+        ms = planet_M_sec(th, 1)
+        @test d["mass_jup"][i] ≈ ms * MSUN_MJUP rtol = 1e-10
+        @test d["a_au"][i] ≈ Nereus.planet_a(th, 1) rtol = 1e-10
+        @test d["alpha_star"][i] ≈ Nereus.planet_a(th, 1) * ms / (0.97 + ms) * 12.3 rtol = 1e-10
+        # a hot Neptune: tens of Earth masses on a 0.017 au orbit
+        @test 0.03 < d["mass_jup"][i] < 0.3
+        @test 0.01 < d["a_au"][i] < 0.03
+    end
+end
