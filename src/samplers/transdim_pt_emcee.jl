@@ -946,7 +946,7 @@ function sample_transdim_pt_emcee(
     max_evals::Real = Inf,
     stop_file::Union{Nothing,AbstractString} = nothing,
 )
-    _check_burnin("transdim_pt_emcee", n_steps, n_burnin; thin)
+    _check_burnin("transdim_pt_emcee", n_steps, n_burnin; thin, checkpoint)
     # The trans-dimensional prior skips inactive planets slot by slot, which the
     # photo-eccentric reparametrization (src/density.jl) does not decompose
     # into: this sampler runs the same model in ρ★ and (e, ω).
