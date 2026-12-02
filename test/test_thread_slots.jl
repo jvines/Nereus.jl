@@ -16,9 +16,24 @@
 # Its own imports: under sharding (test/shards.jl) this file can run in a process
 # where no earlier file has loaded Nereus.
 using Test, Nereus
-using Nereus: _chunk_ranges, _nthread_slots, _nthread_chunks
+using Nereus: _chunk_ranges, _nthread_slots, _nthread_chunks, _interleaved_task
 
 @testset "thread slots" begin
+
+    @testset "_interleaved_task is a bijection and balances temperatures" begin
+        for (nt, nw) in ((16, 96), (4, 7), (1, 5), (8, 1))
+            n = nt * nw
+            perm = [_interleaved_task(k, nt, nw) for k in 1:n]
+            @test sort(perm) == collect(1:n)
+            for ch in _chunk_ranges(n, 7)
+                temps = [(_interleaved_task(k, nt, nw) - 1) ÷ nw + 1 for k in ch]
+                # every chunk of at least n_temps tasks touches every temperature
+                length(ch) >= nt && @test length(unique(temps)) == nt
+                # cold rung (t = 1) share of a chunk is within one task of fair
+                @test abs(count(==(1), temps) - length(ch) / nt) <= 1
+            end
+        end
+    end
 
     @testset "_chunk_ranges partitions exactly" begin
         for n in (0, 1, 2, 3, 5, 7, 8, 16, 17, 100, 1000)

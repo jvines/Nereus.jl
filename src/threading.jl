@@ -73,6 +73,19 @@ end
 _chunk_ranges(n::Integer, nchunks::Integer) = _chunk_ranges(1:Int(n), nchunks)
 
 """
+    _interleaved_task(k, n_temps, n_walkers) -> Int
+
+Map position `k` (1-based) of a contiguous chunk of `1:n_temps*n_walkers` onto
+the (temperature, walker) task `(t - 1) * n_walkers + w` so that every chunk
+visits every temperature. A task list ordered temperature-major puts the whole
+cold end in the first chunk; when the work per task depends on the temperature
+(trans-dimensional births at beta > 0.3 run a periodogram, hot rungs do not) one
+thread then does nearly all of it. A bijection on `1:n_temps*n_walkers`.
+"""
+@inline _interleaved_task(k::Integer, n_temps::Integer, n_walkers::Integer) =
+    ((k - 1) % n_temps) * n_walkers + (k - 1) ÷ n_temps + 1
+
+"""
     _nthread_chunks() -> Int
 
 Default number of chunks for a threaded loop: one per worker thread in the
