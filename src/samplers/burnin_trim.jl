@@ -291,6 +291,20 @@ function _evidence_from(eb::EvidenceBlocks, from::Integer, n_chains::Integer)
     return out
 end
 
+# H+ from the first and from the second half of the blocks starting at step
+# `from` or later, split by block count: `(first, second)`, or (NaN, NaN) with
+# fewer than four blocks. Each half is its own accumulator over its own steps;
+# the two are compared (`_tempered_settled`), never combined.
+function _evidence_halves(eb::EvidenceBlocks, from::Integer, βs::AbstractVector)
+    idx = [i for i in eachindex(eb.start) if eb.start[i] >= from]
+    length(idx) >= 4 || return (NaN, NaN)
+    h = length(idx) ÷ 2
+    half(ii) = _evidence_from(EvidenceBlocks(eb.len, eb.start[ii], eb.acc[ii]),
+                              from, length(βs))
+    return (hybrid_evidence(half(idx[1:h]), βs)[1],
+            hybrid_evidence(half(idx[(h + 1):end]), βs)[1])
+end
+
 # ------------------------------------------------------------------
 # The decision, the record and the one message.
 # ------------------------------------------------------------------

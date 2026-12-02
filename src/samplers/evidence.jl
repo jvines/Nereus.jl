@@ -441,7 +441,20 @@ struct EvidenceReport
     ss_plus::Tuple{Float64, Float64}    # geometric-bridge SS
     hybrid::Tuple{Float64, Float64}     # H+
     hybrid_beta_star::Float64
+    # H+ from the first and from the second half of the recorded steps
+    # (`_evidence_halves`), (NaN, NaN) when the run did not keep them. A gap
+    # between the two means the rungs were still settling while the sums were
+    # taken; `_tempered_quotable` refuses such a ladder (TEMPERED_SETTLE_TOL).
+    halves::Tuple{Float64, Float64}
 end
+
+EvidenceReport(ti, ti_plus, ss_plus, hybrid, hybrid_beta_star) =
+    EvidenceReport(ti, ti_plus, ss_plus, hybrid, hybrid_beta_star, (NaN, NaN))
+
+# The same report with the two half-run values attached.
+_with_halves(r::EvidenceReport, h::Tuple{<:Real, <:Real}) =
+    EvidenceReport(r.ti, r.ti_plus, r.ss_plus, r.hybrid, r.hybrid_beta_star,
+                   (Float64(h[1]), Float64(h[2])))
 
 """
     evidence_report(acc::EvidenceAccumulator, betas) -> EvidenceReport
@@ -499,7 +512,9 @@ end
 # read 157.85, and pt_hmc's with the quadratic ladder from β = 0, whose second
 # rung never swapped with the first, read -624.
 function _tempered_quotable(βs::AbstractVector, swap_acc::AbstractVector;
-                            swap_min::Real = 0.05)
+                            swap_min::Real = 0.05,
+                            halves::Tuple{<:Real, <:Real} = (NaN, NaN),
+                            settle_tol::Real = TEMPERED_SETTLE_TOL)
     isempty(βs) && return (false, "there is no ladder")
     lo = minimum(βs)
     lo == 0 || return (false, "the ladder stops at β = $(round(lo, sigdigits = 3)), " *
@@ -515,7 +530,40 @@ function _tempered_quotable(βs::AbstractVector, swap_acc::AbstractVector;
                        "$(round(100 * swap_acc[k], digits = 1))% of the time " *
                        "(< $(round(100 * swap_min, digits = 1))%): too little overlap " *
                        "for their ratio")
+    ok, why = _tempered_settled(halves; tol = settle_tol)
+    ok || return (false, why)
     return (true, "")
+end
+
+"""
+    TEMPERED_SETTLE_TOL
+
+Largest gap, in ln Z, allowed between the tempered evidence (H+) from the first
+and from the second half of the recorded steps. Past it the rungs were still
+settling while the evidence sums were taken, and the tempered value is not
+quoted (`_tempered_quotable`); `convergence_stop` keeps a ladder that reaches
+β = 0 running until the halves agree.
+
+Measured on HD 32564 (HARPS, five Keplerians, 39 rungs to β = 0, nereus 0.9.14):
+the β = 1 chain passed R-hat after 2250 recorded steps and `convergence_stop`
+ended the run, while the rungs at β ≈ 0.1-0.3 were still climbing (⟨ln L⟩ at
+β = 0.24 rose by 13 over those steps). H+ read −463.4 against bridge −458.45,
+and −464.3 / −462.5 from the two halves.
+"""
+const TEMPERED_SETTLE_TOL = 1.0
+
+# Whether the two half-run tempered values agree: `(ok, why)`. Unknown halves
+# (NaN) pass, as they did before the halves were kept.
+function _tempered_settled(halves::Tuple{<:Real, <:Real}; tol::Real = TEMPERED_SETTLE_TOL)
+    a, b = halves
+    (isfinite(a) && isfinite(b)) || return (true, "")
+    d = b - a
+    abs(d) <= tol && return (true, "")
+    return (false, "the rungs were still settling while the evidence was summed: " *
+                   "the second half of the recorded steps reads ln Z " *
+                   "$(round(d, digits = 2)) from the first " *
+                   "($(round(a, digits = 2)) then $(round(b, digits = 2)); " *
+                   "tolerance $(tol)); run longer (n_steps, or n_burnin)")
 end
 
 """

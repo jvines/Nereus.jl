@@ -1204,7 +1204,10 @@ in place.
   The diagnostics run every `diag_every` steps (default `max(200, n_steps ÷ 40)`)
   and also drive the live `Rhat` mean/worst and `ESS` readout, whether or not
   the gate is on. The draws kept so far are the result; `stop.stopped` is
-  `"converged"`.
+  `"converged"`. On a ladder that reaches β = 0 the gate also waits until the
+  tempered evidence (H+) from the first and the second half of the recorded
+  steps agree within `TEMPERED_SETTLE_TOL` (1 in ln Z): the β = 1 chain
+  converges long before the middle rungs settle.
 - `rhat_threshold::Real=1.01`, `tail_ess_threshold::Real=1000`,
   `n_converged_checks::Int=3`, `min_steps::Int=0`, `diag_every::Int=0` — the
   gate's settings, see `convergence_stop`.
@@ -2477,6 +2480,13 @@ function sample_pt_emcee(
             if convergence_stop
                 pass = step >= min_steps && pdiag.max_rhat < rhat_threshold &&
                        pdiag.min_tail > tail_ess_threshold
+                # A ladder that reaches β = 0 carries a tempered evidence: the
+                # gate also waits for it to settle (`TEMPERED_SETTLE_TOL`). The
+                # β = 1 chain converges long before the middle rungs do.
+                if pass && minimum(βs) == 0
+                    pass = _tempered_settled(
+                        _evidence_halves(ev_blocks, b_end + 1, βs))[1]
+                end
                 conv_run = pass ? conv_run + 1 : 0
                 conv_run >= n_converged_checks && (converged_at = step)
             end
@@ -2656,7 +2666,8 @@ function sample_pt_emcee(
     end
 
     # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
-    ev_report = evidence_report(ev_acc, βs)
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
     # H+ is the reddemcee recommended estimator; fall back to TI+
     # if H+ is degenerate (β* selection failed), TI as last resort.
     log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
@@ -2808,7 +2819,8 @@ function sample_pt_emcee(
     # warning (Jose's rule above). No number only when none of them exists.
     # Under untemper_transit + photometry there is no switch (above).
     _warn_min_swap("sample_pt_emcee", βs, acc_swap)
-    tempered_ok, tempered_why = _tempered_quotable(βs, acc_swap; swap_min)
+    tempered_ok, tempered_why = _tempered_quotable(βs, acc_swap; swap_min,
+                                                   halves = ev_report.halves)
     if tempered_ok && !isfinite(log_z)
         tempered_ok, tempered_why = false, "it is not finite"
     end
