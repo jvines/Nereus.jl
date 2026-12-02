@@ -86,9 +86,10 @@ function run_job(cfg::AbstractDict)
 
         # --- Build data + star + params --------------------------------
         data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
-            iad_outliers = _build_data(_get(cfg, :data; default = Dict());
+            iad_outliers, gaia_dr4_prov = _build_data(_get(cfg, :data; default = Dict());
                                        obliquity = _obliquity_cfg(cfg),
                                        pm_planets = _cfg_pm_planets(cfg))
+        gaia_dr4_prov === nothing || (summary["gaia_dr4"] = gaia_dr4_prov)
         isempty(iad_outliers) ||
             (summary["iad_outliers"] = _iad_outlier_summary(iad_outliers))
         star       = _build_star(_get(cfg, :star; default = Dict()))
@@ -398,11 +399,12 @@ function _validate_config(cfg::AbstractDict)
         data_cfg = _get(cfg, :data)
         has_any = any(_has(data_cfg, k) for k in
             (:rv, :transit_photometry, :iad, :gost, :hgca, :relastrom, :gaia_dr3,
-             :rm_nights, :tomography, :transit_times, :ccf))
+             :gaia_dr4, :rm_nights, :tomography, :transit_times, :ccf))
         has_any || push!(errs,
             "`data` block must contain at least one of " *
-            "rv, transit_photometry, iad, gost, hgca, relastrom, gaia_dr3, " *
+            "rv, transit_photometry, iad, gost, hgca, relastrom, gaia_dr3, gaia_dr4, " *
             "rm_nights, tomography, transit_times, ccf")
+        _has(data_cfg, :gaia_dr4) && _validate_gaia_dr4!(errs, _get(data_cfg, :gaia_dr4))
         _validate_transit_times!(errs, cfg)
         if (_has(data_cfg, :rm_nights) || _has(data_cfg, :tomography)) &&
            _obliquity_cfg(cfg) === nothing
@@ -813,7 +815,7 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
     iad_outliers = Any[]
     isempty(data_cfg) &&
         return Data(), inst_names_rv, inst_names_pm, inst_names_as,
-               inst_names_iad, iad_outliers
+               inst_names_iad, iad_outliers, nothing
 
     kw = Dict{Symbol, Any}()
 
@@ -828,6 +830,20 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
         indicators === nothing || (kw[:indicators] = indicators)
         indicator_errs === nothing || (kw[:indicator_errs] = indicator_errs)
         inst_names_rv = names
+    end
+
+    # Gaia DR4 epoch data, fetched (or read from the cache) here: the epoch RVs
+    # join the RV series as their own instrument, the epoch astrometry joins the
+    # intermediate astrometry below.
+    gaia_dr4 = nothing
+    if _has(data_cfg, :gaia_dr4)
+        gblock = _get(data_cfg, :gaia_dr4)
+        gaia_dr4 = _fetch_gaia_dr4_block(gblock)
+        if gaia_dr4.rv !== nothing
+            inst_names_rv = _append_rv_series!(kw, inst_names_rv, gaia_dr4.rv.bjd,
+                gaia_dr4.rv.rv, gaia_dr4.rv.rv_err,
+                String(_get(gblock, :rv_instrument; default = "GAIA_RVS")))
+        end
     end
 
     # Photometry: list of per-instrument LCs.
@@ -856,13 +872,15 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
     # `sigma_iad_<name>` along-scan jitter, `jitter: false` opts it out;
     # `clip_outliers: true` (opt-in; or a number of σ) drops the CCD abscissae that disagree with their own field-of-view
     # transit (`clip_transit_outliers`) before anything is fitted.
+    parsed = IADData[]
+    iad_names = String[]
     if _has(data_cfg, :iad)
         iad_block = _get(data_cfg, :iad)
         blocks = iad_block isa AbstractVector ? iad_block : [iad_block]
-        parsed = IADData[]
         for (i, b) in enumerate(blocks)
             d = _parse_iad_block(b)
             name = _iad_block_name(b, i)
+            push!(iad_names, name)
             nsig = _iad_clip_nsigma(_get(b, :clip_outliers; default = false))
             if nsig !== nothing
                 d, rep = clip_transit_outliers(d; nsigma = nsig, label = name)
@@ -872,6 +890,26 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
             append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
             push!(parsed, d)
         end
+    end
+    # Gaia DR4 epoch astrometry: one more instrument, after the `iad` blocks.
+    if gaia_dr4 !== nothing && gaia_dr4.astrometry !== nothing
+        gblock = _get(data_cfg, :gaia_dr4)
+        name = String(_get(gblock, :instrument; default = "GaiaDR4_$(gaia_dr4.source_id)"))
+        name in iad_names && throw(ArgumentError(
+            "`data.gaia_dr4` epoch astrometry is named $(repr(name)), as is a `data.iad` " *
+            "block: the same transits would be counted twice. Drop one, or name the " *
+            "gaia_dr4 one with `instrument`"))
+        d = gaia_dr4.astrometry.iad
+        nsig = _iad_clip_nsigma(_get(gblock, :clip_outliers; default = false))
+        if nsig !== nothing
+            d, rep = clip_transit_outliers(d; nsigma = nsig, label = name)
+            push!(iad_outliers, merge((instrument = name,), rep))
+        end
+        jit = _iad_jitter_flag(_get(gblock, :jitter; default = true))
+        append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
+        push!(parsed, d)
+    end
+    if !isempty(parsed)
         kw[:iad] = merge_iad(parsed)
         any(!isempty, inst_names_iad) || empty!(inst_names_iad)
     end
@@ -921,7 +959,7 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
     _check_time_bases(kw, inst_names_rv, inst_names_pm)
     data = Data(; kw...)
     return data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
-           iad_outliers
+           iad_outliers, gaia_dr4 === nothing ? nothing : gaia_dr4.provenance
 end
 
 # ---- RV block ---------------------------------------------------------
@@ -1287,10 +1325,11 @@ function _parse_iad_block(block)
     elseif _has(block, :source_id)
         # Gaia DR4 epoch astrometry. Same container, same likelihood — the
         # DR4 per-CCD abscissa model IS the Hipparcos IAD model.
-        sid  = Int(_get(block, :source_id))
-        path = String(_get(block, :path; default = get(ENV, "NEREUS_GAIA_DR4_XML", "")))
-        xml  = (path == "" || !isfile(path)) ? fetch_gaia_dr4_prerelease() : path
-        return read_gaia_epoch_votable(xml, sid).iad
+        # Fetched from the archive (cached) unless `path` / NEREUS_GAIA_DR4_XML
+        # names a file or `release: "prerelease"` asks for the June 2026 file.
+        return _gaia_dr4_reference_iad(_get(block, :source_id);
+                                       path = String(_get(block, :path; default = "")),
+                                       release = String(_get(block, :release; default = "")))
     elseif _has(block, :values)
         vals = _get(block, :values)
         return IADData(
@@ -1311,6 +1350,134 @@ function _parse_iad_block(block)
         error("iad block needs `hip_id` (Hipparcos auto-fetch), " *
               "`source_id` (Gaia DR4 epoch astrometry) or `values`")
     end
+end
+
+# ---- Gaia DR4 epoch data (data.gaia_dr4) ------------------------------
+#
+# One source's DR4 epoch astrometry and/or epoch RVs, fetched from the ESA
+# archive at run time (or read from the content-addressed cache, see
+# src/astrometry/gaia_archive.jl). The astrometry becomes one more
+# intermediate-astrometry instrument (same likelihood as `iad`), the RVs one
+# more RV instrument with its own offset and jitter.
+
+const _GAIA_DR4_BLOCK_KEYS = ("source_id", "dr3_source_id", "epoch_astrometry", "epoch_rv",
+                              "instrument", "rv_instrument", "jitter", "clip_outliers",
+                              "drop_rv_outliers", "offline", "refresh", "cache_dir",
+                              "data_structure", "local_dir", "epoch_astrometry_path",
+                              "epoch_rv_path", "manifest")
+
+function _validate_gaia_dr4!(errs, g)
+    g isa AbstractDict || (push!(errs, "`data.gaia_dr4` must be an object"); return errs)
+    for k in keys(g)
+        String(k) in _GAIA_DR4_BLOCK_KEYS || push!(errs,
+            "`data.gaia_dr4.$k` is not a known key (known: $(join(_GAIA_DR4_BLOCK_KEYS, ", ")))")
+    end
+    _has(g, :source_id) == _has(g, :dr3_source_id) && push!(errs,
+        "`data.gaia_dr4` needs exactly one of `source_id` (the Gaia DR4 id) and " *
+        "`dr3_source_id` (a Gaia DR3 id, mapped to DR4 through the archive)")
+    for (k, parse) in ((:source_id, _parse_gaia_dr4_id), (:dr3_source_id, _parse_gaia_id))
+        _has(g, k) || continue
+        try
+            parse(_get(g, k))
+        catch err
+            push!(errs, "`data.gaia_dr4.$k`: " * sprint(showerror, err))
+        end
+    end
+    for k in (:epoch_astrometry, :epoch_rv, :drop_rv_outliers, :offline, :refresh, :jitter)
+        v = _get(g, k; default = nothing)
+        v === nothing || v isa Bool || push!(errs, "`data.gaia_dr4.$k` must be true or false")
+    end
+    _get(g, :epoch_astrometry; default = true) === false &&
+        _get(g, :epoch_rv; default = true) === false &&
+        push!(errs, "`data.gaia_dr4` asks for neither `epoch_astrometry` nor `epoch_rv`")
+    try
+        _iad_clip_nsigma(_get(g, :clip_outliers; default = false))
+    catch err
+        push!(errs, "`data.gaia_dr4`: " * sprint(showerror, err))
+    end
+    for k in (:local_dir, :epoch_astrometry_path, :epoch_rv_path, :manifest)
+        v = _get(g, k; default = nothing)
+        v === nothing && continue
+        ps = k === :local_dir && v isa AbstractVector ? v : [v]
+        if !all(p -> p isa AbstractString && !isempty(p), ps)
+            push!(errs, "`data.gaia_dr4.$k` must be a path" * (k === :local_dir ? " or a list of paths" : ""))
+            continue
+        end
+        for p in ps
+            ispath(expanduser(p)) || push!(errs, "`data.gaia_dr4.$k`: $(repr(p)) does not exist")
+        end
+    end
+    _has(g, :epoch_astrometry_path) && _get(g, :epoch_astrometry; default = true) === false &&
+        push!(errs, "`data.gaia_dr4` gives `epoch_astrometry_path` with `epoch_astrometry: false`")
+    _has(g, :epoch_rv_path) && _get(g, :epoch_rv; default = true) === false &&
+        push!(errs, "`data.gaia_dr4` gives `epoch_rv_path` with `epoch_rv: false`")
+    return errs
+end
+
+function _fetch_gaia_dr4_block(g)
+    want_a = _get(g, :epoch_astrometry; default = true)
+    want_r = _get(g, :epoch_rv; default = true)
+    cache = _get(g, :cache_dir; default = nothing)
+    ds = _get(g, :data_structure; default = nothing)
+    lp(k) = (v = _get(g, k; default = nothing); v === nothing ? nothing : expanduser(String(v)))
+    ld = _get(g, :local_dir; default = String[])
+    ld = String[expanduser(String(d)) for d in (ld isa AbstractString ? [ld] : ld)]
+    ep = fetch_gaia_dr4_epoch(;
+        source_id = _get(g, :source_id; default = nothing),
+        dr3_source_id = _get(g, :dr3_source_id; default = nothing),
+        epoch_astrometry = want_a, epoch_rv = want_r,
+        drop_rv_outliers = _get(g, :drop_rv_outliers; default = false),
+        data_structure = ds === nothing ? nothing : String(ds),
+        local_dirs = ld, epoch_astrometry_path = lp(:epoch_astrometry_path),
+        epoch_rv_path = lp(:epoch_rv_path), manifest = lp(:manifest),
+        offline = _get(g, :offline; default = _gaia_offline_default()),
+        refresh = _get(g, :refresh; default = false),
+        cache_dir = cache === nothing ? nereus_cache_dir("GaiaDR4/archive") : String(cache))
+    astro, rv = ep.astrometry, ep.rv
+    # A product that is published but holds nothing usable counts as absent.
+    astro !== nothing && isempty(astro.iad.t) && (astro = nothing)
+    rv !== nothing && isempty(rv.bjd) && (rv = nothing)
+    for (wanted, got, key, what) in ((want_a, astro, :epoch_astrometry, "epoch astrometry"),
+                                     (want_r, rv, :epoch_rv, "epoch radial velocities"))
+        (wanted && got === nothing) || continue
+        msg = "Gaia DR4 $(ep.source_id) has no usable $what " *
+              (isempty(ld) && lp(:epoch_astrometry_path) === nothing && lp(:epoch_rv_path) === nothing &&
+               lp(:manifest) === nothing ? "in the archive" : "in the local files or the cache")
+        # asked for by name: an error; on by default: say so and go on
+        _has(g, key) && error(msg * "; set `data.gaia_dr4.$key: false` to fit without")
+        @warn msg * "; fitting without"
+    end
+    astro === nothing && rv === nothing &&
+        error("Gaia DR4 $(ep.source_id): neither epoch astrometry nor epoch RVs to fit")
+    prov = ep.provenance
+    astro === nothing && delete!(prov, "n_ccd")
+    return GaiaDR4Epoch(ep.source_id, ep.dr3_source_id, astro, rv, prov)
+end
+
+# Append one RV instrument's series to the RV arrays collected so far (or start
+# them), keeping instrument indices alphabetical like `_parse_rv_block`.
+# Indicator columns get NaN (masked per channel) and the component tag 1
+# (primary) for the new rows. Returns the new instrument-name list.
+function _append_rv_series!(kw, inst_names, t, v, σ, name::String)
+    n = length(t)
+    name in inst_names && throw(ArgumentError(
+        "RV instrument $(repr(name)) is in `data.rv` and comes from `data.gaia_dr4` too; " *
+        "the same velocities would be counted twice. Drop it from `data.rv`, or name the " *
+        "Gaia series with `data.gaia_dr4.rv_instrument`"))
+    old = haskey(kw, :t_rv) ? String[inst_names[i] for i in kw[:rv_inst]] : String[]
+    all_str = vcat(old, fill(name, n))
+    names = sort!(unique(all_str))
+    idx = Dict(s => i for (i, s) in enumerate(names))
+    kw[:t_rv]    = vcat(get(kw, :t_rv, Float64[]), t)
+    kw[:rv]      = vcat(get(kw, :rv, Float64[]), v)
+    kw[:rv_err]  = vcat(get(kw, :rv_err, Float64[]), σ)
+    kw[:rv_inst] = Int[idx[s] for s in all_str]
+    haskey(kw, :rv_comp) && (kw[:rv_comp] = vcat(kw[:rv_comp], fill(1, n)))
+    for k in (:indicators, :indicator_errs)
+        haskey(kw, k) || continue
+        kw[k] = Dict{String, Vector{Float64}}(c => vcat(x, fill(NaN, n)) for (c, x) in kw[k])
+    end
+    return names
 end
 
 function _parse_gost_block(block)

@@ -65,6 +65,8 @@ const TEST_UNITS = [
     (name = "astrometry/test_astrometry_model_plot.jl", seconds = 51, files = ["astrometry/test_astrometry_model_plot.jl"]),
     (name = "astrometry/test_iad_multi_instrument_e2e.jl", seconds = 22, files = ["astrometry/test_iad_multi_instrument_e2e.jl"]),
     (name = "astrometry/test_gaia_epoch_guards.jl", seconds = 2, files = ["astrometry/test_gaia_epoch_guards.jl"]),
+    (name = "astrometry/test_gaia_dr4_archive.jl", seconds = 90, files = ["astrometry/test_gaia_dr4_archive.jl"]),
+    (name = "astrometry/test_gaia_dr4_live.jl", seconds = 1, files = ["astrometry/test_gaia_dr4_live.jl"]),
     (name = "test_builder.jl", seconds = 11, files = ["test_builder.jl"]),
     (name = "test_new_samplers.jl", seconds = 150, files = ["test_new_samplers.jl"]),
     (name = "test_runner_dispatch.jl", seconds = 271, files = ["test_runner_dispatch.jl"]),
