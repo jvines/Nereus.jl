@@ -85,21 +85,40 @@ end
 _resp_headers(r::_HTTPResp, name::AbstractString) =
     [v for (k, v) in r.headers if lowercase(k) == lowercase(name)]
 
+# Downloads aborts a transfer that moves less than 1 byte/s for 20 s (libcurl's
+# LOW_SPEED_LIMIT/TIME, which `timeout` does not touch). The DR4 data server
+# builds a product before it sends a byte -- 40+ s under load -- so that guard
+# would kill every request: stretch it to the whole read timeout.
+const _GAIA_DOWNLOADERS = Dict{Float64, Downloads.Downloader}()
+const _GAIA_DOWNLOADERS_LOCK = ReentrantLock()
+function _gaia_downloader(timeout::Real)
+    t = Float64(timeout)
+    lock(_GAIA_DOWNLOADERS_LOCK) do
+        get!(_GAIA_DOWNLOADERS, t) do
+            d = Downloads.Downloader()
+            d.easy_hook = (easy, _) -> Downloads.Curl.setopt(easy,
+                Downloads.Curl.CURLOPT_LOW_SPEED_TIME, Clong(isfinite(t) ? ceil(t) : 0))
+            d
+        end
+    end
+end
+
 # The production transport: libcurl through Downloads. Returns the response
 # whatever its status; a transport failure (DNS, TLS, timeout) throws.
 function _gaia_http_downloads(method::AbstractString, url::AbstractString,
                               headers::Vector{Pair{String, String}},
-                              body::Union{Nothing, Vector{UInt8}}; timeout::Real = 120)
+                              body::Union{Nothing, Vector{UInt8}}; timeout::Real = 180)
     out = IOBuffer()
     r = Downloads.request(url; method = String(method), headers = headers,
                           input = body === nothing ? nothing : IOBuffer(body),
-                          output = out, timeout = Float64(timeout), throw = false)
+                          output = out, timeout = Float64(timeout), throw = false,
+                          downloader = _gaia_downloader(timeout))
     r isa Downloads.Response || throw(r)
     return _HTTPResp(r.status, [String(k) => String(v) for (k, v) in r.headers], take!(out))
 end
 
 """
-    GaiaArchive(; tap_url, datalink_url, transport, retries = 4, timeout = 120,
+    GaiaArchive(; tap_url, datalink_url, transport, retries = 6, timeout = 180,
                 max_backoff = 60, sleep = Base.sleep, batch_size = 0)
 
 A session with the Gaia archive. `tap_url` / `datalink_url` default to ESA
@@ -127,7 +146,7 @@ end
 
 function GaiaArchive(; tap_url::AbstractString = get(ENV, "NEREUS_GAIA_TAP_URL", GAIA_ESA_TAP),
                      datalink_url::AbstractString = get(ENV, "NEREUS_GAIA_DATALINK_URL", GAIA_ESA_DATALINK),
-                     transport = nothing, retries::Integer = 4, timeout::Real = 120,
+                     transport = nothing, retries::Integer = 6, timeout::Real = 180,
                      max_backoff::Real = 60, sleep = Base.sleep, batch_size::Integer = 0)
     tr = transport === nothing ?
          ((m, u, h, b) -> _gaia_http_downloads(m, u, h, b; timeout = timeout)) : transport
@@ -680,6 +699,28 @@ function _gaia_purpose(kind::AbstractString)
     end
     return (nothing, 0)
 end
+
+# The data-server products of DR4 `sid` for purpose `w`, built directly, in
+# order of preference -- what the DataLink `#this` rows of the released archive
+# point at (`<data-server>/data?ID=Gaia+DR4+<sid>&RETRIEVAL_TYPE=<RT>&
+# LINKING_PARAMETER=SOURCE_ID`). The fetch uses these directly; the DataLink
+# links service is not consulted (slow or unavailable under load).
+const _GAIA_DIRECT_TYPES = Dict(:epoch_astrometry => ("EPOCH_ASTROMETRY", "EPOCH_ASTROMETRY_BRIGHT"),
+                                :epoch_rv => ("EPOCH_PARAMETERS_RVS_SINGLE",))
+
+function _gaia_data_url(a::GaiaArchive)
+    u = first(split(a.datalink_url, '?'))
+    m = match(r"^(.*)/datalink(/links)?/?$", u)
+    return m === nothing ? "https://$GAIA_ESA_HOST/data-server/data" : string(m[1], "/data")
+end
+
+_gaia_direct_products(a::GaiaArchive, sid::Integer, w::Symbol) =
+    [GaiaDR4Product(rt, _gaia_data_url(a),
+                    Pair{String, String}["ID" => "$GAIA_DR4_RELEASE $sid",
+                                         "RETRIEVAL_TYPE" => rt,
+                                         "LINKING_PARAMETER" => "SOURCE_ID"],
+                    "application/x-votable+xml", "direct data-server request")
+     for rt in _GAIA_DIRECT_TYPES[w]]
 
 function _gaia_datalink(a::GaiaArchive, sid::Integer; data_structure = nothing)
     r = _gaia_request(a, "GET", a.datalink_url; query = ["ID" => "$GAIA_DR4_RELEASE $sid"])
@@ -1353,20 +1394,17 @@ function fetch_gaia_dr4_epoch(; source_id = nothing, dr3_source_id = nothing,
         empty!(todo)
     end
     if !isempty(todo)
-        a = net("the DataLink products of DR4 $sid")
-        verbose && @info "Gaia archive: DataLink products of DR4 $sid"
-        products, errs, dlbody = _gaia_datalink(a, sid; data_structure)
-        rec["datalink"] = Dict{String, Any}("sha256" => _gaia_cache_put!(root, dlbody),
-                                            "retrieved_utc" => _gaia_now(),
-                                            "errors" => errs)
+        a = net("the epoch products of DR4 $sid")
+        # The products are requested from the data server directly
+        # (`_gaia_direct_products`), without the DataLink links step: that
+        # service is slow or unavailable under load, and the released archive's
+        # links rows only point at these same direct URLs anyway.
+        delete!(rec, "datalink")
         for w in todo
-            cands = [(p, _gaia_purpose(p.kind)[2]) for p in products
-                     if _gaia_purpose(p.kind)[1] === w]
-            sort!(cands; by = last)
-            # A descriptor may advertise every product type for every source, so
-            # an advertised product can still be empty (or refused with a 4xx)
-            # for this star: try the candidates in order of preference and keep
-            # the first that holds rows for it.
+            # A product can be empty (or refused with a 4xx) for this star, e.g.
+            # EPOCH_ASTROMETRY of a bright star published as EPOCH_ASTROMETRY_BRIGHT:
+            # try them in order of preference and keep the first holding its rows.
+            cands = [(p, k) for (k, p) in enumerate(_gaia_direct_products(a, sid, w))]
             prods_rec[String(w)] = nothing
             blobs[w] = nothing
             notes = String[]
