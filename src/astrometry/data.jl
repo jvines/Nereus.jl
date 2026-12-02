@@ -1163,18 +1163,73 @@ function clip_outlier_transits(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
 end
 
 """
-    prepare_iad(iad; clip_outliers = nothing, bin = false, clip_transits = nothing,
-                label = "") -> (iad, reports)
+    exclude_transits(iad, transit_id, exclude; label = "", verbose = true) -> (iad_clean, report)
+
+Drop every abscissa of the Gaia field-of-view transits whose archive
+`transit_id` is in `exclude`. `transit_id` is the per-abscissa id of `iad`
+([`GaiaEpochSource`](@ref)'s `transit_id`). An id in `exclude` that matches no
+abscissa is an error: a typo would otherwise leave the transit in silently.
+
+`report`: `step = "exclude"`, `n_in`, `n_rejected`, and per excluded transit
+`transit_id`, `t` (mean epoch of its CCDs) and `n_ccds`.
+"""
+function exclude_transits(iad::IADData, transit_id::AbstractVector{<:Integer},
+                          exclude; label::AbstractString = "", verbose::Bool = true)
+    length(transit_id) == n_iad(iad) || throw(ArgumentError(
+        "exclude_transits: $(length(transit_id)) transit ids for $(n_iad(iad)) abscissae"))
+    ex = Int64[Int64(x) for x in exclude]
+    missing_ids = [x for x in ex if !any(==(x), transit_id)]
+    isempty(missing_ids) || throw(ArgumentError(
+        "exclude_transits: transit_id(s) $(missing_ids) not in the epoch astrometry"))
+    ids = unique(ex)
+    tt = [sum(iad.t[transit_id .== x]) / count(==(x), transit_id) for x in ids]
+    nc = [count(==(x), transit_id) for x in ids]
+    drop = findall(in(Set(ids)), transit_id)
+    report = (step = "exclude", n_in = n_iad(iad), n_rejected = length(drop),
+              transit_id = ids, t = tt, n_ccds = nc)
+    if verbose
+        tag = isempty(label) ? "" : " ($label)"
+        @info "exclude_transits$tag: dropped $(length(ids)) transit(s), $(length(drop)) of " *
+              "$(n_iad(iad)) abscissae\n  " *
+              join(["transit_id $(ids[k])  MJD $(round(tt[k]; digits = 4))  $(nc[k]) CCDs"
+                    for k in eachindex(ids)], "\n  ")
+    end
+    isempty(drop) && return iad, report
+    keep = setdiff(1:n_iad(iad), drop)
+    for m in 1:n_iad_inst(iad)
+        any(i -> iad.inst[i] == m, keep) || throw(ArgumentError(
+            "exclude_transits removed every abscissa of instrument $m"))
+    end
+    clean = IADData(; t = iad.t[keep], abscissa = iad.abscissa[keep],
+                    abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
+                    parallax_factor = iad.parallax_factor[keep],
+                    pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+    return clean, report
+end
+
+"""
+    prepare_iad(iad; exclude = nothing, transit_id = nothing, clip_outliers = nothing,
+                bin = false, clip_transits = nothing, label = "") -> (iad, reports)
 
 The per-instrument data options of a `gaia_dr4` / `iad` block, in their one
-order: [`clip_transit_outliers`](@ref) (CCDs against their own transit, at
+order: [`exclude_transits`](@ref) (the transit_ids in `exclude`, needs
+`transit_id`), then [`clip_transit_outliers`](@ref) (CCDs against their own transit, at
 `clip_outliers` σ), then [`bin_transits`](@ref), then
 [`clip_outlier_transits`](@ref) (whole transits, at `clip_transits` σ).
 `nothing`/`false` skips a step. `reports` holds one report per step run.
 """
-function prepare_iad(iad::IADData; clip_outliers = nothing, bin::Bool = false,
+function prepare_iad(iad::IADData; exclude = nothing, transit_id = nothing,
+                     clip_outliers = nothing, bin::Bool = false,
                      clip_transits = nothing, label::AbstractString = "")
     reports = Any[]
+    if exclude !== nothing && !isempty(exclude)
+        transit_id === nothing && throw(ArgumentError(
+            "`exclude_transits` needs Gaia DR4 epoch astrometry, which carries transit ids" *
+            (isempty(label) ? "" : " (instrument $label)")))
+        iad, rep = exclude_transits(iad, transit_id, exclude; label = label)
+        push!(reports, rep)
+    end
     if clip_outliers !== nothing
         iad, rep = clip_transit_outliers(iad; nsigma = clip_outliers, label = label)
         push!(reports, merge((step = "clip_outliers",), rep))

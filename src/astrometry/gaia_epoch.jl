@@ -57,6 +57,9 @@ One source's Gaia epoch astrometry, parsed from the DR4 (pre-release) VOTable.
                  relative to J2017.5 (TCB, Gaia's own model), `t` in
                  MJD on TDB (barycentric-corrected, TCB -> TDB); `Data`
                  puts it on full BJD_TDB.
+- `transit_id` : the archive `transit_id` of every abscissa in `iad`, in the
+                 same order (empty when not known). What `exclude_transits`
+                 matches against.
 """
 struct GaiaEpochSource
     source_id::Int64
@@ -64,7 +67,11 @@ struct GaiaEpochSource
     dec0::Float64
     g_mag::Float64
     iad::IADData
+    transit_id::Vector{Int64}
 end
+GaiaEpochSource(sid, ra0, dec0, g, iad::IADData) = GaiaEpochSource(sid, ra0, dec0, g, iad, Int64[])
+GaiaEpochSource(sid, ra0, dec0, g, (iad, tid)::Tuple{IADData, Vector{Int64}}) =
+    GaiaEpochSource(sid, ra0, dec0, g, iad, tid)
 
 function Base.show(io::IO, s::GaiaEpochSource)
     print(io, "GaiaEpochSource(source_id=", s.source_id, ", N_ccd=", length(s.iad.t),
@@ -135,7 +142,7 @@ _gep_isT(b) = (b == UInt8('T') || b == UInt8('t') || b == UInt8('1'))
 _gep_f(x) = x === missing ? NaN : Float64(x)
 
 # assemble one source's IADData from the exploded per-CCD transits
-function _gep_build_source(cols, rows_idx)
+function _gep_build_source(cols, rows_idx; transit_ids::Bool = false)
     # Guard against duplicated transit blocks (cf. the Octofitter G23H audit —
     # a user catalog with repeated per-target scan blocks double-counts data).
     # A repeated transit block would double-count that transit's abscissae; keep
@@ -159,6 +166,7 @@ function _gep_build_source(cols, rows_idx)
 
     t_mjd = Float64[]; abscissa = Float64[]; abscissa_err = Float64[]
     psi = Float64[]; plx_fac = Float64[]; pm_fac = Float64[]
+    tid_out = Int64[]
     n_bad = 0                      # usable abscissa, but a non-finite epoch/angle/parallax factor
     for r in rows_idx
         times = cols[:obs_time_tcb][r]
@@ -196,14 +204,16 @@ function _gep_build_source(cols, rows_idx)
             push!(plx_fac,      pAL)
             push!(abscissa,     w)
             push!(abscissa_err, σ)
+            push!(tid_out,      Int64(tids[r]))
         end
     end
     n_bad > 0 && @warn "read_gaia_epoch_votable: dropped $n_bad CCD transit(s) with a " *
                        "usable along-scan abscissa but a non-finite epoch, scan angle or " *
                        "parallax factor (NULL obs_time_bary_corr / scan_pos_angle / " *
                        "parallax_factor_al)."
-    return IADData(; t = t_mjd, abscissa = abscissa, abscissa_err = abscissa_err,
-                   psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac)
+    iad = IADData(; t = t_mjd, abscissa = abscissa, abscissa_err = abscissa_err,
+                  psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac)
+    return transit_ids ? (iad, tid_out) : iad
 end
 
 """
@@ -227,7 +237,7 @@ function read_gaia_epoch_votable(path::Union{AbstractString, AbstractVector{UInt
         idx = findall(==(sid), sids)
         out[Int64(sid)] = GaiaEpochSource(Int64(sid),
             Float64(cols[:ra0][idx[1]]), Float64(cols[:dec0][idx[1]]),
-            Float64(cols[:g_mag][idx[1]]), _gep_build_source(cols, idx))
+            Float64(cols[:g_mag][idx[1]]), _gep_build_source(cols, idx; transit_ids = true))
     end
     return out
 end
@@ -240,7 +250,7 @@ function read_gaia_epoch_votable(path::Union{AbstractString, AbstractVector{UInt
                                     (path isa AbstractString ? path : "the VOTable")))
     return GaiaEpochSource(Int64(source_id),
         Float64(cols[:ra0][idx[1]]), Float64(cols[:dec0][idx[1]]),
-        Float64(cols[:g_mag][idx[1]]), _gep_build_source(cols, idx))
+        Float64(cols[:g_mag][idx[1]]), _gep_build_source(cols, idx; transit_ids = true))
 end
 
 # --- pre-release downloader --------------------------------------------------

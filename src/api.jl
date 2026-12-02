@@ -374,7 +374,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                 "channel `iad` entry: the same transits would be counted twice. Drop the " *
                 "iad entry, give `epoch_astrometry = false`, or name one with `instrument`"))
             d = g.astrometry.iad
-            d, reps = _iad_block_prepare(d, gd, aname)
+            d, reps = _iad_block_prepare(d, gd, aname; transit_id = g.astrometry.transit_id)
             iad_reports === nothing || append!(iad_reports, reps)
             jit = _iad_jitter_flag(get(gd, "jitter", true))
             iad = iad === nothing ? d : merge_iad(iad, d)
@@ -852,10 +852,12 @@ function _iad_bin_flag(x)
 end
 
 # The per-instrument data options of one `iad` / `gaia_dr4` block --
-# `clip_outliers`, `bin_transits`, `clip_transits`, in that order (see
+# `exclude_transits`, `clip_outliers`, `bin_transits`, `clip_transits`, in that order (see
 # `prepare_iad`) -- with every report tagged by the instrument name.
-function _iad_block_prepare(d::IADData, block, name::AbstractString)
-    d, reps = prepare_iad(d;
+function _iad_block_prepare(d::IADData, block, name::AbstractString; transit_id = nothing)
+    ex = _iad_exclude_list(_get(block, :exclude_transits; default = nothing))
+    !isempty(ex) && transit_id === nothing && (transit_id = _iad_block_transit_ids(block))
+    d, reps = prepare_iad(d; exclude = ex, transit_id = transit_id,
         clip_outliers = _iad_clip_nsigma(_get(block, :clip_outliers; default = false)),
         bin = _iad_bin_flag(_get(block, :bin_transits; default = false)),
         clip_transits = _iad_clip_nsigma(_get(block, :clip_transits; default = false);
@@ -864,9 +866,41 @@ function _iad_block_prepare(d::IADData, block, name::AbstractString)
     return d, Any[merge((instrument = String(name),), r) for r in reps]
 end
 
+# `exclude_transits`: absent = none, else a list of integer Gaia transit_ids.
+function _iad_exclude_list(x)
+    x === nothing && return Int64[]
+    x isa AbstractVector || throw(ArgumentError(
+        "iad `exclude_transits` must be a list of Gaia transit_ids, got $(repr(x))"))
+    out = Int64[]
+    for v in x
+        id = v isa Integer && !(v isa Bool) ? Int64(v) :
+             v isa AbstractString ? tryparse(Int64, strip(v)) : nothing
+        id === nothing && throw(ArgumentError(
+            "iad `exclude_transits` entries must be integer transit_ids, got $(repr(v))"))
+        push!(out, id)
+    end
+    return out
+end
+
+# Per-abscissa transit ids of an `iad` block that is Gaia DR4 epoch astrometry
+# (a run_job block with `source_id`, or a typed spec with `catalogue`
+# "gaia_dr4"); read again, from the same file/cache as the data.
+function _iad_block_transit_ids(block)
+    cat = lowercase(String(_get(block, :catalogue; default = "")))
+    (_has(block, :source_id) && !_has(block, :hip_id) && !_has(block, :values) &&
+     (cat == "" || cat in ("gaia_dr4", "gaia_epoch", "dr4"))) || throw(ArgumentError(
+        "`exclude_transits` needs Gaia DR4 epoch astrometry (a block with `source_id`), " *
+        "which carries transit ids"))
+    src = _gaia_dr4_reference_source(_get(block, :source_id);
+                                     path = String(_get(block, :path; default = "")),
+                                     release = String(_get(block, :release; default = "")))
+    return src.transit_id
+end
+
 # Validation of the same three keys, for the config checkers.
 function _iad_block_validate!(errs, block, at)
-    for f in (() -> _iad_clip_nsigma(_get(block, :clip_outliers; default = false)),
+    for f in (() -> _iad_exclude_list(_get(block, :exclude_transits; default = nothing)),
+              () -> _iad_clip_nsigma(_get(block, :clip_outliers; default = false)),
               () -> _iad_bin_flag(_get(block, :bin_transits; default = false)),
               () -> _iad_clip_nsigma(_get(block, :clip_transits; default = false);
                                      key = "clip_transits"))
