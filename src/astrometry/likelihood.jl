@@ -1859,7 +1859,9 @@ function obs_based_log_prior(theta::Theta{T}, data) where {T<:Real}
         M_tot = M_pri + M_sec
         t_anc = planet_time_anchor(theta, k)
         pc = theta.params.config.parametrization
-        Tp = anchor_to_tp(pc.time, t_anc, P_d, e, ω, t_ref, pc.t_ref_c)
+        # On the relAST epochs' MJD, as `_planet_orbit` puts it.
+        Tp = anchor_to_tp(pc.time, t_anc, P_d, e, ω, t_ref, pc.t_ref_c) -
+             astrom_time_offset(t_ref)
 
         e_safe = _anomaly_e(e)       # as `_planet_orbit` clamps it
         sqrt_1me2 = sqrt(1 - e_safe * e_safe)

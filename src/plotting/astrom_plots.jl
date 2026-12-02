@@ -362,7 +362,7 @@ function plot_orbit_skyplane(chains, params, data;
                 try
                     orb, _ = Nereus._planet_orbit(theta, planet_idx,
                                                     M_pri, plx, data.t_ref)
-                    Δra, Δdec, _ = _trace_orbit(orb, data.t_ref, P;
+                    Δra, Δdec, _ = _trace_orbit(orb, astrom_time(data.t_ref), P;
                                                   n_pts = 250)
                     lines!(ax, Δra, Δdec;
                             color = (NEREUS_COLORS.ci, 0.15),
@@ -385,7 +385,7 @@ function plot_orbit_skyplane(chains, params, data;
                 orb_med, _ = Nereus._planet_orbit(theta_med, planet_idx,
                                                     M_pri_med, plx_med,
                                                     data.t_ref)
-                Δra_m, Δdec_m, ts_m = _trace_orbit(orb_med, data.t_ref,
+                Δra_m, Δdec_m, ts_m = _trace_orbit(orb_med, astrom_time(data.t_ref),
                                                      P_med; n_pts = 600)
                 orbit_xspan = maximum(Δra_m) - minimum(Δra_m)
                 orbit_yspan = maximum(Δdec_m) - minimum(Δdec_m)
@@ -401,7 +401,7 @@ function plot_orbit_skyplane(chains, params, data;
                 e_med, _ = planet_e_w(theta_med, planet_idx)
                 tp_med = anchor_to_tp(time_kind, t_anc, P_med, e_med, ω_med, data.t_ref,
                                       params.config.parametrization.t_ref_c)
-                periastron_pos = relastrom_offset(orb_med, tp_med)
+                periastron_pos = relastrom_offset(orb_med, astrom_time(tp_med))
             catch err
                 @warn "Could not trace median orbit" exception=err
             end
@@ -429,7 +429,7 @@ function plot_orbit_skyplane(chains, params, data;
                     Δra_i  = Vector{Float64}(undef, length(t_i))
                     Δdec_i = Vector{Float64}(undef, length(t_i))
                     @inbounds for k in eachindex(t_i)
-                        Δra_i[k], Δdec_i[k] = relastrom_offset(orb_for_obs, t_i[k])
+                        Δra_i[k], Δdec_i[k] = relastrom_offset(orb_for_obs, astrom_time(t_i[k]))
                     end
                     scatter!(ax, Δra_i, Δdec_i;
                               color = t_i .- t_min,
@@ -1106,7 +1106,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             Δra_t  = Vector{Float64}(undef, n_track)
             Δdec_t = Vector{Float64}(undef, n_track)
             @inbounds for (j, t) in enumerate(t_track)
-                r, d = relastrom_offset(orb_med, t)
+                r, d = relastrom_offset(orb_med, astrom_time(t))
                 Δra_t[j]  = r
                 Δdec_t[j] = d
             end
@@ -1122,7 +1122,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             Δra_rv  = Vector{Float64}(undef, length(data.t_rv))
             Δdec_rv = Vector{Float64}(undef, length(data.t_rv))
             @inbounds for (j, t) in enumerate(data.t_rv)
-                r, d = relastrom_offset(orb_med, t)
+                r, d = relastrom_offset(orb_med, astrom_time(t))
                 Δra_rv[j]  = r
                 Δdec_rv[j] = d
             end

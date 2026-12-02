@@ -210,7 +210,7 @@ export
     sesinw_to_ew, esinw_to_ew,
     ew_to_sesinw, ew_to_esinw,
     mo_to_tp, tp_to_mo, tc_to_tp, tp_to_tc, phic_to_tc, tc_to_phic,
-    anchor_to_tp, anchor_to_tc,
+    anchor_to_tp, anchor_to_tc, astrom_time_offset, astrom_time,
     # Transit
     transit_flux, transit_flux_uniform,
     kipping_q_to_u, kipping_u_to_q,
