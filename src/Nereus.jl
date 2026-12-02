@@ -92,6 +92,7 @@ include("progress.jl")          # ProgressBar utility used by every sampler
 include("graceful_stop.jl")     # stop file / wall-clock / interrupt: ending a PT run early with its draws
 include("checkpoint.jl")        # sampler checkpoints: write, read, resume (needs Params, Data, priors)
 include("juliacall_compat.jl") # _is_under_juliacall + @maybe_threaded — gate every Julia threading construct so production workers don't deadlock under the Python GIL
+include("samplers/burnin_check.jl")  # n_burnin against n_steps, up front
 include("samplers/nuts.jl")
 include("samplers/rjmcmc.jl")
 include("samplers/scouts.jl")   # scouted starts for the local samplers (rjmcmc, moms, cold NUTS)

@@ -450,6 +450,7 @@ function sample_nuts(
         "so its values and gradients are wrong away from that point. Leave it " *
         "false: ReverseDiff then records the tape afresh at every point."))
     target_accept = Float64(target_accept)   # JSON may deliver an Int
+    warm_start && _check_burnin("nuts warm start (warm_steps, warm_burnin)", warm_steps, warm_burnin)
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)
     resume && ck_path === nothing && throw(ArgumentError(
         "resume = true needs `checkpoint`, the state file to continue from"))

@@ -3,6 +3,14 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+### Fixed
+
+- **A burn-in that leaves nothing to record is refused up front.** `pt_emcee`, `transdim_pt_emcee`, `pt_whitening`, `ensemble`,
+  `ess` and the NUTS warm start now raise an `ArgumentError` naming the sampler and both values (`n_burnin = 2000` against
+  `n_steps = 1500`, the `pt_emcee` defaults) instead of dying in the summary with `empty data vector`.
+
 ## 0.9.16
 
 ### Added

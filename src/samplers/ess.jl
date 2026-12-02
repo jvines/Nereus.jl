@@ -60,6 +60,9 @@ function sample_ess(
     checkpoint_interval::Real = 900.0,
     resume::Bool = false,
 )
+    n_samples >= 1 || throw(ArgumentError(
+        "ess: n_samples = $n_samples leaves nothing to record (n_burnin = $n_burnin); " *
+        "n_samples counts the draws after the burn-in, so raise it to at least 1"))
     # ESS draws from a Gaussian built from each prior's bounds: it cannot
     # represent the photo-eccentric reparametrization's ρ_circ box, which spans
     # tens of decades (src/density.jl). It samples the same model in ρ★, (e, ω).
