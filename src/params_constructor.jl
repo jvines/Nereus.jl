@@ -355,7 +355,7 @@ function _check_time_priors(priors, max_kplanet::Int, t_ref::Real, t_ref_c::Real
         haskey(priors, nm) || continue
         lo, hi = bounds(priors[nm])
         c = (isfinite(lo) && isfinite(hi)) ? (lo + hi) / 2 :
-            (m = try Float64(Distributions.mean(priors[nm])) catch; NaN end;
+            (m = try Float64(prior_transform(0.5, priors[nm])) catch; NaN end;
              isfinite(m) ? m : isfinite(lo) ? lo : isfinite(hi) ? hi : NaN)
         isfinite(c) || continue
         side(c) == data_full || throw(ArgumentError(

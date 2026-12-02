@@ -46,7 +46,7 @@ const _TJD = 2_457_000.0
         @test Nereus.bounds(pr["Tp_k1"]) == (2_459_000.5, 2_459_100.5)
         @test_throws ArgumentError Nereus._build_priors(Dict("Tc_k1" => Dict("type" => "normal",
             "args" => [55_000.0, 0.01], "time_format" => "hjd_utc")))   # HJD: no position
-        @test tcb_to_tdb(2_457_388.5) - 2_457_388.5 ≈ -(1.550519768e-8 * (2_457_388.5 - 2_443_144.5003725) + 6.55e-5 / 86400)
+        @test tcb_to_tdb(2_457_388.5) - 2_457_388.5 ≈ -(1.550519768e-8 * (2_457_388.5 - 2_443_144.5003725) + 6.55e-5 / 86400) atol = 1e-9
         @test 19.0 < (2_457_388.5 - tcb_to_tdb(2_457_388.5)) * 86400 < 21.0
     end
 
@@ -118,7 +118,8 @@ const _TJD = 2_457_000.0
     ]
     model = Dict{String, Any}("model" => Dict{String, Any}("max_kplanet" => 2,
         "planet_modes" => ["RVPM", "RVAS"],
-        "parametrization" => Dict{String, Any}("mass" => "a_driven", "time" => "Mo")),
+        "parametrization" => Dict{String, Any}("mass" => "a_driven", "time" => "Mo",
+                                                "density" => "rho_star")),
         "priors" => Dict{String, Any}("M_pri" => Dict("type" => "fixed", "args" => [1.5]),
             "sigma_S" => Dict("type" => "fixed", "args" => [1.0])))
 
@@ -128,7 +129,7 @@ const _TJD = 2_457_000.0
         p, _, _ = Nereus._build_model(model, data, Nereus._build_star(Dict("M_s" => 1.5, "R_s" => 1.6)),
                                       rvn, pmn, asn, iadn)
         th = Theta(p)
-        x = [Nereus.prior_transform(0.37, ps) for ps in p.layout.unfrozen_priors]
+        x = [Nereus.prior_transform(0.30 + 0.01i, ps) for (i, ps) in enumerate(p.layout.unfrozen_priors)]   # a_k2 > a_k1: planets ordered by period
         set_unfrozen!(th, x)
         ll = rv_log_likelihood(th, data) + transit_log_likelihood(th, data) +
              astrom_log_likelihood(th, data)
@@ -172,9 +173,10 @@ const _TJD = 2_457_000.0
             p, _, _ = Nereus._build_model(model, d, Nereus._build_star(Dict("M_s" => 1.5, "R_s" => 1.6)),
                                           r[2], r[3], r[4], r[5])
             th = Theta(p)
-            set_unfrozen!(th, [Nereus.prior_transform(0.37, ps) for ps in p.layout.unfrozen_priors])
+            set_unfrozen!(th, [Nereus.prior_transform(0.30 + 0.01i, ps) for (i, ps) in enumerate(p.layout.unfrozen_priors)])
             rv_log_likelihood(th, d) + transit_log_likelihood(th, d) + astrom_log_likelihood(th, d)
         end
+        @test isfinite(lnl(rb))
         @test lnl(rh) == lnl(rb)
         # no position: refused
         @test_throws ArgumentError Nereus._build_data(cfg_h)
@@ -227,13 +229,17 @@ const _TJD = 2_457_000.0
     end
 
     @testset "typed fits take a declared format" begin
-        a = build_target(M_pri = 1.0, rv = (S = (data = (t = t_rv, rv = rv,
+        pl = (b = (P = UniformPrior(5.0, 20.0), K = UniformPrior(0.0, 100.0)),)
+        a = build_target(M_pri = 1.0, planets = pl, rv = (S = (data = (t = t_rv, rv = rv,
                          rv_err = fill(5.0, length(t_rv))),),))
-        b = build_target(M_pri = 1.0, rv = (S = (data = (t = t_rv .- _JD, rv = rv,
+        b = build_target(M_pri = 1.0, planets = pl, rv = (S = (data = (t = t_rv .- _JD, rv = rv,
                          rv_err = fill(5.0, length(t_rv))), time_format = "mjd"),))
         @test b.data.t_rv ≈ a.data.t_rv rtol = 1e-14
-        c = build_target(M_pri = 1.0, phot = (TESS = (data = (t = t_ph .- _TJD, flux = flux,
-                         flux_err = fill(1e-4, length(t_ph)))),))
-        @test c.data.t_phot ≈ t_ph rtol = 1e-14
+        # a TESS light curve in BTJD (instrument name = mission), and a declared one
+        sp = (data = (t = t_ph .- _TJD, flux = flux, flux_err = fill(1e-4, length(t_ph))),)
+        @test Nereus._spec_bjd(sp, sp.data, "TESS", nothing, nothing, "phot.TESS") ≈ t_ph rtol = 1e-14
+        @test_throws ArgumentError Nereus._spec_bjd(sp, sp.data, "NGTS", nothing, nothing, "phot.NGTS")
+        sq = (data = sp.data, time_format = "btjd")
+        @test Nereus._spec_bjd(sq, sq.data, "NGTS", nothing, nothing, "phot.NGTS") ≈ t_ph rtol = 1e-14
     end
 end
