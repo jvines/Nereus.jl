@@ -3,6 +3,20 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+### Added (Gaia DR4)
+
+- **`bin_transits` and `clip_transits` on `gaia_dr4` and `iad` blocks** (both opt-in). `bin_transits: true` replaces the
+  CCD abscissae of each field-of-view transit by one inverse-variance-weighted abscissa, error `1/sqrt(Σ 1/σ²)`, at the
+  weighted-mean time, scan angle, parallax and proper-motion factors, so the model is evaluated where the binned
+  abscissa sits; the along-scan jitter then acts per transit. `clip_transits: true` (5σ, or a number) drops whole
+  transits whose mean abscissa deviates from an iterated no-orbit five-parameter solution by more than that many
+  robust (1.4826·MAD) σ; on unbinned data every CCD of the transit goes. Order: `clip_outliers` (CCDs within a
+  transit), then `bin_transits`, then `clip_transits`. Every step is logged and recorded in `summary.json`
+  `iad_outliers` (`step`; CCDs in / transits out; each dropped transit's epoch, residual and z). Julia API:
+  `bin_transits`, `clip_outlier_transits`, `prepare_iad`.
+
 ## 0.9.17
 
 ### Fixed (Gaia DR4)
