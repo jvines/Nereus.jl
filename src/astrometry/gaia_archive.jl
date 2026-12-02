@@ -880,6 +880,9 @@ function _gaia_has_rows(w::Symbol, bytes::Vector{UInt8}, sid::Integer)
     for t in _gaia_tables(bytes)
         haskey(t, col) || continue
         s = _vocol(t, "source_id", nothing)
+        # the released DataLink product holds source_id as a table PARAM
+        p = tryparse(Int64, strip(get(t.params, "source_id", "")))
+        s === nothing && p !== nothing && (p == sid ? (t.nrows > 0 && return true) : continue)
         (s === nothing ? t.nrows > 0 : any(x -> x !== missing && Int64(x) == sid, s)) &&
             return true
     end
@@ -897,6 +900,7 @@ function _gaia_file_kind(f::AbstractString)
     b = basename(f)
     b = replace(b, r"(\.(xml|vot|votable|fits|csv|ecsv|zip|gz|bin))+$"i => "")
     b = replace(b, r"_[0-9a-f]{16}$" => "")              # research downloader link key
+    b = replace(b, r"[-_]Gaia[_ ]?DR\d+[_ ]\d+$"i => "")   # archive name: <TYPE>-Gaia_DR4_<sid>
     b = replace(b, r"_\d+-\d+$" => "")                   # ESA bulk HEALPix range
     # CamelCase bulk names (EpochAstrometry, RvsEpochParametersSingle) -> words
     b = replace(b, r"([a-z0-9])([A-Z])" => s"\1_\2")
@@ -1027,11 +1031,29 @@ _rv_f(x) = (x === missing || x === nothing) ? NaN : Float64(x)
 Single-lined Gaia DR4 epoch radial velocities (`rvs_epoch_parameters_single`)
 from a VOTable (`src` a path or the bytes), as an RV series for the fit:
 
-- `bjd`: `obs_time_rv` (days from JD 2455197.5, TCB) plus `obs_time_bary_corr`
-  (ns; the data model says it is added to move the time from Gaia to the
-  barycentre), converted from TCB to TDB -- BJD_TDB like every other RV series;
+- `bjd`: `obs_time_rv` (days from JD 2455197.5 = 2010-01-01T00:00 TCB),
+  converted from TCB to TDB -- BJD_TDB like every other RV series.
+  `obs_time_rv` is ALREADY barycentric: Gaia DR4 documentation, section 25.18.2
+  (`rvs_epoch_parameters_single`), "the mean barycentric time over the CCDs
+  used to obtain radial_velocity, expressed in Barycentric Julian Date (BJD) in
+  TCB"; `obs_time_bary_corr` is the Roemer correction that was used to compute
+  it ("The corrected observing times are used to compute obs_time_rv"), so it
+  is not added again. (Checked on the released products: for transits seen by
+  both instruments, obs_time_rv minus the astrometry's barycentric time,
+  obs_time_tcb + its obs_time_bary_corr, is a constant +59 s -- the AF to RVS
+  crossing -- while adding obs_time_bary_corr again shifts it by up to +-6 min.)
 - `rv`, `rv_err`: `radial_velocity`, `radial_velocity_error` in m/s (the
-  archive serves km/s). The barycentric RVs are absolute; the instrument's own
+  archive serves km/s). `radial_velocity` is the final, barycentric velocity;
+  `rv_systematic_corr` is NOT applied by the reader: section 25.18.2 describes
+  it as "The correction applied to the radial velocity ... a correction applied
+  in the spectroscopic pipeline to account for systematic errors. This
+  correction is used to shift the wavelength grid of the CCD spectra" (see
+  section 6.4.8.6), i.e. it is already in `radial_velocity` and the column only
+  records it. `radial_velocity_error` is the error "including a correction to
+  mitigate the original known underestimation" (section 6.4.8.7);
+  `raw_radial_velocity_error` is its uncorrected version and
+  `radial_velocity_mc_error` a table-interpolated Monte Carlo estimate, so
+  `radial_velocity_error` is used. The RVs are absolute; the instrument's own
   offset absorbs the zero point.
 
 Kept: rows of `source_id` with `rv_validity_flag = true` (when the column is
@@ -1050,12 +1072,13 @@ function read_gaia_epoch_rv(src, source_id::Integer; drop_rv_outliers::Bool = fa
     nrows = 0; ninv = 0; nout = 0
     for t in tabs
         n = t.nrows
-        sids = _vocol(t, "source_id", fill(missing, n))
+        # the released DataLink product holds source_id as a table PARAM
+        psid = tryparse(Int64, strip(get(t.params, "source_id", "")))
+        sids = _vocol(t, "source_id", fill(psid === nothing ? missing : psid, n))
         v    = _vocol(t, "radial_velocity")
         e    = _vocol(t, "radial_velocity_error", fill(NaN, n))
         tt   = _vocol(t, "obs_time_rv", nothing)
         tt === nothing && throw(ArgumentError("epoch-RV table has no obs_time_rv column"))
-        bc   = _vocol(t, "obs_time_bary_corr", fill(0, n))
         val  = _vocol(t, "rv_validity_flag", fill(true, n))
         ost  = _vocol(t, "outlier_status", fill(missing, n))
         tr   = _vocol(t, "transit_id", collect(Any, 1:n))
@@ -1063,7 +1086,7 @@ function read_gaia_epoch_rv(src, source_id::Integer; drop_rv_outliers::Bool = fa
             (sids[i] === missing || Int64(sids[i]) == source_id) || continue
             nrows += 1
             ok = val[i] === true && isfinite(_rv_f(v[i])) && _rv_f(e[i]) > 0 &&
-                 isfinite(_rv_f(tt[i])) && isfinite(_rv_f(bc[i]))
+                 isfinite(_rv_f(tt[i]))
             ok || (ninv += 1; continue)
             if drop_rv_outliers && ost[i] !== missing && Int(ost[i]) > 0 && isodd(Int(ost[i]))
                 nout += 1; continue
@@ -1071,7 +1094,7 @@ function read_gaia_epoch_rv(src, source_id::Integer; drop_rv_outliers::Bool = fa
             id = tr[i] === missing ? Int64(-i) : Int64(tr[i])
             id in seen && continue
             push!(seen, id)
-            jd_tcb = _GAIA_TIME_ORIGIN_JD + _rv_f(tt[i]) + _rv_f(bc[i]) * 1e-9 / 86400.0
+            jd_tcb = _GAIA_TIME_ORIGIN_JD + _rv_f(tt[i])   # already barycentric (see above)
             push!(bjd, _tcb_to_tdb_jd(jd_tcb))
             push!(rv, 1000.0 * _rv_f(v[i]))
             push!(err, 1000.0 * _rv_f(e[i]))
