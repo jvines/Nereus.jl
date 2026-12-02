@@ -840,7 +840,8 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
         gblock = _get(data_cfg, :gaia_dr4)
         gaia_dr4 = _fetch_gaia_dr4_block(gblock)
         if gaia_dr4.rv !== nothing
-            inst_names_rv = _append_rv_series!(kw, inst_names_rv, gaia_dr4.rv.bjd,
+            inst_names_rv = _append_rv_series!(kw, inst_names_rv,
+                _gaia_rv_times(gaia_dr4.rv.bjd, get(kw, :t_rv, Float64[])),
                 gaia_dr4.rv.rv, gaia_dr4.rv.rv_err,
                 String(_get(gblock, :rv_instrument; default = "GAIA_RVS")))
         end
@@ -1452,6 +1453,22 @@ function _fetch_gaia_dr4_block(g)
     prov = ep.provenance
     astro === nothing && delete!(prov, "n_ccd")
     return GaiaDR4Epoch(ep.source_id, ep.dr3_source_id, astro, rv, prov)
+end
+
+"""
+    _gaia_rv_times(bjd, other_t) -> Vector{Float64}
+
+The Gaia DR4 epoch-RV times on the fit's time base. They are read as BJD_TDB,
+but the intermediate astrometry (Hipparcos and Gaia) is in MJD and the orbit
+shares one `tp` across channels, so the Gaia RVs go to MJD (BJD - 2400000.5)
+unless the other RV series are in full (B)JD (median above 2e6), in which
+case they stay in BJD alongside them.
+"""
+function _gaia_rv_times(bjd, other_t)
+    t = collect(Float64, bjd)
+    ot = filter(isfinite, collect(Float64, other_t))
+    (!isempty(ot) && median(ot) > 2.0e6) && return t
+    return t .- 2_400_000.5
 end
 
 # Append one RV instrument's series to the RV arrays collected so far (or start

@@ -5,6 +5,13 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.17
 
+### Fixed (Gaia DR4)
+
+- **Gaia DR4 epoch RVs on the fit's time base.** They were added in BJD_TDB while the intermediate astrometry is in MJD,
+  so a fit with both (the `data.gaia_dr4` default) put the two channels 2,400,000.5 d apart under one `tp`. They now
+  go to MJD unless the other RV series are in full BJD. Typed fits: Gaia RVs beside an RV channel that reads
+  `indicator_cols` carry NaN indicators, and an RV-only `fit_joint` gets the K-driven default planet block.
+
 ### Fixed
 
 - **A burn-in that leaves nothing to record is refused up front.** `pt_emcee`, `transdim_pt_emcee`, `pt_whitening`, `ensemble`,
