@@ -229,9 +229,26 @@ function Params(;
         Data(; t_rv=[0.0, 1000.0], rv=[-100.0, 100.0], rv_err=[1.0, 1.0])
     defaults = default_priors(config, data_for_priors; gaia_plx)
 
+    # The astrometric system slots a model without an astrometric planet does
+    # not have (`needs_plx_slot`): M_pri always, plx unless intermediate
+    # astrometry is fitted. A K = 0 config made from a K = 1 one by changing
+    # max_kplanet and planet_modes alone still carries their priors; they act
+    # on nothing here (M_pri only scales a reflex), so they are dropped, not
+    # refused.
+    no_slot = String[]
+    if !any(has_as(m) for m in modes_vec)
+        push!(no_slot, "M_pri")
+        needs_plx_slot(config, data) || push!(no_slot, "plx")
+    end
+
     # User overrides take precedence
     if priors !== nothing
         for (k, v) in priors
+            if k in no_slot
+                @info "No astrometric planet: the `$k` prior is ignored (nothing in " *
+                      "this model reads it)"
+                continue
+            end
             # Under γ-marginalization the offset is integrated out, not sampled,
             # so there is nothing for a prior on it to act on. Accepting one
             # unfroze the slot: the sampler then walked a dimension the
