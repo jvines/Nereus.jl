@@ -14,6 +14,18 @@ git history (`git log --first-parent develop`).
   #882255, #117733, #332288, #999933, #44AA99, #661100, #DDCC77, #888888 (`CLASSICAL_INST_COLORS`);
   past 16 the colors wrap and the marker still differs. The default `:cool` is unchanged.
 
+### Fixed
+
+- **pt_emcee: tempered evidence taken while the middle rungs were still settling.** `convergence_stop` ended a
+  run as soon as the β = 1 chain passed R-hat, and the evidence sums then held only the steps recorded until
+  then, while the rungs at β ≈ 0.1-0.3 were still climbing into the mode. On HD 32564 (HARPS, five Keplerians,
+  39 rungs to β = 0) the run stopped after 2250 recorded steps with H+ −463.4 and SS+ −463.1 against bridge
+  −458.45; the same run with 40000 recorded steps gives H+ −457.7 and SS+ −457.4. The run now keeps H+ from the
+  first and the second half of the recorded steps (`evidence.halves`); when they differ by more than
+  `TEMPERED_SETTLE_TOL` (1 in ln Z) the tempered stack is not quoted (`tempered_check` says why: −464.3 then
+  −462.5 on that run, 0.2 apart on the long one), and on a ladder that reaches β = 0 `convergence_stop` keeps
+  running until the halves agree.
+
 ## 0.9.15
 
 ### Added
