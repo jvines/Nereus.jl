@@ -10,6 +10,8 @@ using Nereus
 using Nereus: propose_planet_birth, propose_planet_death, JointInformedBirth,
                TransDimState, Theta, reset_transdim_caches!
 
+r_k(r) = r.chains[:n_planets].data
+
 function _speed_setup(max_k = 2)
     rng = MersenneTwister(5)
     t_rv = collect(0.0:1.0:120.0)
@@ -60,4 +62,26 @@ end
         @test lq_cached == lq_fresh
         @test isfinite(lq_cached)
     end
+end
+
+@testset "trans-dim chain is unchanged by the spawned BLS" begin
+    # Same seed, serial vs spawned period scans: per-task RNGs and the
+    # serial-order argmax make the whole chain, hence the posterior on the number
+    # of planets and on every parameter, identical (not merely within MC error).
+    params, data = _speed_setup()
+    kw = (td = TransDimConfig(max_kplanet = 2), n_temps = 4, n_walkers = 16,
+          n_burnin = 30, n_steps = 60, seed = 11, show_progress = false,
+          prune_stranded = false)
+    res = Dict{Bool, Any}()
+    for sp in (false, true)
+        Nereus._BLS_SPAWN[] = sp
+        reset_transdim_caches!()
+        tg = Nereus.NereusTarget(params, data)
+        res[sp] = sample_transdim_pt_emcee(tg, data; kw...)
+    end
+    Nereus._BLS_SPAWN[] = true
+    cube(r) = r.chains.value.data
+    @test cube(res[false]) == cube(res[true])
+    k = vec(r_k(res[true]))
+    @test any(>(0), k)   # the chain did visit planet models
 end
