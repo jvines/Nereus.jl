@@ -55,7 +55,7 @@ const _Mk = Nereus.CairoMakie.Makie
                                             target.data.t_ref)
     # The figure's projection is the likelihood's own fit through the window
     # (`_dr_reflex_pm` → `_catalogue_epoch`); `nothing` fits every transit.
-    want(win, ep) = Nereus._dr_reflex_pm(orbs, Ms, gost, win, jyear_to_mjd(ep))
+    want(win, ep) = Nereus._dr_reflex_pm(orbs, Ms, target.data.gost, win, mjd_to_bjd(jyear_to_mjd(ep)))   # Data holds BJD
     dr2  = want(Nereus.GAIA_DR2_WINDOW, 2015.5)
     dr3  = want(Nereus.GAIA_DR3_WINDOW, 2016.0)
     full = want(nothing, 2016.0)
@@ -69,7 +69,7 @@ const _Mk = Nereus.CairoMakie.Makie
     # a projection is the one single-point scatter at its release's epoch
     proj(ax, ep) = only(p for p in ax.scene.plots
                         if p isa _Mk.Scatter && length(p[1][]) == 1 &&
-                           abs(p[1][][1][1] - jyear_to_mjd(ep)) < 0.5)
+                           abs(p[1][][1][1] - mjd_to_bjd(jyear_to_mjd(ep))) < 0.5)
     for (ax, comp) in zip(axes, (1, 2)), (val, ep) in ((dr2, 2015.5), (dr3, 2016.0))
         y = proj(ax, ep)[1][][1][2]
         @test y ≈ val[comp] atol = 1e-4 * (1 + abs(val[comp]))

@@ -15,17 +15,20 @@ using Random: MersenneTwister
 
 const _HE_NRV = 30
 const _HE_NPH = 6000
-const _HE_P, _HE_TC = 3.11, 1.2
+const _HE_T0 = 2_460_000.0   # full BJD_TDB epoch
+const _HE_P, _HE_TC = 3.11, _HE_T0 + 1.2
 
 function _he_target(; rv_noise::Bool = false)
     rng = MersenneTwister(17)
     t_rv = sort!(60 .* rand(rng, _HE_NRV))
-    rv = 30.0 .* sin.(2π .* (t_rv .- _HE_TC) ./ _HE_P) .+ 2.0 .* randn(rng, _HE_NRV)
-    t_ph = collect(range(0.0, 20.0; length = _HE_NPH))
-    ph = @. abs(mod(t_ph - _HE_TC + _HE_P / 2, _HE_P) - _HE_P / 2)
+    rv = 30.0 .* sin.(2π .* (t_rv .- 1.2) ./ _HE_P) .+ 2.0 .* randn(rng, _HE_NRV)
+    t_ph_rel = collect(range(0.0, 20.0; length = _HE_NPH))
+    ph = @. abs(mod(t_ph_rel - 1.2 + _HE_P / 2, _HE_P) - _HE_P / 2)
+    t_ph = _HE_T0 .+ t_ph_rel
+    t_rv = _HE_T0 .+ t_rv
     flux = 1.0 .+ 3e-4 .* randn(rng, _HE_NPH); flux[ph .< 0.05] .-= 0.006
     return build_target(
-        planets = (b = (P = UniformPrior(3.0, 3.2), Tc = UniformPrior(1.1, 1.3),
+        planets = (b = (P = UniformPrior(3.0, 3.2), Tc = UniformPrior(_HE_T0 + 1.1, _HE_T0 + 1.3),
                         K = UniformPrior(5.0, 60.0), b = UniformPrior(0.0, 0.9),
                         rr = UniformPrior(0.02, 0.15), sesinw = UniformPrior(-1.0, 1.0),
                         secosw = UniformPrior(-1.0, 1.0)),),

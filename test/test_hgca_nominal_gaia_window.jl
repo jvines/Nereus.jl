@@ -61,7 +61,7 @@ end
                     sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
                     corr_pmra_pmdec = (0.2, -0.1, 0.3),
                     plx = 50.0, plx_err = 0.05, hip_id = 85653)
-    mk() = Data(t_rv = [58000.0, 58100.0, 58200.0], rv = [0.0, 1.0, 2.0],
+    mk() = Data(t_rv = [58000.0, 58100.0, 58200.0] .+ 2_400_000.5, rv = [0.0, 1.0, 2.0],
                 rv_err = [1.0, 1.0, 1.0], hgca = hgca)
     @test_logs (:info, r"NOMINAL") match_mode = :any mk()
 end

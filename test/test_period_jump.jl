@@ -27,9 +27,10 @@ using Nereus: period_jump_plan, informed_init_plan, _period_jump_refresh!,
 # One planet sampled about nightly: P = 1.9 d and its daily alias 1/(1 − 1/1.9)
 # = 2.111 d fit almost equally well; the 0.008 d jitter in the epochs breaks the
 # tie mildly, so both modes carry mass.
+const _PJ_OFF = 2_460_000.0          # full BJD_TDB; phases are those of the relative grid
 const _PJA_T, _PJA_RV = let rng = MersenneTwister(11)
-    t = Float64.(0:39) .+ 0.008 .* randn(rng, 40)
-    t, 6.0 .* cos.(2π .* t ./ 1.9 .+ 0.7) .+ 2.0 .* randn(rng, 40)
+    t = _PJ_OFF .+ Float64.(0:39) .+ 0.008 .* randn(rng, 40)
+    t, 6.0 .* cos.(2π .* (t .- _PJ_OFF) ./ 1.9 .+ 0.7) .+ 2.0 .* randn(rng, 40)
 end
 _pja_target() = build_target(;
     planets = (b = (P = LogUniformPrior(1.6, 2.6), K = LogUniformPrior(0.5, 30.0),
@@ -39,8 +40,8 @@ _pja_target() = build_target(;
 
 # Two planets: a strong one and a weak one well away from it.
 const _PJ2_T, _PJ2_RV = let rng = MersenneTwister(3)
-    t = sort!(300 .* rand(rng, 80))
-    t, 30.0 .* sin.(2π .* t ./ 3.1) .+ 9.0 .* sin.(2π .* t ./ 17.3 .+ 1.0) .+
+    t = _PJ_OFF .+ sort!(300 .* rand(rng, 80))
+    t, 30.0 .* sin.(2π .* (t .- _PJ_OFF) ./ 3.1) .+ 9.0 .* sin.(2π .* (t .- _PJ_OFF) ./ 17.3 .+ 1.0) .+
        1.5 .* randn(rng, 80)
 end
 _pj2_target() = build_target(;

@@ -12,8 +12,8 @@ using Nereus
 using Statistics: mean
 
 @testset "per-instrument photometric trend" begin
-    tS = collect(range(0.0, 1000.0; length = 400))        # survey, 1000-d baseline
-    tN = collect(range(500.0, 500.25; length = 60))        # one ground-based night
+    tS = 2_460_000.0 .+ collect(range(0.0, 1000.0; length = 400))        # survey, 1000-d baseline
+    tN = 2_460_000.0 .+ collect(range(500.0, 500.25; length = 60))        # one ground-based night
     slope = 0.02                                           # flux per day on the night
     fN = 1.0 .+ slope .* (tN .- mean(tN))
     data = Data(; t_phot = vcat(tS, tN), flux = vcat(ones(length(tS)), fN),

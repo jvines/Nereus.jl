@@ -23,9 +23,11 @@ using Statistics
 
 Random.seed!(20261115)
 const _BE_N = 60
-const _BE_T = sort!(400 .* rand(_BE_N))
-const _BE_RV = 40.0 .* sin.(2π .* _BE_T ./ 4.23) .+
-               10.0 .* sin.(2π .* _BE_T ./ 4.40 .+ 1.0) .+ 1.5 .* randn(_BE_N)
+const _BE_T0 = 2_460_000.0   # full BJD_TDB; the phases run on the relative grid
+const _BE_TR = sort!(400 .* rand(_BE_N))
+const _BE_T = _BE_T0 .+ _BE_TR
+const _BE_RV = 40.0 .* sin.(2π .* _BE_TR ./ 4.23) .+
+               10.0 .* sin.(2π .* _BE_TR ./ 4.40 .+ 1.0) .+ 1.5 .* randn(_BE_N)
 const _BE_P1, _BE_P2 = 4.23, 4.40
 
 _be_target(Plo = 4.0, Phi = 4.6) = build_target(

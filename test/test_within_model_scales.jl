@@ -17,9 +17,10 @@ using Nereus: ActivityDecorrelation, Data, InstrumentConfig, NereusTarget, Noise
 
 Random.seed!(23)
 const _WM_N = 40
-const _WM_T = sort!(60 .* rand(_WM_N))
+const _WM_T0 = 2_460_000.0                        # full BJD_TDB; phases measured from here
+const _WM_T = _WM_T0 .+ sort!(60 .* rand(_WM_N))
 const _WM_ERR = 1.5
-const _WM_RV = 5.0 .* sin.(2π .* _WM_T ./ 7.3) .+ _WM_ERR .* randn(_WM_N)
+const _WM_RV = 5.0 .* sin.(2π .* (_WM_T .- _WM_T0) ./ 7.3) .+ _WM_ERR .* randn(_WM_N)
 
 # One circular planet whose K carries the default-shaped ModJeffreys prior.
 _wm_target() = build_target(;
@@ -62,9 +63,10 @@ end
     # density shifted by log p_inc, and the chains differed.
     rng = MersenneTwister(20261111)
     n = 60
-    t = sort(rand(rng, n)) .* 70.0
-    act = sin.(2π .* t ./ 8.0)
-    rv = act .+ 4.0 .* sin.(2π .* t ./ 7.3) .+ 1.5 .* randn(rng, n)
+    t0 = 2_460_000.0                              # full BJD_TDB; phases measured from here
+    t = t0 .+ sort(rand(rng, n)) .* 70.0
+    act = sin.(2π .* (t .- t0) ./ 8.0)
+    rv = act .+ 4.0 .* sin.(2π .* (t .- t0) ./ 7.3) .+ 1.5 .* randn(rng, n)
     data = Data(t_rv = t, rv = rv, rv_err = fill(1.5, n), rv_inst = ones(Int, n),
                 indicators = Dict("bis" => act .+ 2.0 .* randn(rng, n),
                                   "bis2" => act .+ 2.0 .* randn(rng, n)),

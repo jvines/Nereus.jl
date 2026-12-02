@@ -37,7 +37,7 @@ function _ss_target(; unconstrained)
         return NereusTarget(p, d; unconstrained)
     end
     rng = MersenneTwister(42)
-    t = sort(55000 .+ 200 .* rand(rng, 60))
+    t = sort(2_455_000.0 .+ 200 .* rand(rng, 60))      # full BJD_TDB
     tg0 = build(t, zeros(60))
     th = Theta{Float64}(tg0.params)
     for (nm, v) in ("P_k1" => 12.3, "K_k1" => 25.0, "ecc_k1" => 0.3, "w_k1" => π - 0.03,

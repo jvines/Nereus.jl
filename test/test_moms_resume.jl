@@ -17,7 +17,7 @@ using Nereus: ActivityDecorrelation, Data, InstrumentConfig, NereusTarget, Noise
 
 Random.seed!(11)
 const _MR_N = 50
-const _MR_T = sort!(300 .* rand(_MR_N))
+const _MR_T = 2_460_000.0 .+ sort!(300 .* rand(_MR_N))
 const _MR_ERR = 1.5 .* randn(_MR_N)
 
 # Two same-mode slots, so births permute and the two Mo share a window. Tight
@@ -119,8 +119,8 @@ end
         # the noise birth, death and within-group swap carry the state.
         rng = MersenneTwister(20260810)
         n = 60
-        t = sort(rand(rng, n)) .* 70.0
-        act = sin.(2π .* t ./ 8.0)   # weak: neither model is certain, so they toggle
+        t = 2_460_000.0 .+ sort(rand(rng, n)) .* 70.0
+        act = sin.(2π .* (t .- 2_460_000.0) ./ 8.0)   # weak: neither model is certain, so they toggle
         data = Data(t_rv = t, rv = act .+ 1.5 .* randn(rng, n), rv_err = fill(1.5, n),
                     rv_inst = ones(Int, n),
                     indicators = Dict("bis" => act .+ 2.0 .* randn(rng, n),
@@ -248,7 +248,7 @@ end
         # it skips is the case that matters; from 1.13 it reads them all, and any
         # middle element will do. The `data` field of `run_fingerprint` reads
         # every element, so it sees the change either way.
-        let n = 9000, t = collect(range(0.0, 300.0; length = n)),
+        let n = 9000, t = collect(range(2_460_000.0, 2_460_300.0; length = n)),
             rv0 = 10.0 .* randn(MersenneTwister(3), n)
             bumped(i) = (r = copy(rv0); r[i] += 1.0; r)
             i = something(findfirst(i -> hash(bumped(i)) == hash(rv0), 1:n), n ÷ 2)

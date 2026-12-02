@@ -11,7 +11,7 @@ using CairoMakie
     rng = MersenneTwister(5)
     tg = build_target(planets = (b = (P = LogUniformPrior(4.0, 4.5),
                                       K = LogUniformPrior(10.0, 90.0)),),
-        rv = (SIM = (data = (t = collect(1.0:30.0), rv = randn(rng, 30),
+        rv = (SIM = (data = (t = 2_460_000.0 .+ collect(1.0:30.0), rv = randn(rng, 30),
                              rv_err = fill(1.5, 30)),
                      sigma = LogUniformPrior(0.5, 10.0)),))
     nm = tg.params.layout.unfrozen_names

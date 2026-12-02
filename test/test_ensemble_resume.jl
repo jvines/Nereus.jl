@@ -13,8 +13,9 @@ using Random
 
 Random.seed!(7)
 const _ES_N = 60
-const _ES_T = sort!(400 .* rand(_ES_N))
-const _ES_RV = 40.0 .* sin.(2π .* _ES_T ./ 4.23) .+ 1.5 .* randn(_ES_N)
+const _ES_T0 = sort!(400 .* rand(_ES_N))
+const _ES_T = _ES_T0 .+ 2_460_000.0   # full BJD_TDB
+const _ES_RV = 40.0 .* sin.(2π .* _ES_T0 ./ 4.23) .+ 1.5 .* randn(_ES_N)
 
 _es_target(rv = _ES_RV) = build_target(
     planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),

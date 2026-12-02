@@ -23,8 +23,9 @@ using Serialization
 
 Random.seed!(11)
 const _TR_N = 60
-const _TR_T = sort!(300 .* rand(_TR_N))
-const _TR_RV = 25.0 .* sin.(2π .* _TR_T ./ 6.1) .+ 12.0 .* sin.(2π .* _TR_T ./ 17.3) .+
+const _TR_T0 = 2_460_000.0
+const _TR_T = sort!(_TR_T0 .+ 300 .* rand(_TR_N))
+const _TR_RV = 25.0 .* sin.(2π .* (_TR_T .- _TR_T0) ./ 6.1) .+ 12.0 .* sin.(2π .* (_TR_T .- _TR_T0) ./ 17.3) .+
                1.5 .* randn(_TR_N)
 
 # A fresh target per run: the re-cut moves circular windows on the target itself.
@@ -107,9 +108,10 @@ end
 @testset "transdim_pt_emcee resume with a noise menu" begin
     rng = MersenneTwister(20261002)
     N = 50
-    t = sort(rand(rng, N)) .* 70.0
-    act = 5.0 .* sin.(2π .* t ./ 8.0)
-    rv = act .+ 12.0 .* sin.(2π .* t ./ 3.3) .+ 1.5 .* randn(rng, N)
+    T0 = 2_460_000.0
+    t = T0 .+ sort(rand(rng, N)) .* 70.0
+    act = 5.0 .* sin.(2π .* (t .- T0) ./ 8.0)
+    rv = act .+ 12.0 .* sin.(2π .* (t .- T0) ./ 3.3) .+ 1.5 .* randn(rng, N)
     data = Data(t_rv = t, rv = rv, rv_err = fill(1.5, N), rv_inst = ones(Int, N),
                 indicators = Dict("bis" => act .+ 2.0 .* randn(rng, N),
                                   "bis2" => act .+ 2.0 .* randn(rng, N)),

@@ -151,7 +151,7 @@ end
     # draws within 0.5° of a wall, at Mo = 2.0° ± 1.5°.
     err = 10.0
     t, rv = let r = MersenneTwister(7)
-        t = sort!(100 .* rand(r, _NR_N))
+        t = 2_460_000.0 .+ sort!(100 .* rand(r, _NR_N))
         t, [Nereus.rv_keplerian(ti, 4.23, 40.0, 0.0, 0.0, 0.0, median(t)) for ti in t] .+
            err .* randn(r, _NR_N)
     end

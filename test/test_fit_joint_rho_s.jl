@@ -7,11 +7,12 @@ using Statistics: median, mean
 
 @testset "fit_joint: use_rho_s" begin
     P = 3.0
-    tr = collect(range(0.0, 6.0; length = 240))
-    ph = mod.(tr .+ 0.5P, P) .- 0.5P
+    T0 = 2_460_000.0                              # full BJD_TDB
+    tr = T0 .+ collect(range(0.0, 6.0; length = 240))
+    ph = mod.(tr .- T0 .+ 0.5P, P) .- 0.5P
     flux = [abs(x) < 0.07 ? 0.99 : 1.0 for x in ph] .+ 2e-4 .* randn(MersenneTwister(1), 240)
     rvch = Dict("source" => "RV", "data" => Dict("A" => (
-        t = collect(0.0:0.7:6.0), rv = 20.0 .* sin.(2π .* collect(0.0:0.7:6.0) ./ P),
+        t = T0 .+ collect(0.0:0.7:6.0), rv = 20.0 .* sin.(2π .* collect(0.0:0.7:6.0) ./ P),
         rv_err = fill(2.0, 9))))
     phch = Dict("source" => "PM", "data" => Dict("T" => (
         t = tr, flux = flux, flux_err = fill(2e-4, 240))))
@@ -35,7 +36,7 @@ using Statistics: median, mean
 
     @testset "it needs a transit channel" begin
         rv2 = Dict("source" => "RV", "data" => Dict("B" => (
-            t = [0.0, 1.0, 2.0], rv = [1.0, 2.0, 3.0], rv_err = [1.0, 1.0, 1.0])))
+            t = T0 .+ [0.0, 1.0, 2.0], rv = [1.0, 2.0, 3.0], rv_err = [1.0, 1.0, 1.0])))
         err = try fit_joint(rvch, rv2; planets = planets, use_rho_s = true)
               catch e; e end
         @test err isa ArgumentError
@@ -62,8 +63,9 @@ end
 
 @testset "fit_transit: use_rho_s" begin
     P = 3.0
-    tr = collect(range(0.0, 6.0; length = 240))
-    ph = mod.(tr .+ 0.5P, P) .- 0.5P
+    T0 = 2_460_000.0                              # full BJD_TDB
+    tr = T0 .+ collect(range(0.0, 6.0; length = 240))
+    ph = mod.(tr .- T0 .+ 0.5P, P) .- 0.5P
     flux = [abs(x) < 0.07 ? 0.99 : 1.0 for x in ph] .+ 2e-4 .* randn(MersenneTwister(1), 240)
     phot = Dict("T" => (t = tr, flux = flux, flux_err = fill(2e-4, 240)))
     pri = Dict{String,PriorSpec}("P_k1" => UniformPrior(2.9, 3.1),
@@ -90,8 +92,9 @@ end
 # `supersample` were carried by the channel and never read.
 @testset "transit channel options" begin
     P = 3.0
-    tr = collect(range(0.0, 9.0; length = 430))            # 30-min cadence
-    ph = mod.(tr .+ 0.5P, P) .- 0.5P
+    T0 = 2_460_000.0                                       # full BJD_TDB
+    tr = T0 .+ collect(range(0.0, 9.0; length = 430))      # 30-min cadence
+    ph = mod.(tr .- T0 .+ 0.5P, P) .- 0.5P
     flux = [abs(x) < 0.08 ? 0.985 : 1.0 for x in ph]
     chan(; kw...) = Dict{String,Any}("source" => "PM", "data" => Dict("T" => (
         t = tr, flux = flux, flux_err = fill(3e-4, length(tr)))), (String(k) => v for (k, v) in kw)...)

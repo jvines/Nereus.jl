@@ -31,8 +31,9 @@ _anr_un(a, b) = Dict{String, Any}("type" => "UniformPrior", "args" => [a, b])
 
 # A GD-only transit (the template of test_gravity_darkening.jl), i★ and λ free.
 function _anr_gd(; flux = nothing, extra = Dict{String, Any}(), mode = "PM_GD")
-    P, Tc, rp, b, aRs, n = 2.827969, 0.0, 0.116, 0.75, 6.815, 301
-    t = collect(range(Tc - 0.09, Tc + 0.09; length = n))
+    P, Tc, rp, b, aRs, n = 2.827969, 2_460_000.0, 0.116, 0.75, 6.815, 301
+    # offsets are multiples of 2^-20 d: exact at 2.46e6, grid symmetric about Tc
+    t = Tc .+ round.(range(-0.09, 0.09; length = n) .* 2^20) ./ 2^20
     priors = Dict{String, Any}(
         "P_k1" => _ANR_FX(P), "Tc_k1" => _ANR_FX(Tc), "b_k1" => _ANR_FX(b),
         "rr_k1" => _ANR_FX(rp), "sesinw_k1" => _ANR_FX(0.0), "secosw_k1" => _ANR_FX(0.0),
@@ -77,7 +78,7 @@ function _anr_ew(; ω = π - 0.03, Mo = 0.02, wprior = _anr_un(-π, π))
         return NereusTarget(p, d)
     end
     rng = MersenneTwister(42)
-    t = sort(55000 .+ 200 .* rand(rng, 60))
+    t = sort(2_455_000.0 .+ 200 .* rand(rng, 60))
     tg0 = build(t, zeros(60))
     th = Theta{Float64}(tg0.params)
     for (nm, v) in ("P_k1" => 12.3, "K_k1" => 25.0, "ecc_k1" => 0.3, "w_k1" => ω,

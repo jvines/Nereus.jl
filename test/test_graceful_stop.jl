@@ -7,13 +7,14 @@ include(joinpath(@__DIR__, "fixtures", "easy_rv_target.jl"))
 
 Base.exit_on_sigint(false)       # a SIGINT is an InterruptException, as in the daemon
 
+const _GS_T0 = 2_460_000.0   # full BJD_TDB offset of the synthetic grids; phases are taken from it
 const _GS_BURNIN = 60
 const _GS_STEPS = 400
 
 function _gs_target()
     Random.seed!(7)
-    n = 60; t = sort!(400 .* rand(n))
-    rv = 40.0 .* sin.(2π .* t ./ 4.23) .+ 1.5 .* randn(n)
+    n = 60; t = sort!(_GS_T0 .+ 400 .* rand(n))
+    rv = 40.0 .* sin.(2π .* (t .- _GS_T0) ./ 4.23) .+ 1.5 .* randn(n)
     build_target(
         planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),
                         sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
@@ -28,8 +29,8 @@ _gs_run(target; kw...) = sample_pt_emcee(target, target.data; n_temps = 4,
 
 function _gs_td()
     Random.seed!(11)
-    t_rv = sort!(200 .* rand(40))
-    data = Data(; t_rv = t_rv, rv = 30.0 .* sin.(2π .* t_rv ./ 7.3) .+ randn(40),
+    t_rv = sort!(_GS_T0 .+ 200 .* rand(40))
+    data = Data(; t_rv = t_rv, rv = 30.0 .* sin.(2π .* (t_rv .- _GS_T0) ./ 7.3) .+ randn(40),
                 rv_err = ones(length(t_rv)))
     params = Params(max_kplanet = 2, planet_modes = [RV_ONLY, RV_ONLY],
                     instruments = InstrumentConfig(rv = ["HARPS"]), data = data, M_s = 1.0)
@@ -243,8 +244,8 @@ end
 
     @testset "Stopping" begin
         rng = MersenneTwister(5)
-        t = sort!(200 .* rand(rng, 40))
-        rv = 15 .* sin.(2π .* t ./ 12.3) .+ randn(rng, 40)
+        t = sort!(_GS_T0 .+ 200 .* rand(rng, 40))
+        rv = 15 .* sin.(2π .* (t .- _GS_T0) ./ 12.3) .+ randn(rng, 40)
         data = Dict("SIM" => (t = t, rv = rv, rv_err = fill(1.0, 40)))
         pri = Dict("P_k1" => UniformPrior(12.2, 12.4), "K_k1" => UniformPrior(10.0, 20.0))
         eng(; kw...) = Dict("engine" => "pt_emcee", "options" => Dict{String,Any}(

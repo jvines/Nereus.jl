@@ -75,7 +75,7 @@ function _multi_iad_scenario(; with_gaia::Bool)
                       Δq_true[4], Δq_true[5]),
             cov = cov, t_ref = jyear_to_mjd(2016.0))
     end
-    data = Data(; t_rv = [49000.0, 49300.0], rv = [10.0, -10.0],
+    data = Data(; t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [10.0, -10.0],
                 rv_err = [1.0, 1.0], kw...)
     params = Params(max_kplanet = 1, planet_modes = [RVAS],
         instruments = InstrumentConfig(rv = ["X"]), data = data, stability = :none,
@@ -142,9 +142,9 @@ const PIN_RTOL = 1e-13
 # a verbatim copy of its own previous accumulation over 60 random scan
 # geometries (worst relative 8.6e-16).
 const JOINT_TRUTH = -141.2694442258537
-const JOINT_3MSEC = -53451.914548579094
+const JOINT_3MSEC = -53451.914548613124   # full-BJD epochs (was -53451.914548579094 on MJD; 6.4e-13 rel., time rounding at 2.4e6)
 const JOINT_I30   = -321.00025212191383
-const JOINT_OMEGA = -3234.192242129348
+const JOINT_OMEGA = -3234.1922421301792   # full-BJD epochs (was -3234.192242129348 on MJD; 2.6e-13 rel.)
 
 @testset "astrometry — multi-instrument" begin
 
@@ -205,7 +205,7 @@ const JOINT_OMEGA = -3234.192242129348
         data, theta, tr = _multi_iad_scenario(with_gaia = false)
         @test iad_log_likelihood(theta, data) ≈ -141.44195364572727 rtol = PIN_RTOL
         set_param!(theta, "M_sec_k1", 3 * tr.M_sec)
-        @test iad_log_likelihood(theta, data) ≈ -192.90983575750448 rtol = PIN_RTOL
+        @test iad_log_likelihood(theta, data) ≈ -192.90983575754683 rtol = PIN_RTOL   # full BJD (was -192.90983575750448 on MJD; 2.2e-13 rel.)
         set_param!(theta, "M_sec_k1", tr.M_sec)
         set_param!(theta, "inc_k1", deg2rad(30))
         @test iad_log_likelihood(theta, data) ≈ -148.72611977105913 rtol = PIN_RTOL
@@ -259,7 +259,7 @@ const JOINT_OMEGA = -3234.192242129348
         iad = IADData(t = collect(48000.0:20.0:48200.0), abscissa = 0.3 .* sin.(1:11),
                       abscissa_err = fill(1.0, 11),
                       psi = collect(range(0, 2π, length = 11)))
-        data = Data(t_rv = [49000.0, 49300.0], rv = [1.0, -1.0],
+        data = Data(t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [1.0, -1.0],
                     rv_err = [1.0, 1.0], iad = iad)
         params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
             instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -489,7 +489,7 @@ const JOINT_OMEGA = -3234.192242129348
                           pm_factor = base.pm_factor, inst = base.inst)
 
         function _ll(iad)
-            data = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0],
+            data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                         rv_err = [1.0, 1.0], iad = iad)
             params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
                 instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -560,7 +560,7 @@ const JOINT_OMEGA = -3234.192242129348
 
         # Profile the likelihood in M_sec: truth vs a 3x-too-heavy companion.
         function _discrimination(iad)
-            data = Data(t_rv = [49000.0, 57000.0], rv = [0.0, 0.0],
+            data = Data(t_rv = [49000.0, 57000.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                         rv_err = [1.0, 1.0], iad = iad)
             params = Params(max_kplanet = 1, planet_modes = [RVAS],
                 instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -712,7 +712,7 @@ const JOINT_OMEGA = -3234.192242129348
             iad = IADData(t = t, abscissa = absc, abscissa_err = σ, psi = psi,
                           parallax_factor = plxf, pm_factor = pmf,
                           ref_params = [ref], abscissa_kind = kind)
-            data = Data(t_rv = [49000.0, 49300.0], rv = [0.0, 0.0],
+            data = Data(t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                         rv_err = [1.0, 1.0], iad = iad, gost = gost, gaia_dr3 = gaia)
             params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
                 instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -750,7 +750,7 @@ const JOINT_OMEGA = -3234.192242129348
             iad = IADData(t = t, abscissa = absc, abscissa_err = σ, psi = psi,
                           parallax_factor = plxf, pm_factor = pmf,
                           ref_params = [ref], abscissa_kind = kind)
-            data = Data(t_rv = [49000.0, 49300.0], rv = [0.0, 0.0],
+            data = Data(t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                         rv_err = [1.0, 1.0], iad = iad, gost = gost,
                         gaia_dr3 = gaia_pos)
             params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
@@ -794,7 +794,7 @@ const JOINT_OMEGA = -3234.192242129348
                                           dec_off = [1.0], ra_err = [1.0],
                                           dec_err = [1.0])) == 1
 
-        data = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0],
+        data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0],
                     rv_err = [1.0, 1.0], relastrom = relast)
 
         function _params(as_names)
@@ -868,7 +868,7 @@ const JOINT_OMEGA = -3234.192242129348
                       abscissa_err = fill(1.0, 6),
                       psi = collect(range(0, π, length = 6)),
                       inst = [1, 1, 1, 2, 2, 2])
-        data = Data(t_rv = [49000.0, 49300.0], rv = [1.0, -1.0],
+        data = Data(t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [1.0, -1.0],
                     rv_err = [1.0, 1.0], iad = iad)
         params = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS],
             instruments = InstrumentConfig(rv = ["X"]), data = data,

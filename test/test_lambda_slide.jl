@@ -81,7 +81,7 @@ using Nereus: LambdaSlide, lambda_slides, lambda_slide!, CIRCULAR_PERIOD
                 Mo = Mo)
     _params(Mo) = build_target(
         planets = (b = _blk(Mo),),
-        rv = (HARPS = (data = (t = collect(1.0:20.0), rv = zeros(20),
+        rv = (HARPS = (data = (t = 2_460_000.0 .+ collect(1.0:20.0), rv = zeros(20),
                                rv_err = ones(20)),
                        sigma = LogUniformPrior(0.01, 10.0)),)).params
 

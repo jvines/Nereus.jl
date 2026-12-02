@@ -7,8 +7,9 @@ using Random
 
 Random.seed!(5)
 const _BG_N = 20
-const _BG_T = sort!(100 .* rand(_BG_N))
-const _BG_RV = 30.0 .* sin.(2π .* _BG_T ./ 4.23) .+ randn(_BG_N)
+const _BG_TREL = sort!(100 .* rand(_BG_N))
+const _BG_T = _BG_TREL .+ 2_460_000.0     # full BJD_TDB
+const _BG_RV = 30.0 .* sin.(2π .* _BG_TREL ./ 4.23) .+ randn(_BG_N)
 const _BG_TG = build_target(
     planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),
                     sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),

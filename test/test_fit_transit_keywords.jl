@@ -6,7 +6,7 @@
 using Test, Nereus
 
 @testset "fit_transit: keywords it does not implement throw" begin
-    t = collect(0.0:0.01:1.0)
+    t = collect(1.0:0.01:2.0)   # BTJD, inside (0, 1e4); t = 0.0 is refused
     phot = Dict("TESS" => (t = t, flux = ones(length(t)), flux_err = fill(1e-3, length(t))))
     @test_throws ArgumentError fit_transit(phot; gravity_darkening = "yes")
     @test_throws ArgumentError fit_transit(phot; rho_star = (0.53, 0.05))

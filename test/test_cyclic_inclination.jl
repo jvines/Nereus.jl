@@ -167,7 +167,8 @@ end
     # An RVAS planet with RV, relative astrometry and HGCA, as most astrometric
     # fits are set up.
     instruments = InstrumentConfig(rv = ["HARPS"], pm = String[])
-    t_rv = collect(55000.0:30.0:55360.0)
+    t_rv_mjd = collect(55000.0:30.0:55360.0)
+    t_rv = t_rv_mjd .+ 2_400_000.5          # full BJD_TDB
     relast = RelAstromData(t = [55000.0, 55090.0, 55180.0, 55270.0],
         ra_off = [10.0, 8.0, -5.0, -10.0], dec_off = [0.0, 6.0, 9.0, 0.0],
         ra_err = ones(4), dec_err = ones(4))
@@ -175,7 +176,7 @@ end
         pmra = (5.0, 4.95, 4.9), pmdec = (-3.0, -3.05, -3.1),
         sigma_pmra = (0.2, 0.2, 0.2), sigma_pmdec = (0.2, 0.2, 0.2),
         plx = 25.0, plx_err = 0.05, hip_id = 1)
-    data = Data(t_rv = t_rv, rv = 3.0 .* sin.(t_rv ./ 50), rv_err = ones(length(t_rv)),
+    data = Data(t_rv = t_rv, rv = 3.0 .* sin.(t_rv_mjd ./ 50), rv_err = ones(length(t_rv)),
                 relastrom = relast, hgca = hgca)
     _params(priors = Dict{String,PriorSpec}()) =
         Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1, planet_modes = [RVAS], instruments = instruments,
@@ -238,7 +239,7 @@ end
     # disc mean and v_eq depend on i★ through sin² and cos² and the folded
     # angle) -- so a Sine prior on it is sampled on the circle as well.
     @testset "Sine on the stellar inclination is cyclic too" begin
-        t_phot = collect(range(-0.1, 0.1; length = 60))
+        t_phot = 2_455_180.5 .+ collect(range(-0.1, 0.1; length = 60))   # full BJD_TDB
         d2 = Data(t_rv = t_rv, rv = zeros(length(t_rv)), rv_err = ones(length(t_rv)),
                   t_phot = t_phot, flux = ones(60), flux_err = fill(1e-3, 60),
                   phot_inst = ones(Int, 60))

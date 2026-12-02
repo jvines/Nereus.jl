@@ -13,17 +13,20 @@ using Test, Nereus, Random, MCMCChains
 using Nereus: _bridge_eval!, _inner_loops_serial, _logdensity_parts
 
 Random.seed!(23)
+const _BT_T0 = 2_460_000.0         # full BJD_TDB offset of the relative grids
 const _BT_NRV = 40
-const _BT_TRV = sort!(300 .* rand(_BT_NRV))
-const _BT_RV = 30.0 .* sin.(2π .* (_BT_TRV .- 1.2) ./ 3.11) .+ 2.0 .* randn(_BT_NRV)
+const _BT_TREL = sort!(300 .* rand(_BT_NRV))
+const _BT_TRV = _BT_TREL .+ _BT_T0
+const _BT_RV = 30.0 .* sin.(2π .* (_BT_TREL .- 1.2) ./ 3.11) .+ 2.0 .* randn(_BT_NRV)
 const _BT_NPH = 10_000            # more than two photometry reduction chunks
-const _BT_TPH = collect(range(0.0, 25.0; length = _BT_NPH))
-const _BT_FLUX = let ph = @. abs(mod(_BT_TPH - 1.2 + 3.11 / 2, 3.11) - 3.11 / 2)
+const _BT_TPHREL = collect(range(0.0, 25.0; length = _BT_NPH))
+const _BT_TPH = _BT_TPHREL .+ _BT_T0
+const _BT_FLUX = let ph = @. abs(mod(_BT_TPHREL - 1.2 + 3.11 / 2, 3.11) - 3.11 / 2)
     f = 1.0 .+ 3e-4 .* randn(_BT_NPH); f[ph .< 0.05] .-= 0.006; f
 end
 
 _bt_target() = build_target(
-    planets = (b = (P = UniformPrior(3.06, 3.16), Tc = UniformPrior(1.15, 1.25),
+    planets = (b = (P = UniformPrior(3.06, 3.16), Tc = UniformPrior(_BT_T0 + 1.15, _BT_T0 + 1.25),
                     K = UniformPrior(5.0, 60.0), b = UniformPrior(0.0, 0.9),
                     rr = UniformPrior(0.02, 0.15), sesinw = UniformPrior(-0.5, 0.5),
                     secosw = UniformPrior(-0.5, 0.5)),),
@@ -38,7 +41,7 @@ _bt_target() = build_target(
 function _bt_draws(tg, n; rng = MersenneTwister(5))
     p0 = Nereus.without_density_reparam(tg.params, tg.data)
     L = p0.layout
-    near = Dict("P_k1" => 3.11, "Tc_k1" => 1.2, "K_k1" => 30.0, "b_k1" => 0.3,
+    near = Dict("P_k1" => 3.11, "Tc_k1" => _BT_T0 + 1.2, "K_k1" => 30.0, "b_k1" => 0.3,
                 "rr_k1" => 0.075, "sesinw_k1" => 0.0, "secosw_k1" => 0.0)
     X = Matrix{Float64}(undef, n, length(L.unfrozen_names))
     for (j, nm) in enumerate(L.unfrozen_names)

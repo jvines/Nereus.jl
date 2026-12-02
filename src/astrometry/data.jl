@@ -1348,19 +1348,21 @@ _bjd_vec(t, what) = Float64[mjd_to_bjd(x; what = what) for x in t]
 _bjd_tuple(t::NTuple{N, Float64}, what) where {N} =
     NTuple{N, Float64}(mjd_to_bjd(x; what = what) for x in t)
 
+# Already on full BJD: the same object (identity kept, nothing to convert).
+_all_bjd(x) = all(is_full_bjd(collect(getfield(x, f))) for f in (:epochs, :epochs_ra, :epochs_dec))
 astrom_to_bjd(::Nothing) = nothing
-astrom_to_bjd(x::RelAstromData) = _with_fields(x, :t => _bjd_vec(x.t, "relative-astrometry epoch"))
-astrom_to_bjd(x::IADData) = _with_fields(x, :t => _bjd_vec(x.t, "intermediate-astrometry epoch"))
-astrom_to_bjd(x::GOSTData) = _with_fields(x, :t => _bjd_vec(x.t, "GOST epoch"))
-astrom_to_bjd(x::HGCAData) = _with_fields(x,
+astrom_to_bjd(x::RelAstromData) = is_full_bjd(x.t) ? x : _with_fields(x, :t => _bjd_vec(x.t, "relative-astrometry epoch"))
+astrom_to_bjd(x::IADData) = is_full_bjd(x.t) ? x : _with_fields(x, :t => _bjd_vec(x.t, "intermediate-astrometry epoch"))
+astrom_to_bjd(x::GOSTData) = is_full_bjd(x.t) ? x : _with_fields(x, :t => _bjd_vec(x.t, "GOST epoch"))
+astrom_to_bjd(x::HGCAData) = _all_bjd(x) ? x : _with_fields(x,
     :epochs => _bjd_tuple(x.epochs, "HGCA epoch"),
     :epochs_ra => _bjd_tuple(x.epochs_ra, "HGCA epoch"),
     :epochs_dec => _bjd_tuple(x.epochs_dec, "HGCA epoch"))
-astrom_to_bjd(x::G23HData) = _with_fields(x,
+astrom_to_bjd(x::G23HData) = _all_bjd(x) ? x : _with_fields(x,
     :epochs => _bjd_tuple(x.epochs, "G23H epoch"),
     :epochs_ra => _bjd_tuple(x.epochs_ra, "G23H epoch"),
     :epochs_dec => _bjd_tuple(x.epochs_dec, "G23H epoch"))
-astrom_to_bjd(x::GaiaDR3Data) = _with_fields(x, :t_ref => mjd_to_bjd(x.t_ref; what = "Gaia DR3 reference epoch"))
+astrom_to_bjd(x::GaiaDR3Data) = is_full_bjd(x.t_ref) ? x : _with_fields(x, :t_ref => mjd_to_bjd(x.t_ref; what = "Gaia DR3 reference epoch"))
 
 """
     _window_on(win, t) -> (lo, hi)

@@ -107,7 +107,7 @@ using Printf: @printf, @sprintf
     # -------------------------------------------------- mass recovery
     a_true = ((M_pri + M_sec) * P_yr^2)^(1/3)
     function _profile(iad)
-        data = Data(t_rv = [t_h[1], t_g[end]], rv = [0.0, 0.0],
+        data = Data(t_rv = [t_h[1], t_g[end]] .+ 2_400_000.5, rv = [0.0, 0.0],
                     rv_err = [1.0, 1.0], iad = iad)
         params = Params(max_kplanet = 1, planet_modes = [RVAS],
             instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -221,7 +221,7 @@ end
 
     t_h = collect(jyear_to_mjd(2010.0):40.0:jyear_to_mjd(2016.0))
     t_k = collect(jyear_to_mjd(2013.0):55.0:jyear_to_mjd(2021.0))
-    t_rv    = vcat(t_h, t_k)
+    t_rv    = vcat(t_h, t_k) .+ 2_400_000.5
     rv_inst = vcat(fill(1, length(t_h)), fill(2, length(t_k)))
     rv_err  = vcat(fill(2.0, length(t_h)), fill(4.0, length(t_k)))
     γ_true  = (10.0, -35.0)
@@ -251,7 +251,7 @@ end
         set_param!(th,"M_sec_k1",M_sec)
         set_param!(th,"sesinw_k1",sqrt(e)*sin(ω))
         set_param!(th,"secosw_k1",sqrt(e)*cos(ω))
-        set_param!(th,"Mo_k1", mod(2π*(data.t_ref - tp)/P_d, 2π))
+        set_param!(th,"Mo_k1", mod(2π*(data.t_ref - (tp + 2_400_000.5))/P_d, 2π))
         set_param!(th,"inc_k1",inc); set_param!(th,"Omega_k1",Ω)
         set_param!(th,"plx",plx_cat)
         set_param!(th,"gamma_HARPS",γ_true[1]); set_param!(th,"gamma_HIRES",γ_true[2])

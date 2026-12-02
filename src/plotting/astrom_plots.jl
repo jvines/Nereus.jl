@@ -1804,7 +1804,8 @@ function plot_pm_anomaly(chains, params, data;
         # is no catalogue's window, so it is not shaded. Every planned scan is
         # rugged on both panels.
         for d in dr_proj, ax in (ax_ra, ax_dec)
-            vspan!(ax, d.win[1], d.win[2]; color = (d.color, 0.22))
+            w = Nereus._window_on(d.win, gost.t)   # the window on the BJD axis
+            vspan!(ax, w[1], w[2]; color = (d.color, 0.22))
         end
         vlines!(ax_ra, gost.t; ymin = 0.0, ymax = 0.05,
                  color = (NEREUS_COLORS.pm_marker, 0.8), linewidth = 0.8,

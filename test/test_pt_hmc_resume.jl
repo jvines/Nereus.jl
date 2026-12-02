@@ -22,8 +22,9 @@ using Random
 
 const _PH_N = 40
 const _PH_T, _PH_RV = let rng = MersenneTwister(7)
-    t = sort!(60 .* rand(rng, _PH_N))
-    t, 40.0 .* sin.(2π .* t ./ 4.23 .+ 5.618) .+ 1.5 .* randn(rng, _PH_N)
+    t0 = 2_460_000.0                              # full BJD_TDB; phases measured from here
+    t = t0 .+ sort!(60 .* rand(rng, _PH_N))
+    t, 40.0 .* sin.(2π .* (t .- t0) ./ 4.23 .+ 5.618) .+ 1.5 .* randn(rng, _PH_N)
 end
 
 # A fresh target per run: the warm start moves circular windows on the target.

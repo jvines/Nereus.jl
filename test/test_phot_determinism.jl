@@ -20,8 +20,9 @@ using Random
     Random.seed!(11)
     n = 20_000                       # spans several _PHOT_REDUCE_CHUNK blocks
     @test n > 2 * Nereus._PHOT_REDUCE_CHUNK
-    t = collect(range(0.0, 20.0; length = n))
-    P0, T0, dur, dep = 3.11, 1.2, 0.11, 0.006
+    OFF = 2_460_000.0                 # full BJD_TDB; phases are those of the relative grid
+    t = OFF .+ collect(range(0.0, 20.0; length = n))
+    P0, T0, dur, dep = 3.11, OFF + 1.2, 0.11, 0.006
     ph = @. abs(mod(t - T0 + P0 / 2, P0) - P0 / 2)
     flux = 1.0 .+ 2.5e-4 .* randn(n); flux[ph .< dur / 2] .-= dep
     ferr = fill(2.5e-4, n)

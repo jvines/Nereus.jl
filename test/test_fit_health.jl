@@ -242,7 +242,7 @@ _find_check(r, name) = r.checks[findfirst(c -> c.name === name, r.checks)]
     end
 
     @testset "jitter_names: the jitter terms, and only those" begin
-        t = collect(55000.0:10.0:55300.0)
+        t = collect(2_455_000.0:10.0:2_455_300.0)
         blk = (P = LogUniformPrior(12.0, 12.6), K = LogUniformPrior(1.0, 100.0),
                sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
                Mo = UniformPrior(0.0, 2π))
@@ -290,7 +290,7 @@ _find_check(r, name) = r.checks[findfirst(c -> c.name === name, r.checks)]
     @testset "MAP: a jitter at its floor is not railed" begin
         rng = MersenneTwister(43)
         N = 60
-        t = sort(55000 .+ 200 .* rand(rng, N))
+        t = sort(2_455_000.0 .+ 200 .* rand(rng, N))
         blk = (P = LogUniformPrior(12.0, 12.6), K = LogUniformPrior(1.0, 100.0),
                sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
                Mo = UniformPrior(0.0, 2π))
