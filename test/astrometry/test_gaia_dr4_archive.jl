@@ -391,7 +391,7 @@ broken(args...) = error("the network must not be touched here")
         @test length(r.bjd) == 16 && r.n_rows == 19 && r.n_invalid == 2
         @test r.rv_err == fill(1000 * Float64(0.8f0), 16)  # km/s -> m/s
         @test r.rv[1] ≈ 1000 * Float64(Float32(12.3 + 2.0 * sin(2π * 1760.0 / 100.0)))
-        jd_tcb = 2455197.5 + 1760.0 + 200.0 / 86400.0         # + barycentric correction
+        jd_tcb = 2455197.5 + 1760.0          # obs_time_rv is already barycentric
         @test r.bjd[1] ≈ jd_tcb - 1.550519768e-8 * (jd_tcb - 2443144.5003725) - 6.55e-5 / 86400 atol = 1e-9
         @test 2.0e-4 < jd_tcb - r.bjd[1] < 2.6e-4            # TCB - TDB ~ 20 s
         @test issorted(r.bjd)

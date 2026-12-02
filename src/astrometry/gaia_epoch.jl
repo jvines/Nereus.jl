@@ -79,6 +79,25 @@ const _GEP_REQUIRED = (:source_id, :transit_id, :ra0, :dec0, :obs_time_tcb,
                        :obs_time_bary_corr, :scan_pos_angle, :parallax_factor_al,
                        :centroid_pos_al, :centroid_pos_error_al, :used_by_agis_al)
 
+# The released DR4 DataLink product (one source per file) carries the per-source
+# constants source_id, solution_id, ra0 and dec0 as <PARAM>s of the TABLE, not as
+# columns (the pre-release had them as columns). Promote such a PARAM to a
+# constant column when no column of that name exists, so both layouts read alike.
+const _GEP_PARAM_COLS = (:source_id => Int64, :solution_id => Int64,
+                         :ra0 => Float64, :dec0 => Float64)
+
+function _gep_promote_params!(cols::Dict{Symbol, Vector{Any}}, t)
+    pv = Dict(Symbol(lowercase(k)) => v for (k, v) in t.params)
+    for (k, T) in _GEP_PARAM_COLS
+        (haskey(cols, k) || !haskey(pv, k)) && continue
+        x = tryparse(T, strip(pv[k]))
+        x === nothing && throw(ArgumentError("epoch-astrometry PARAM $k = $(repr(pv[k])) " *
+                                             "is not a $T"))
+        cols[k] = Any[x for _ in 1:t.nrows]
+    end
+    return cols
+end
+
 # decode all rows into a column-oriented Dict (Symbol => Vector), from a file
 # path or the raw bytes of a product (VOTable, ECSV or CSV; plain, gzip or ZIP)
 function _decode_gaia_epoch(src)
@@ -89,7 +108,8 @@ function _decode_gaia_epoch(src)
     isempty(tables) && throw(ArgumentError(
         "no epoch-astrometry table (no centroid_pos_al column) in " *
         (src isa AbstractString ? src : "the product")))
-    lc(t) = Dict{Symbol, Vector{Any}}(Symbol(lowercase(k)) => v for (k, v) in t.columns)
+    lc(t) = _gep_promote_params!(
+        Dict{Symbol, Vector{Any}}(Symbol(lowercase(k)) => v for (k, v) in t.columns), t)
     cols = lc(tables[1]); nrows = tables[1].nrows
     for t in tables[2:end]                  # several tables: keep the shared columns
         c = lc(t)
