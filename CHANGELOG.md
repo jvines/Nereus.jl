@@ -25,6 +25,9 @@ git history (`git log --first-parent develop`).
   transit), then `bin_transits`, then `clip_transits`. Every step is logged and recorded in `summary.json`
   `iad_outliers` (`step`; CCDs in / transits out; each dropped transit's epoch, residual and z). Julia API:
   `bin_transits`, `clip_outlier_transits`, `prepare_iad`.
+- **`exclude_transits` on `gaia_dr4` and `iad` (Gaia DR4) blocks**: a list of archive `transit_id`s whose CCDs are
+  all dropped, first, logged and recorded in `summary.json` `iad_outliers` (`step` `"exclude"`). An id not in the data
+  is an error. `GaiaEpochSource` now carries the per-abscissa `transit_id`.
 
 ## 0.9.17
 

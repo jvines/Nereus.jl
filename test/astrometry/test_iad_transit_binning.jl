@@ -172,3 +172,22 @@ end
         @test "clip_transits" in Nereus._GAIA_DR4_BLOCK_KEYS
     end
 end
+
+@testset "exclude_transits: listed Gaia transits dropped and reported" begin
+    d = _bin_iad(; n_tr = 20, σ = 0.3)
+    tid = Int64[1000 + div(i - 1, 9) for i in 1:n_iad(d)]       # 9 CCDs per transit
+    blk = Dict{String, Any}("exclude_transits" => [1003, "1011"], "bin_transits" => true)
+    out, reps = Nereus._iad_block_prepare(d, blk, "G"; transit_id = tid)
+    @test reps[1].step == "exclude" && reps[1].transit_id == [1003, 1011]
+    @test reps[1].n_rejected == 18 && reps[1].n_ccds == [9, 9]
+    @test reps[1].t[1] ≈ sum(d.t[28:36]) / 9
+    @test reps[2].n_ccds_in == 162 && n_iad(out) == 18
+    @test !any(t -> any(≈(t), out.t), [reps[1].t...])
+    @test Nereus._iad_outlier_summary(reps)[1]["step"] == "exclude"
+    @test_throws ArgumentError exclude_transits(d, tid, [999])          # unknown id
+    @test_throws ArgumentError Nereus._iad_block_prepare(d, blk, "G")    # no ids: not Gaia
+    errs = String[]
+    Nereus._iad_block_validate!(errs, Dict("exclude_transits" => 5), "`x`")
+    @test length(errs) == 1 && occursin("exclude_transits", errs[1])
+    @test "exclude_transits" in Nereus._GAIA_DR4_BLOCK_KEYS
+end

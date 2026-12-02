@@ -871,7 +871,8 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
             "block: the same transits would be counted twice. Drop one, or name the " *
             "gaia_dr4 one with `instrument`"))
         d = gaia_dr4.astrometry.iad
-        d, reps = _iad_block_prepare(d, gblock, name)
+        d, reps = _iad_block_prepare(d, gblock, name;
+                                     transit_id = gaia_dr4.astrometry.transit_id)
         append!(iad_outliers, reps)
         jit = _iad_jitter_flag(_get(gblock, :jitter; default = true))
         append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
@@ -1338,7 +1339,7 @@ end
 
 const _GAIA_DR4_BLOCK_KEYS = ("source_id", "dr3_source_id", "epoch_astrometry", "epoch_rv",
                               "instrument", "rv_instrument", "jitter", "clip_outliers",
-                              "bin_transits", "clip_transits",
+                              "bin_transits", "clip_transits", "exclude_transits",
                               "drop_rv_outliers", "offline", "refresh", "cache_dir",
                               "data_structure", "local_dir", "epoch_astrometry_path",
                               "epoch_rv_path", "manifest")

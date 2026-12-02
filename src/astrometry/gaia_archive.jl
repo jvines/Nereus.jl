@@ -1461,17 +1461,20 @@ pre-release file when `release = "prerelease"`, and otherwise fetched from the
 archive (cached) like `data.gaia_dr4` does. A path that is not a file is an
 error, not a reason to read something else.
 """
-function _gaia_dr4_reference_iad(source_id; path::AbstractString = "",
-                                 release::AbstractString = "")
+_gaia_dr4_reference_iad(source_id; kw...) = _gaia_dr4_reference_source(source_id; kw...).iad
+
+# The same, as the whole `GaiaEpochSource` (with the per-abscissa transit_id).
+function _gaia_dr4_reference_source(source_id; path::AbstractString = "",
+                                    release::AbstractString = "")
     sid = _parse_gaia_dr4_id(source_id)
     p = isempty(path) ? get(ENV, "NEREUS_GAIA_DR4_XML", "") : String(path)
     if !isempty(p)
         isfile(p) || throw(ArgumentError("Gaia DR4 epoch-astrometry file $(repr(p)) not found"))
-        return read_gaia_epoch_votable(p, sid).iad
+        return read_gaia_epoch_votable(p, sid)
     end
     rel = lowercase(replace(String(release), r"[\s_-]" => ""))
     if rel in ("prerelease", "dr4rc3", "rc3")
-        return read_gaia_epoch_votable(fetch_gaia_dr4_prerelease(), sid).iad
+        return read_gaia_epoch_votable(fetch_gaia_dr4_prerelease(), sid)
     end
     rel in ("", "dr4", "gaiadr4") || throw(ArgumentError(
         "unknown Gaia DR4 `release` $(repr(release)); use \"dr4\" (the archive, default) " *
@@ -1479,5 +1482,5 @@ function _gaia_dr4_reference_iad(source_id; path::AbstractString = "",
     ep = fetch_gaia_dr4_epoch(; source_id = sid, epoch_rv = false, verbose = false)
     ep.astrometry === nothing && throw(GaiaArchiveError(
         "the archive publishes no epoch astrometry for Gaia DR4 $sid"))
-    return ep.astrometry.iad
+    return ep.astrometry
 end
