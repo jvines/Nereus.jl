@@ -1524,6 +1524,7 @@ function sample_pt_emcee(
     resume::Bool = false,
     progress_log::Union{Nothing,AbstractString,Symbol} = nothing,
 )
+    _check_burnin("pt_emcee", n_steps, n_burnin; thin)
     # JSON delivers floats-as-Int and arrays-as-JSON3.Array; normalize.
     stretch_a       = Float64(stretch_a)
     # The DE share (src/samplers/de_move.jl).
