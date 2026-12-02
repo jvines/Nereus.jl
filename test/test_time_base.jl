@@ -242,4 +242,22 @@ const _TJD = 2_457_000.0
         sq = (data = sp.data, time_format = "btjd")
         @test Nereus._spec_bjd(sq, sq.data, "NGTS", nothing, nothing, "phot.NGTS") ≈ t_ph rtol = 1e-14
     end
+
+    @testset "anchor_to_tp_rel: Tp from t_ref, without the absolute Tp" begin
+        # The RV likelihood takes M = 2π((t - t_ref) - (Tp - t_ref))/P: no term of
+        # size ~2.46e6 d, so ForwardDiff and ReverseDiff agree to the ulp of the
+        # data span (test_nuts_reversediff.jl runs NUTS on both).
+        t_ref, t_ref_c, P, e, w = 2_460_050.123456789, 2_460_047.5, 4.23, 0.4, 1.0
+        for (time, ta) in ((:Mo, 0.3), (:Tp, 2_460_049.1), (:Tc, 2_460_051.7), (:phic, -0.8))
+            rel = Nereus.anchor_to_tp_rel(time, ta, P, e, w, t_ref, t_ref_c)
+            ab  = anchor_to_tp(time, ta, P, e, w, t_ref, t_ref_c)
+            @test rel ≈ ab - t_ref atol = 1e-8
+            # Of the size of the data span, not of the BJD.
+            @test abs(rel) < 10P
+        end
+        @test_throws ArgumentError Nereus.anchor_to_tp_rel(:phic, 0.1, P, e, w, t_ref, NaN)
+        @test_throws ArgumentError Nereus.anchor_to_tp_rel(:bogus, 0.1, P, e, w, t_ref, t_ref_c)
+        # Mo: -Mo P/2π, with no t_ref in it.
+        @test Nereus.anchor_to_tp_rel(:Mo, 0.3, P, e, w, t_ref, t_ref_c) == -0.3 * P / 2π
+    end
 end

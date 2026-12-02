@@ -289,6 +289,29 @@ epoch `Mo` is measured at (`data.t_ref`), `t_ref_c` the one `phic` is
 end
 
 """
+    anchor_to_tp_rel(time, ta, P, e, ω, t_ref, t_ref_c) -> Tp - t_ref
+
+The periastron time measured from the epoch `t_ref`, computed without passing
+through the absolute `Tp`. Times are full BJD_TDB (~2.46e6 d), where one ulp is
+~5e-10 d: `t - Tp` with `Tp = t_ref - Mo P/2π` rounds at that scale, and
+ForwardDiff and ReverseDiff then differ by a few ulp in the gradient, enough to
+split two NUTS trajectories from the same seed. The mean anomaly is
+`2π ((t - t_ref) - anchor_to_tp_rel(...)) / P`: `t - t_ref` is exact
+(Sterbenz) and every other term is of the size of the data span.
+"""
+@inline function anchor_to_tp_rel(time::Symbol, ta::Real, P::Real, e::Real, ω::Real,
+                                  t_ref::Real, t_ref_c::Real)
+    time === :Mo   && return -ta * P / oftype(ta, 2π)
+    time === :Tp   && return ta - t_ref
+    time === :Tc   && return tc_to_tp(ta - t_ref, P, e, ω)
+    if time === :phic
+        isnan(t_ref_c) && _phic_epoch_unset()
+        return tc_to_tp((t_ref_c - t_ref) + ta * P / oftype(ta, 2π), P, e, ω)
+    end
+    throw(ArgumentError("unknown time anchor :$time"))
+end
+
+"""
     anchor_to_tc(time, ta, P, e, ω, t_ref, t_ref_c) -> Tc
 
 Time of inferior conjunction (transit centre) from the time-anchor value; see

@@ -651,6 +651,7 @@ mutable struct PTWorkspace
     planet_es::Vector{Float64}
     planet_ws::Vector{Float64}
     planet_Tps::Vector{Float64}
+    planet_Tprs::Vector{Float64}  # Tp - t_ref (anchor_to_tp_rel)
     predictions::Vector{Float64}  # length = n_rv
     variances::Vector{Float64}
     residuals::Vector{Float64}
@@ -749,13 +750,14 @@ function PTWorkspace(params::Params, max_kplanet::Int, n_noise::Int=0;
         Vector{Theta{Float64}}(undef, max_kplanet > 0 ? max_donors : 0),
         0,
         scratch,
-        # RV likelihood buffers (Ps, Ks, cBs, es, ws, Tps)
+        # RV likelihood buffers (Ps, Ks, cBs, es, ws, Tps, Tprs)
         Vector{Float64}(undef, max_kplanet),
         Vector{Float64}(undef, max_kplanet),
         Vector{Float64}(undef, max_kplanet),   # planet_cBs (component-B coef)
         Vector{Float64}(undef, max_kplanet),
         Vector{Float64}(undef, max_kplanet),
         Vector{Float64}(undef, max_kplanet),
+        Vector{Float64}(undef, max_kplanet),   # planet_Tprs
         Vector{Float64}(undef, n_obs),
         Vector{Float64}(undef, n_obs),
         Vector{Float64}(undef, n_obs),
