@@ -2141,7 +2141,11 @@ function sample_transdim_pt_emcee(
         in_burnin = step <= n_burnin
         chunks_td = _chunk_ranges(n_temps * n_walkers_eff, n_slots)
         Threads.@threads :static for slot in 1:length(chunks_td)
-            for task_idx in chunks_td[slot]
+            for k in chunks_td[slot]
+                # Interleave temperatures across chunks: cold-end births/deaths
+                # run a periodogram, so a temperature-major chunking left one
+                # thread with nearly all the work (7 threads, ~1 core busy).
+                task_idx = _interleaved_task(k, n_temps, n_walkers_eff)
                 halt[] && break
                 t = (task_idx - 1) ÷ n_walkers_eff + 1
                 w = (task_idx - 1) % n_walkers_eff + 1
