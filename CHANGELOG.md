@@ -20,6 +20,9 @@ git history (`git log --first-parent develop`).
 
 ### Added
 
+- **Gaia DR4 epoch RVs in the RV channel.** An RV channel takes `gaia_dr4` (a DR4 `source_id`, or a dict of the
+  `data.gaia_dr4` options): the epoch RVs join it as `GAIA_RVS`, the astrometry stays an `iad` entry. An RV channel
+  with only `gaia_dr4` and no data fits the Gaia RVs alone.
 - **Gaia DR4 epoch data on the typed fits.** `fit_joint`, `fit_rv` and `fit_astrometry` take a
   `gaia_dr4` keyword: exactly a job config's `data.gaia_dr4` block (same keys, same reader, same
   cache and offline rules). The epoch RVs join the RV data as the instrument `GAIA_RVS`
