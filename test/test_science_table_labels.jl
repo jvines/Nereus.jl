@@ -78,6 +78,17 @@ end
     @test v == "0.484" && lo == "1.027" && hi == "0.082"
 end
 
+# A value past Int64 (a derived quantity of a walker far off the mode) printed with an
+# integer rounding: round(Int, 5e27) threw InexactError and killed run_job after sampling
+# (LTT 9779 DR4 benchmark, 2026-12-02). Integer digits are printed as a float with no decimals.
+@testset "_fmt3 beyond Int64" begin
+    v, lo, hi = Nereus._fmt3(5.053987002283072e27, -3.0e26, 4.0e27)
+    @test startswith(v, "50539")
+    @test !occursin(".", v) && !occursin("e", v)
+    v2, _, _ = Nereus._fmt3(-1234.5, -150.0, 160.0)
+    @test v2 == "-1230"
+end
+
 # rho_s is SAMPLED IN SOLAR UNITS, ρ★/ρ☉ (`rho_s_to_a_Rs`), and the fitted table
 # labelled it g/cm3: an NGTS-33 summary read 0.532 g/cm³ for a 0.532 ρ☉ star,
 # which is 0.750 g/cm³. The fitted value stays in the units it was sampled and

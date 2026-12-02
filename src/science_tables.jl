@@ -12,7 +12,7 @@
 
 using Statistics: median, quantile, mean
 using Random: MersenneTwister, randn
-using Printf: @printf
+using Printf: @printf, @sprintf
 import JSON3
 
 # --- unit registry -----------------------------------------------------
@@ -658,7 +658,7 @@ function _fmt3(value, lo, hi)
     isempty(errs) && return (string(round(value, sigdigits=4)), "0", "0")
     d = clamp(1 - floor(Int, log10(minimum(errs))), -6, 8)
     f(x) = !isfinite(x) ? "nan" :
-           d <= 0 ? string(round(Int, round(x; digits=d))) : string(round(x; digits=d))
+           d <= 0 ? @sprintf("%.0f", round(x; digits=d)) : string(round(x; digits=d))
     return (f(value), f(abs(lo)), f(abs(hi)))
 end
 
