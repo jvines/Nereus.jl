@@ -233,11 +233,16 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                       # The star's Gaia identity, for the default `plx` prior of
                       # an astrometric fit (see `fetch_gaia_parallax`). Collects
                       # the lookup into `gaia_report` when given.
-                      gaia_id = nothing, name = nothing, gaia_report = nothing)
+                      gaia_id = nothing, name = nothing, gaia_report = nothing,
+                      # Gaia DR4 epoch data: the dict of a job config's
+                      # `data.gaia_dr4` block, read by the same code as the job
+                      # route. Its provenance is pushed into `gaia_dr4_report`.
+                      gaia_dr4 = nothing, gaia_dr4_report = nothing)
     rv    = NamedTuple()
     phot  = NamedTuple()
     iad = hgca = gost = relast = nothing
     hip_spec = nothing
+    iad_spec_names = String[]     # names of the iad specs (jitter-free ones included)
     iad_names = String[]          # per IAD instrument; "" = no jitter, _IAD_AUTO_NAME = auto-named
     rv_opts = nothing
     indicator_cols = nothing
@@ -275,6 +280,11 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
             # last channel silently won, so `fit_joint` with a Hipparcos
             # channel and a Gaia channel quietly fitted only Gaia — and threw
             # away that channel's parallax and primary mass with it.
+            let sp = get(ch, "iad", nothing)
+                for (i, b) in enumerate(sp isa AbstractVector ? sp : [sp])
+                    b isa AbstractDict && push!(iad_spec_names, _iad_block_name(b, i))
+                end
+            end
             ch_iad, ch_names, ch_reps = _resolve_iad(get(ch, "iad", nothing))
             if ch_iad !== nothing
                 iad = iad === nothing ? ch_iad : merge_iad(iad, ch_iad)
@@ -318,6 +328,41 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                 "run_job config (planet_modes) for a joint model"))
         else
             throw(ArgumentError("unknown channel source $(repr(src))"))
+        end
+    end
+    # Gaia DR4 epoch data, through the job route's own reader: the RVs become the
+    # RV instrument `GAIA_RVS` (or `rv_instrument`), the astrometry one more IAD
+    # instrument `GaiaDR4_<id>` (or `instrument`).
+    if gaia_dr4 !== nothing
+        gd = Dict{String,Any}(String(k) => v for (k, v) in pairs(gaia_dr4))
+        errs = _validate_gaia_dr4!(String[], gd)
+        isempty(errs) || throw(ArgumentError("gaia_dr4: " * join(errs, "; ")))
+        g = _fetch_gaia_dr4_block(gd)
+        gaia_dr4_report === nothing || push!(gaia_dr4_report, g.provenance)
+        if g.rv !== nothing
+            rname = String(get(gd, "rv_instrument", "GAIA_RVS"))
+            Symbol(rname) in keys(rv) && throw(ArgumentError(
+                "RV instrument $(repr(rname)) is in the RV channel and comes from " *
+                "`gaia_dr4` too; the same velocities would be counted twice. Drop it " *
+                "from the RV channel, or name the Gaia series with `rv_instrument`"))
+            rv = merge(rv, NamedTuple{(Symbol(rname),)}(((data = (t = collect(Float64, g.rv.bjd),
+                    rv = collect(Float64, g.rv.rv), rv_err = collect(Float64, g.rv.rv_err)),),)))
+        end
+        if g.astrometry !== nothing
+            aname = String(get(gd, "instrument", "GaiaDR4_$(g.source_id)"))
+            (aname in iad_spec_names || aname in iad_names) && throw(ArgumentError(
+                "`gaia_dr4` epoch astrometry is named $(repr(aname)), as is an astrometry " *
+                "channel `iad` entry: the same transits would be counted twice. Drop the " *
+                "iad entry, give `epoch_astrometry = false`, or name one with `instrument`"))
+            d = g.astrometry.iad
+            nsig = _iad_clip_nsigma(get(gd, "clip_outliers", false))
+            if nsig !== nothing
+                d, rep = clip_transit_outliers(d; nsigma = nsig, label = aname)
+                iad_reports === nothing || push!(iad_reports, merge((instrument = aname,), rep))
+            end
+            jit = _iad_jitter_flag(get(gd, "jitter", true))
+            iad = iad === nothing ? d : merge_iad(iad, d)
+            append!(iad_names, fill(jit ? aname : "", n_iad_inst(d)))
         end
     end
     # Fetched by the HGCA row's hip_id unless the IAD already has the scans or
@@ -413,6 +458,17 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
     #
     # Astrometry present => a + M_sec: the whole reason to add astrometry is a
     # TRUE mass, and a K-driven block cannot express one.
+    # Gaia epoch RVs with no RV channel (nor astrometry): the K-driven block, from
+    # the Gaia velocities, as `fit_rv` takes it from its own.
+    gaia_rv_only = !(planets isa NamedTuple) && n_rv_ch == 0 && !isempty(rv) &&
+        iad === nothing && hgca === nothing && gost === nothing && relast === nothing
+    if gaia_rv_only
+        dv = collect(values(rv))
+        allt  = reduce(vcat, [collect(x.data.t)  for x in dv])
+        allrv = reduce(vcat, [collect(x.data.rv) for x in dv])
+        blk = default_rv_planet(allt, allrv)
+        planets = _planet_spec(planets; block = (P = blk.P, K = blk.K))
+    end
     planet_spec = planets isa NamedTuple ? planets :
         (iad === nothing && hgca === nothing && gost === nothing && relast === nothing) ?
             _planet_spec(planets) :
@@ -573,8 +629,11 @@ function fit_rv(rv; planets = 1, engine = nothing, transdim = nothing,
                 science::Bool = true, output = nothing,
                 stopping = nothing, stop_file = nothing, output_dir = nothing,
                 noise = nothing, trend_order = nothing,
-                config_overrides = nothing, kwargs...)
+                config_overrides = nothing, gaia_dr4 = nothing, kwargs...)
     kwargs = _apply_target_overrides(config_overrides, kwargs, "fit_rv")
+    gaia_dr4 === nothing || get(gaia_dr4, "epoch_astrometry", get(gaia_dr4, :epoch_astrometry, true)) === false ||
+        throw(ArgumentError("fit_rv: `gaia_dr4` must give `epoch_astrometry = false` (RV only); use fit_joint for both"))
+    g4 = Any[]
     transdim = _planets_transdim(planets, transdim, "fit_rv")
     # `noise` and `noise_models` are one setting.
     if haskey(kwargs, :noise_models)
@@ -601,10 +660,10 @@ function fit_rv(rv; planets = 1, engine = nothing, transdim = nothing,
     end
     star, kwargs = _split_star_kwargs(kwargs)
     menu = Any[]
-    tgt = _target_from([ch], planets;
+    tgt = _target_from([ch], planets; gaia_dr4, gaia_dr4_report = g4,
                        trend_order, noise_models = noise, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_rv", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, menu = isempty(menu) ? nothing : menu[1])
+                   star, gaia_dr4 = g4, menu = isempty(menu) ? nothing : menu[1])
 end
 
 """
@@ -834,8 +893,11 @@ function fit_astrometry(; iad = nothing, hgca = nothing, gost = nothing,
                 science::Bool = true, output = nothing,
                         stopping = nothing, stop_file = nothing,
                         output_dir = nothing, config_overrides = nothing,
-                        kwargs...)
+                        gaia_dr4 = nothing, kwargs...)
     kwargs = _apply_target_overrides(config_overrides, kwargs, "fit_astrometry")
+    gaia_dr4 === nothing || get(gaia_dr4, "epoch_rv", get(gaia_dr4, :epoch_rv, true)) === false ||
+        throw(ArgumentError("fit_astrometry: `gaia_dr4` must give `epoch_rv = false` (astrometry only); use fit_joint for both"))
+    g4 = Any[]
     transdim = _planets_transdim(planets, transdim, "fit_astrometry")
     # NOT resolved here: `_target_from` resolves the spec, and has to see it
     # unresolved to read the per-instrument `jitter` / `clip_outliers` keys.
@@ -848,9 +910,9 @@ function fit_astrometry(; iad = nothing, hgca = nothing, gost = nothing,
     greps = Any[]
     menu = Any[]
     tgt = _target_from([ch], planets; iad_reports = reps, gaia_report = greps,
-                       menu_out = menu, kwargs...)
+                       gaia_dr4, gaia_dr4_report = g4, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_astrometry", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, iad_outliers = reps, gaia = greps,
+                   star, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -880,10 +942,12 @@ function fit_joint(channels...; planets = 1, use_rho_s::Bool = false,
                 plots = nothing, plot_kwargs = nothing, save_pdf = false,
                 science::Bool = true, output = nothing,
                    stopping = nothing, stop_file = nothing,
-                   output_dir = nothing, config_overrides = nothing, kwargs...)
+                   output_dir = nothing, config_overrides = nothing,
+                   gaia_dr4 = nothing, kwargs...)
     kwargs = _apply_target_overrides(config_overrides, kwargs, "fit_joint")
     transdim = _planets_transdim(planets, transdim, "fit_joint")
-    length(channels) >= 2 || throw(ArgumentError(
+    g4 = Any[]
+    (gaia_dr4 !== nothing || length(channels) >= 2) || throw(ArgumentError(
         "fit_joint needs at least two channels; for one technique use its " *
         "dedicated entry point, which has a clearer signature"))
     use_rho_s && !any(c -> String(get(c, "source", "")) == "PM", channels) &&
@@ -896,9 +960,10 @@ function fit_joint(channels...; planets = 1, use_rho_s::Bool = false,
     greps = Any[]
     menu = Any[]
     tgt = _target_from(collect(channels), planets; iad_reports = reps,
-                       gaia_report = greps, use_rho_s, menu_out = menu, kwargs...)
+                       gaia_report = greps, gaia_dr4, gaia_dr4_report = g4,
+                       use_rho_s, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_joint", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, iad_outliers = reps, gaia = greps,
+                   star, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1576,7 +1641,8 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
                 science::Bool = true, output = nothing,
                  transdim = nothing, plots = nothing, plot_kwargs = nothing,
                  save_pdf::Bool = false, star = Dict{Symbol,Any}(),
-                 iad_outliers = nothing, gaia = nothing, menu = nothing)
+                 iad_outliers = nothing, gaia = nothing, menu = nothing,
+                 gaia_dr4 = nothing)
     t0 = time()
     # `Stopping` and `stop_file` are folded into the engine's own options below,
     # once the engine is known; a field the engine cannot honour throws.
@@ -1660,6 +1726,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
     # the Julia log still sees how many abscissae went, and which.
     (iad_outliers === nothing || isempty(iad_outliers)) ||
         (summary["iad_outliers"] = _iad_outlier_summary(iad_outliers))
+    (gaia_dr4 === nothing || isempty(gaia_dr4)) || (summary["gaia_dr4"] = gaia_dr4[1])
     # Where the parallax prior came from, when it was looked up.
     (gaia === nothing || isempty(gaia)) ||
         (summary["star"] = Dict{String,Any}("gaia" => _gaia_summary(gaia[1])))

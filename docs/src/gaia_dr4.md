@@ -63,6 +63,21 @@ ep.astrometry.iad          # IADData
 ep.rv.bjd, ep.rv.rv, ep.rv.rv_err   # BJD_TDB, m/s, m/s
 ```
 
+## From the typed API
+
+`fit_joint(...; gaia_dr4 = Dict(...))` (and `fit_rv`, `fit_astrometry`, with the other
+product switched off) takes the same dictionary as `data.gaia_dr4` above and reads it through
+the same code. The Gaia RVs become the RV instrument `GAIA_RVS`, the epoch astrometry the IAD
+instrument `GaiaDR4_<id>`, and `summary["gaia_dr4"]` carries the provenance. `fit_joint` accepts
+`gaia_dr4` with fewer than two channels.
+
+```julia
+fit_joint(rv_channel, as_channel; gaia_dr4 = Dict("source_id" => 4912062772547406976,
+                                                  "epoch_astrometry" => false))
+```
+
+From Python this is the `GaiaDR4` channel of astronereus.
+
 ## What is fetched, and how
 
 **DR3 → DR4.** A DR3 id is never used as a DR4 id. It is looked up in the TAP
