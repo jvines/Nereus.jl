@@ -60,6 +60,14 @@ end
 
 function NereusTarget(params::Params, data::Data; unconstrained::Bool=true)
     params = with_phic_epoch(params, data)
+    # A layout built without the data cannot know that intermediate astrometry
+    # needs the parallax at K = 0 (`needs_plx_slot`); fitted with no slot, the
+    # abscissae would be modelled at ϖ = 0.
+    (params.layout.systemic.plx == 0 && needs_plx_slot(params.config, data)) &&
+        throw(ArgumentError(
+            "the data carry intermediate astrometry, which needs a sampled `plx`, " *
+            "but these Params were built without data and have no `plx` slot. " *
+            "Build them with `Params(...; data = data)`."))
     if unconstrained
         t = build_transform(params)
         return NereusTarget(params, data, t)

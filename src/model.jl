@@ -2038,6 +2038,27 @@ function _instrument_groups(ins_names::Vector{String},
     return result
 end
 
+"""
+    needs_plx_slot(config, data) -> Bool
+
+Whether the layout samples the parallax `plx`: when some planet has
+astrometry, or when `data` carries intermediate astrometry (Hipparcos IAD,
+Gaia DR4 epoch astrometry). The second case is the single-star astrometric
+model of a K = 0 fit, or of one whose planets are all RV-only: the abscissae
+are fitted with zero reflex and the same sampled parallax and marginalised
+position and proper motion as with a companion, so ln Z(K = 0) and
+ln Z(K = 1) differ only by the orbit. HGCA, G23H and relative astrometry read
+the parallax only through a reflex, so without an astrometric planet they need
+no slot. `data === nothing` (a layout built before the data) cannot tell; a
+target built later on IAD data refuses a layout without the slot
+(`NereusTarget`).
+"""
+function needs_plx_slot(config, data)
+    any(has_as(m) for m in config.planet_modes) && return true
+    data === nothing && return false
+    return data.iad !== nothing && n_iad(data.iad) > 0
+end
+
 
 """
     _build_layout(config::ParamsConfig) -> ParamsLayout
@@ -2301,12 +2322,21 @@ function _build_layout(config::ParamsConfig; data::Union{Data, Nothing}=nothing)
         d2vdt2_idx = length(names)
     end
 
-    # Parallax + primary-mass slots, only when at least one planet has AS.
+    # Parallax + primary-mass slots. The parallax is there whenever the
+    # astrometric likelihood reads it: with an astrometric planet, and with
+    # intermediate astrometry even when no planet has AS (K = 0, or every planet
+    # RV-only). The IAD abscissae carry the parallactic wobble whatever the
+    # orbit, so the single-star model -- zero reflex, the same sampled ϖ and the
+    # same marginalised position/proper motion -- needs it as much as K = 1
+    # does; without the slot ϖ would silently read as 0. M_pri only scales a
+    # reflex, so it exists only with an astrometric planet.
     plx_idx = 0
     m_pri_idx = 0
-    if any(has_as(m) for m in config.planet_modes)
+    if needs_plx_slot(config, data)
         push!(names, "plx")
         plx_idx = length(names)
+    end
+    if any(has_as(m) for m in config.planet_modes)
         push!(names, "M_pri")
         m_pri_idx = length(names)
     end
