@@ -886,9 +886,10 @@ end
 # 3. Joint RV + astrometry phase fold
 # =====================================================================
 
-# Posterior draws behind the bands of `plot_rv_astrom_phasefold`. A few hundred
-# draw a band as smooth as the plot needs; 20000 took minutes on a joint fit.
-const ASTROM_PHASEFOLD_N_DRAWS = 500
+# Posterior draws behind the bands of `plot_rv_astrom_phasefold` and
+# `plot_rv_phasefold`. About 2500 draw a smooth median and 3σ edge; 20000 took
+# minutes on a joint fit.
+const ASTROM_PHASEFOLD_N_DRAWS = 2500
 
 """
     plot_rv_astrom_phasefold(chains, params, data;
