@@ -247,6 +247,7 @@ const TEST_UNITS = [
     (name = "test_evidence_curved.jl", seconds = 4, files = ["test_evidence_curved.jl"]),
     (name = "test_evidence_gaussian.jl", seconds = 0, files = ["test_evidence_gaussian.jl"]),
     (name = "test_evidence_settling.jl", seconds = 20, files = ["test_evidence_settling.jl"]),
+    (name = "test_evidence_settling_samplers.jl", seconds = 60, files = ["test_evidence_settling_samplers.jl"]),
     (name = "test_evidence_headline.jl", seconds = 14, files = ["test_evidence_headline.jl"]),
     (name = "test_mode_laplace.jl", seconds = 8, files = ["test_mode_laplace.jl"]),
     (name = "verify_rajpaul_kernel_fd.jl", seconds = 0, files = ["verify_rajpaul_kernel_fd.jl"]),

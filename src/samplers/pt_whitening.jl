@@ -1026,7 +1026,8 @@ function sample_pt_whitening(
     end
 
     # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
-    ev_report = evidence_report(ev_acc, βs)
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
     log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
             isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
             ev_report.ti[1]
@@ -1056,7 +1057,7 @@ function sample_pt_whitening(
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
     # Its only log Z is the tempered one: quoted only when the ladder can carry
     # it (`_tempered_quotable`, src/samplers/evidence.jl, as sample_pt_emcee).
-    tq_ok, tq_why = _tempered_quotable(βs, acc_swap; swap_min)
+    tq_ok, tq_why = _tempered_quotable(βs, acc_swap; swap_min, halves = ev_report.halves)
     if !(tq_ok && isfinite(log_z))
         @warn "sample_pt_whitening: no quotable log-evidence for this run: the " *
               "tempered stack is not quotable ($(tq_ok ? "it is not finite" : tq_why)). " *
