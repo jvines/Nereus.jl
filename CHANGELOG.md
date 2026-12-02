@@ -18,6 +18,12 @@ git history (`git log --first-parent develop`).
   retries with backoff, the maintenance page recognised. Julia API: `fetch_gaia_dr4_epoch`,
   `resolve_gaia_dr4_source_id(s)`, `discover_gaia_dr4_products`, `read_gaia_epoch_rv`. See
   `docs/src/gaia_dr4.md`.
+- **Gaia DR4 products from local files, with no network.** `data.gaia_dr4` takes `local_dir` (directories laid
+  out by the research-repo downloader, `<out>/<run>/<dr4 id>/<PRODUCT>_<key>.<ext>`, or ESA bulk files named by
+  HEALPix range), `epoch_astrometry_path` / `epoch_rv_path` (one file per product) and `manifest` (DR3 -> DR4
+  from a local CSV); when any is given the archive is never contacted. Resolution order local files -> cache
+  -> archive; `NEREUS_GAIA_DR4_DIR` adds directories searched first. Products are read as VOTable, ECSV or
+  CSV, plain, gzipped or zipped (the ESA bulk-download format), through one table reader.
 - **`read_gaia_epoch_votable` reads any VOTable layout.** Columns are decoded from the FIELD declarations
   (TABLEDATA, BINARY, BINARY2; variable-length or fixed `[10]` arrays, as in the DR4 data model), from a
   path or bytes; identical output on the June 2026 pre-release.

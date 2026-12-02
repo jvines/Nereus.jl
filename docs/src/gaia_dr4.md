@@ -94,7 +94,7 @@ structures relative to DR3, so products are matched by what their names say:
   (`EPOCH_PARAMETERS_RVS_DOUBLE`) are not read: they are two stars' velocities.
 
 A DataLink row or parameter naming another data release is an error. ZIP and
-gzip packaging are unpacked. Only VOTable products are read; the VOTable reader
+gzip packaging are unpacked. Products are read as VOTable, ECSV or CSV; the VOTable reader
 decodes columns from their FIELD declarations (TABLEDATA, BINARY, BINARY2), so a
 change between fixed and variable-length arrays does not matter.
 
@@ -129,6 +129,60 @@ does not publish is recorded as absent, so an offline rerun knows that too.
 `offline: true` (or `NEREUS_OFFLINE=1`) forbids requests; a missing record is
 then an error. `refresh: true` fetches everything again.
 
+## Local files (when the archive is down)
+
+The products can be read from disk instead, in this order:
+**local files → cache → archive**.
+
+```jsonc
+"gaia_dr4": {
+  "dr3_source_id": 3937211745905473024,
+  "local_dir": "~/mnt/jvnas/astronomy/gaia_dr4",          // or a list of directories
+  "manifest": "/path/research/data/gaia_dr4/manifest_express_ppps.csv"  // DR3 -> DR4, optional
+}
+// or one file per product, any name:
+"gaia_dr4": { "source_id": 4295806720,
+              "epoch_astrometry_path": "/data/hd114762_astro.xml",
+              "epoch_rv_path": "/data/hd114762_rvs.ecsv.gz" }
+```
+
+| key | meaning |
+|---|---|
+| `local_dir` | Directory (or list) holding products, laid out as below. |
+| `epoch_astrometry_path` | The epoch-astrometry product file (or a directory to look in). |
+| `epoch_rv_path` | The epoch-RV product file (or a directory to look in). |
+| `manifest` | A CSV mapping DR3 to DR4 ids: the research downloader's manifest (`source_id_dr3`, `source_id_dr4`) or a neighbourhood dump (`dr3_source_id`, `source_id`). |
+
+**When any of these keys is given, the network is never used.** What the local
+files hold is read; what they lack is taken from the cache if it is there, and
+otherwise counts as not published (the same warning, or error, as above). An
+explicitly given file that holds no rows of the star is an error. A DR3 id not
+mapped in a local manifest or the cache is an error. Directories in
+`NEREUS_GAIA_DR4_DIR` (`:`-separated) are searched first when none of the keys is
+given, and then the cache and the archive follow as usual.
+
+What a directory may hold:
+
+- **The research-repo downloader** (`research/scripts/gaia_dr4/download.py`),
+  which writes `<out>/<run>/<dr4 source_id>/<PRODUCT>_<key>.<ext>`, e.g.
+  `~/mnt/jvnas/astronomy/gaia_dr4/union/<id>/EPOCH_ASTROMETRY_7d0754fab7e22962.xml`.
+  `local_dir` can be `<out>`, `<out>/<run>` or the per-source folder. The product
+  is chosen by the file name, with the same preferences as for the archive
+  (`EPOCH_ASTROMETRY` before `..._BRIGHT`; `EPOCH_PARAMETERS_RVS_SINGLE`).
+  `datalink.xml` and `.bin`/FITS files are skipped. Its `manifest*.csv` files,
+  when they sit in `local_dir` or its parent (or are given as `manifest`), map
+  DR3 ids to DR4.
+- **ESA bulk-download files** (`cdn.gea.esac.esa.int`), named by product and the
+  HEALPix level-8 range they hold, e.g. `EpochAstrometry_000000-003111.csv.gz`;
+  only the files whose range holds the star are opened.
+
+Every product is read through one table reader: VOTable (as DataLink serves it),
+ECSV (column types from its header) or CSV, plain, gzipped or zipped. Array
+columns in ECSV/CSV are bracketed lists (`"[1.0, null, ...]"`); nulls are empty
+fields or `null`. The columns are the same as in the VOTables, so both formats
+give the same data. Local products are not copied into the cache; `summary.json`
+records each file's path and SHA-256 under `"gaia_dr4"`.
+
 ## Archive access
 
 Anonymous by default. With both `GAIA_USER` and `GAIA_PASSWORD` set, nereus
@@ -149,7 +203,9 @@ other endpoints.
 
 `test/astrometry/test_gaia_dr4_archive.jl` runs everything above against a
 mocked archive (TAP, DataLink service descriptors, ZIP-packed products, 503s,
-the maintenance page, the login). `test/astrometry/test_gaia_dr4_live.jl` runs
+the maintenance page, the login), and reads local files with the network
+forbidden (downloader layout, ESA bulk ECSV/CSV, explicit paths, a local DR3
+manifest). `test/astrometry/test_gaia_dr4_live.jl` runs
 against the real archive when `NEREUS_LIVE_GAIA_DR4=1` (anonymous, or logged in
 when the credentials are set), on HD 114762 (Gaia DR3 3937211745905473024),
 and checks the epoch astrometry against the June 2026 pre-release copy.

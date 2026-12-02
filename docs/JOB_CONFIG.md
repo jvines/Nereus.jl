@@ -233,6 +233,7 @@ rather than a single number trusted.
                    "cov": [[/* 5×5 */]], "t_ref": 2016.0 },
     "gaia_dr4":  { "dr3_source_id": 3937211745905473024,          // OR "source_id" (DR4); fetched + cached at run time
                    "epoch_astrometry": true, "epoch_rv": true },  // see docs/src/gaia_dr4.md
+                                         // "local_dir" / "epoch_astrometry_path" / "epoch_rv_path": local files, no network
 
     "transit_times": [                     // measured mid-transit times, one block per planet
       {
@@ -695,6 +696,8 @@ fit (a linear or TTV ephemeris from published mid-times).
   and `clip_outliers` as for `iad`), the RVs one more RV instrument
   (`GAIA_RVS`, or `rv_instrument`) with its own offset and jitter. Also
   `drop_rv_outliers`, `offline`, `refresh`, `cache_dir`, `data_structure`.
+  Local files instead of the archive (never contacted then): `local_dir`,
+  `epoch_astrometry_path`, `epoch_rv_path`, `manifest`.
   `GAIA_USER` / `GAIA_PASSWORD` log in to the archive. Full description:
   [gaia_dr4.md](src/gaia_dr4.md).
 - **`transit_times`** — measured mid-transit times: a list
