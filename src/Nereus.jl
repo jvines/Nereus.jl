@@ -213,7 +213,7 @@ export
     mo_to_tp, tp_to_mo, tc_to_tp, tp_to_tc, phic_to_tc, tc_to_phic,
     anchor_to_tp, anchor_to_tc,
     # Time base (full BJD_TDB)
-    to_bjd, require_bjd, is_full_bjd, mjd_to_bjd, hjd_to_bjd, fits_time_format,
+    to_bjd, require_bjd, is_full_bjd, mjd_to_bjd, hjd_to_bjd, tcb_to_tdb, fits_time_format,
     load_lightcurve_fits, TIME_FORMATS,
     # Transit
     transit_flux, transit_flux_uniform,

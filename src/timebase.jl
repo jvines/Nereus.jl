@@ -48,7 +48,7 @@ const MISSION_TIME_FORMATS = Dict{String, String}(
 _time_formats_list() = join(sort!(vcat(collect(keys(TIME_FORMATS)), collect(HJD_FORMATS))), ", ")
 
 function _refuse_time_base(t, what)
-    ft = filter(isfinite, collect(Float64, t))
+    ft = filter(isfinite, Float64[x for x in (t isa Real ? (t,) : t)])
     m = isempty(ft) ? NaN : sort(ft)[cld(length(ft), 2)]
     throw(ArgumentError(
         "$what: times (median $(round(m; digits = 4))) are not full BJD_TDB, and their " *
@@ -129,6 +129,20 @@ function mjd_to_bjd(t::Real; what::AbstractString = "astrometric epoch")
     1.0e4 < t < 1.0e5 && return Float64(t) + 2_400_000.5
     throw(ArgumentError("$what $t is neither MJD nor full BJD; the astrometric " *
                         "products are MJD (BJD - 2400000.5) by definition."))
+end
+
+"""
+    tcb_to_tdb(jd_tcb) -> jd_tdb
+
+A barycentric time on TCB put on TDB (both full JD or both MJD-style: the
+offset is the same). IAU 2006 Resolution B3 defines the relation exactly:
+TDB = TCB - L_B (JD_TCB - T_0) 86400 s + TDB_0, with L_B = 1.550519768e-8,
+T_0 = 2443144.5003725 and TDB_0 = -6.55e-5 s. TCB runs ~20 s ahead of TDB
+at the Gaia epochs. Gaia (epoch astrometry, GOST) times are TCB.
+"""
+function tcb_to_tdb(t::Real)
+    jd = t > FULL_JD_MIN ? Float64(t) : Float64(t) + 2_400_000.5
+    return Float64(t) - 1.550519768e-8 * (jd - 2_443_144.5003725) - 6.55e-5 / 86400.0
 end
 
 # ---------------------------------------------------------------------

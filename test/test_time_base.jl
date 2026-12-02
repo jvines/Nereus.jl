@@ -38,6 +38,16 @@ const _TJD = 2_457_000.0
         @test mjd_to_bjd(58_768.02) ≈ 2_458_768.52
         @test mjd_to_bjd(2_458_768.52) == 2_458_768.52
         @test_throws ArgumentError mjd_to_bjd(12.0)
+        # time priors quoted on another base convert on read (location only)
+        pr = Nereus._build_priors(Dict(
+            "Tc_k1" => Dict("type" => "normal", "args" => [2_000.5, 0.01], "time_format" => "btjd"),
+            "Tp_k1" => Dict("type" => "uniform", "args" => [59_000.0, 59_100.0], "time_format" => "mjd")))
+        @test Nereus.prior_transform(0.5, pr["Tc_k1"]) ≈ 2_459_000.5
+        @test Nereus.bounds(pr["Tp_k1"]) == (2_459_000.5, 2_459_100.5)
+        @test_throws ArgumentError Nereus._build_priors(Dict("Tc_k1" => Dict("type" => "normal",
+            "args" => [55_000.0, 0.01], "time_format" => "hjd_utc")))   # HJD: no position
+        @test tcb_to_tdb(2_457_388.5) - 2_457_388.5 ≈ -(1.550519768e-8 * (2_457_388.5 - 2_443_144.5003725) + 6.55e-5 / 86400)
+        @test 19.0 < (2_457_388.5 - tcb_to_tdb(2_457_388.5)) * 86400 < 21.0
     end
 
     @testset "HJD -> BJD_TDB against astropy (< 0.1 s)" begin
@@ -112,7 +122,7 @@ const _TJD = 2_457_000.0
         "priors" => Dict{String, Any}("M_pri" => Dict("type" => "fixed", "args" => [1.5]),
             "sigma_S" => Dict("type" => "fixed", "args" => [1.0])))
 
-    lls = Float64[]; datas = Data[]
+    lls = Float64[]; datas = Data[]; tps = Float64[]
     for (name, cfg) in variants
         data, rvn, pmn, asn, iadn, _ = Nereus._build_data(cfg)
         p, _, _ = Nereus._build_model(model, data, Nereus._build_star(Dict("M_s" => 1.5, "R_s" => 1.6)),
@@ -124,6 +134,10 @@ const _TJD = 2_457_000.0
              astrom_log_likelihood(th, data)
         @test isfinite(ll)
         push!(lls, ll); push!(datas, data)
+        e1, w1 = planet_e_w(th, 1)
+        push!(tps, anchor_to_tp(p.config.parametrization.time, planet_time_anchor(th, 1),
+                                planet_P(th, 1), e1, w1, data.t_ref,
+                                p.config.parametrization.t_ref_c))
     end
     @testset "every way in: the same data, the same lnL" begin
         for (i, d) in enumerate(datas)
@@ -131,6 +145,7 @@ const _TJD = 2_457_000.0
             @test d.t_phot ≈ datas[1].t_phot rtol = 1e-14
             @test d.t_ref ≈ datas[1].t_ref rtol = 1e-14
             @test lls[i] ≈ lls[1] rtol = 1e-9
+            @test tps[i] ≈ tps[1] rtol = 1e-14   # derived Tp, full BJD
         end
         d = datas[1]
         @test all(>(2.0e6), d.t_rv) && all(>(2.0e6), d.t_phot)
@@ -138,6 +153,31 @@ const _TJD = 2_457_000.0
         @test d.relastrom.t ≈ [relast_t + _JD]
         @test d.iad.t ≈ t_iad .+ _JD
         @test d.t_ref > 2.0e6
+        @test tps[1] > 2.0e6
+    end
+
+    @testset "HJD RVs with the target position: the BJD fit" begin
+        ra, dec = 101.287155, -16.716116
+        h = t_rv .- 3.0 / 86400                       # an HJD_UTC series
+        b = hjd_to_bjd(h, ra, dec)
+        star = Dict{String, Any}("ra" => ra, "dec" => dec)
+        cfg_h = dcfg(rvblock(h, "hjd_utc"), phblock(t_ph))
+        cfg_b = dcfg(rvblock(b, nothing), phblock(t_ph))
+        rh = Nereus._build_data(cfg_h; star = star)
+        rb = Nereus._build_data(cfg_b; star = star)
+        dh, db = rh[1], rb[1]
+        @test dh.t_rv == db.t_rv
+        lnl(r) = begin
+            d = r[1]
+            p, _, _ = Nereus._build_model(model, d, Nereus._build_star(Dict("M_s" => 1.5, "R_s" => 1.6)),
+                                          r[2], r[3], r[4], r[5])
+            th = Theta(p)
+            set_unfrozen!(th, [Nereus.prior_transform(0.37, ps) for ps in p.layout.unfrozen_priors])
+            rv_log_likelihood(th, d) + transit_log_likelihood(th, d) + astrom_log_likelihood(th, d)
+        end
+        @test lnl(rh) == lnl(rb)
+        # no position: refused
+        @test_throws ArgumentError Nereus._build_data(cfg_h)
     end
 
     @testset "astrometric products go to BJD in Data" begin

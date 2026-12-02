@@ -7,10 +7,23 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (Gaia DR4)
 
-- **Gaia DR4 epoch RVs on the fit's time base.** They were added in BJD_TDB while the intermediate astrometry is in MJD,
-  so a fit with both (the `data.gaia_dr4` default) put the two channels 2,400,000.5 d apart under one `tp`. They now
-  go to MJD unless the other RV series are in full BJD. Typed fits: Gaia RVs beside an RV channel that reads
-  `indicator_cols` carry NaN indicators, and an RV-only `fit_joint` gets the K-driven default planet block.
+- **One time base: full BJD_TDB.** Every time that enters Nereus is full BJD_TDB or is converted to it on read; there
+  are no mixed bases, per-channel offsets or MJD branches, and one periastron time serves every channel. The
+  astrometric products (Hipparcos IAD, Gaia DR4 epoch astrometry, GOST, HGCA/G23H epochs, relAST, OFTI) go from
+  their MJD to BJD (+2400000.5) in `Data`; Gaia times (epoch astrometry, GOST) also go TCB -> TDB (~20 s). Gaia DR4
+  epoch RVs are always BJD. RVs, photometry, transit times, CCF epochs, RM nights, tomography and time priors
+  (`Tp_k`, `Tc_k`) convert from a declared `time_format` -- `mjd`, `rjd`, `btjd` (TESS), `bkjd` (Kepler/K2),
+  `hjd_utc`/`hjd_tdb` (a real HJD -> BJD_TDB with the `star` block's `ra`/`dec`, leap seconds through AstroTime;
+  within 0.1 s of astropy) -- or from the mission (`source`/`instrument` TESS, Kepler, K2) or a FITS header
+  (`TIMEREF`, `TIMESYS`, `BJDREFI + BJDREFF`; `load_lightcurve_fits`). A time whose base cannot be told is refused,
+  never guessed, and `Data` refuses channels on different bases. Before, a fit with RVs in full BJD and astrometry in
+  MJD under one `tp` put the astrometric epochs ~2.4e6 d (hundreds of orbits) away, and the period posterior broke
+  into a comb with teeth P^2/2.4e6 d apart (~20 d at P ~ 6900 d); the Gaia DR4 RVs were added 2,400,000.5 d off
+  the intermediate astrometry. `load_orvara_rv` returns full BJD (its `jd_to_mjd` is gone), plots and tables are
+  in BJD, and the detrending plot no longer subtracts 2457000. Every fit with astrometry and full-BJD RVs or
+  photometry has to be rerun. Typed fits: Gaia RVs beside an RV channel that reads `indicator_cols` carry NaN
+  indicators, and an RV-only `fit_joint` gets the K-driven default planet block.
+
 
 ### Fixed
 

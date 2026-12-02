@@ -768,40 +768,6 @@ end
 # Data builder
 # =====================================================================
 
-"""
-    _check_time_bases(kw, inst_names_rv, inst_names_pm)
-
-Throw when the RV and photometry instruments are not all on one time base:
-some in full (B)JD, near 2.4e6, and others in a reduced one -- BTJD
-(BJD - 2457000), BKJD (BJD - 2454833), MJD -- below 1e5. One orbit is fitted
-through every series, so a mixed set puts the same transit thousands of days
-apart and the fit is meaningless whatever the sampler reports. It also made
-the PPC residual ACF span 2.46e6 d (TESS sectors in BTJD with NGTS and LCO
-in BJD) and take its process past 79 GB. Times are not shifted here: which
-reduced base a series is in cannot be read off its values.
-"""
-function _check_time_bases(kw, inst_names_rv, inst_names_pm)
-    full = String[]; reduced = String[]
-    function _classify!(t, inst, names, kind)
-        for k in sort(unique(inst))
-            tk = filter(isfinite, t[inst .== k])
-            isempty(tk) && continue
-            m = median(tk)
-            label = "$kind $(k <= length(names) ? names[k] : string(k)) " *
-                    "(median t = $(round(m; digits = 2)))"
-            m > 2.0e6 ? push!(full, label) : m < 1.0e5 && push!(reduced, label)
-        end
-    end
-    haskey(kw, :t_rv)   && _classify!(kw[:t_rv], kw[:rv_inst], inst_names_rv, "RV")
-    haskey(kw, :t_phot) && _classify!(kw[:t_phot], kw[:phot_inst], inst_names_pm,
-                                      "photometry")
-    (isempty(full) || isempty(reduced)) && return nothing
-    throw(ArgumentError(
-        "data are on different time bases: full (B)JD for " * join(full, ", ") *
-        "; a reduced time (BTJD = BJD - 2457000, BKJD = BJD - 2454833, MJD, ...) " *
-        "for " * join(reduced, ", ") * ". Put every series in BJD_TDB before fitting."))
-end
-
 function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing)
     # Every time read here goes to full BJD_TDB (src/timebase.jl): a block's
     # `time_format` (mjd, rjd, btjd, bkjd, hjd_utc, hjd_tdb, ...) or `source`
@@ -966,9 +932,8 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
     # Obliquity: RM nights become RV instruments, line-profile stacks become
     # residual maps (see runner_obliquity.jl).
     obliquity === nothing ||
-        (inst_names_rv = _add_obliquity_data!(kw, inst_names_rv, data_cfg, obliquity))
+        (inst_names_rv = _add_obliquity_data!(kw, inst_names_rv, data_cfg, obliquity; conv = conv))
 
-    _check_time_bases(kw, inst_names_rv, inst_names_pm)
     data = Data(; kw...)
     return data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
            iad_outliers, gaia_dr4 === nothing ? nothing : gaia_dr4.provenance
@@ -1833,7 +1798,8 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
     ic = InstrumentConfig(rv = inst_names_rv, pm = inst_names_pm,
                           as = inst_names_as, iad = inst_names_iad)
 
-    priors        = _build_priors(_get(cfg, :priors; default = Dict()))
+    priors        = _build_priors(_get(cfg, :priors; default = Dict());
+                                  star = _get(cfg, :star; default = nothing))
     # A transdim block that switches noise models builds them in trans-dim mode
     # (two competing GPs on one light curve are a menu, not a conflict; its
     # exclusion groups keep them apart, see `validate_noise_coactivity`).
@@ -1954,13 +1920,36 @@ const _PRIOR_TYPES = Dict{Symbol, Any}(
 
 _prior_constructor(name) = _PRIOR_TYPES[canonical_prior(name)]
 
-function _build_priors(priors_cfg)
+function _build_priors(priors_cfg; star = nothing)
     out = Dict{String, PriorSpec}()
     for (name, spec) in priors_cfg
         spec isa PriorSpec && (out[String(name)] = spec; continue)   # from fit_rm / fit_ttv / fit_binary
         T = _prior_constructor(_get(spec, :type; required = true))
         args = collect(_get(spec, :args; default = Any[]))
+        _has(spec, :time_format) && (args = _prior_args_to_bjd(String(name), spec, args, star))
         out[String(name)] = T(args...)
+    end
+    return out
+end
+
+# A time prior (Tp_k, Tc_k, ...) quoted on another base, `"time_format": "btjd"`
+# (any of `TIME_FORMATS`, or `hjd_utc`/`hjd_tdb` with the `star` block's ra/dec):
+# its location arguments go to full BJD_TDB on read; widths are unchanged.
+function _prior_args_to_bjd(name, spec, args, star)
+    fmt = String(_get(spec, :time_format))
+    kind = canonical_prior(_get(spec, :type))
+    loc = kind in (:uniform, :fixed) ? collect(eachindex(args)) :
+          kind in (:normal, :truncnorm) ? [i for i in eachindex(args) if i != 2] :
+          throw(ArgumentError("prior $name: time_format is read for uniform, normal, " *
+                              "truncnorm and fixed priors, not $kind"))
+    isempty(loc) && return args
+    c = Float64(args[loc[1]])
+    ra  = star === nothing ? nothing : _get(star, :ra; default = nothing)
+    dec = star === nothing ? nothing : _get(star, :dec; default = nothing)
+    shift = only(to_bjd([c], fmt; ra = ra, dec = dec, what = "prior $name")) - c
+    out = Any[a for a in args]
+    for i in loc
+        out[i] = Float64(args[i]) + shift
     end
     return out
 end
