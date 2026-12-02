@@ -956,6 +956,240 @@ function clip_transit_outliers(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
     return clean, report
 end
 
+
+# Field-of-view transits of `iad`, as ranges of indices: contiguous runs of one
+# epoch group (`grp_head`, one instrument inside `_IAD_GROUP_TOL`) whose scan
+# angles agree with the group head's to `psi_tol` rad -- the grouping
+# `clip_transit_outliers` tests. A group whose scan angles differ by more
+# (Hipparcos records sharing an epoch are different scans) is split into
+# singletons: those are separate measurements, not one transit.
+function _iad_fov_transits(iad::IADData; psi_tol::Real = 1e-4)
+    n = n_iad(iad)
+    groups = UnitRange{Int}[]
+    j = 1
+    while j <= n
+        h = iad.grp_head[j]
+        k = j
+        while k < n && iad.grp_head[k + 1] == h
+            k += 1
+        end
+        if all(i -> abs(rem2pi(iad.psi[i] - iad.psi[h], RoundNearest)) <= psi_tol, j:k)
+            push!(groups, j:k)
+        else
+            append!(groups, [i:i for i in j:k])
+        end
+        j = k + 1
+    end
+    return groups
+end
+
+# One inverse-variance-weighted record per group. Everything the model reads
+# is linear in (t, ψ, parallax factor, pm factor) across a 40 s transit, so the
+# weighted mean abscissa is the model at the weighted means of all four (the
+# within-transit scan-angle drift, 3e-5 rad, enters at second order).
+function _iad_bin_groups(iad::IADData, groups)
+    ng = length(groups)
+    t = zeros(ng); a = zeros(ng); e = zeros(ng); ψ = zeros(ng)
+    plx = zeros(ng); pmf = zeros(ng); inst = zeros(Int, ng)
+    for (b, g) in enumerate(groups)
+        w = iad.weight[g]
+        W = sum(w)
+        h = first(g)
+        t[b]    = iad.t[h] + sum(w .* (iad.t[g] .- iad.t[h])) / W
+        a[b]    = sum(w .* iad.abscissa[g]) / W
+        e[b]    = 1 / sqrt(W)
+        ψ[b]    = iad.psi[h] +
+                  sum(w .* [rem2pi(iad.psi[i] - iad.psi[h], RoundNearest) for i in g]) / W
+        plx[b]  = sum(w .* iad.parallax_factor[g]) / W
+        pmf[b]  = sum(w .* iad.pm_factor[g]) / W
+        inst[b] = iad.inst[h]
+    end
+    return IADData(; t = t, abscissa = a, abscissa_err = e, psi = ψ,
+                   parallax_factor = plx, pm_factor = pmf, inst = inst,
+                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+end
+
+"""
+    bin_transits(iad; psi_tol = 1e-4, label = "", verbose = true) -> (iad_binned, report)
+
+Replace the CCD abscissae of each Gaia field-of-view transit by one
+inverse-variance-weighted mean abscissa. Opt-in (`bin_transits: true` on a
+`gaia_dr4` or `iad` block); `iad` itself is never modified.
+
+A transit is grouped exactly as [`clip_transit_outliers`](@ref) groups it: a
+contiguous run of one instrument within `_IAD_GROUP_TOL` of its head whose
+scan angles agree to `psi_tol` rad. For a transit of CCDs `j` with weights
+`w_j = 1/σ_j²` the binned record is
+
+    a = Σ w_j a_j / Σ w_j,    σ = 1 / sqrt(Σ w_j)
+
+at the weighted-mean time, scan angle, parallax factor and proper-motion
+factor. Over a 40 s transit the model is linear in all four, so the binned
+abscissa is the model evaluated at the binned values, and with the reported
+errors the binned likelihood carries the same information on every model
+parameter as the CCD one (the χ² differs by the within-transit scatter only,
+a constant).
+
+What changes is the error model: an along-scan jitter `sigma_iad_<name>` is
+then added once per transit, not once per CCD, i.e. it describes scatter
+BETWEEN transits (attitude and calibration errors shared by the CCDs of one
+transit), which the CCD likelihood treats as independent per CCD.
+
+Groups whose scan angles disagree (Hipparcos records sharing an epoch) and
+single-CCD transits pass through unchanged.
+
+`report`: `step = "bin_transits"`, `n_ccds_in`, `n_transits_out`, and
+`n_ccds_per_transit` (the count behind each output record).
+"""
+function bin_transits(iad::IADData; psi_tol::Real = 1e-4, label::AbstractString = "",
+                      verbose::Bool = true)
+    groups = _iad_fov_transits(iad; psi_tol = psi_tol)
+    out = _iad_bin_groups(iad, groups)
+    report = (step = "bin_transits", n_ccds_in = n_iad(iad), n_transits_out = n_iad(out),
+              n_ccds_per_transit = length.(groups))
+    if verbose
+        tag = isempty(label) ? "" : " ($label)"
+        @info "bin_transits$tag: $(report.n_ccds_in) CCD abscissae -> " *
+              "$(report.n_transits_out) field-of-view transits"
+    end
+    return out, report
+end
+
+"""
+    clip_outlier_transits(iad; nsigma = 5.0, psi_tol = 1e-4, max_iter = 10,
+                          label = "", verbose = true) -> (iad_clean, report)
+
+Drop whole field-of-view transits whose mean abscissa is far from a robust
+no-orbit solution of their instrument. Opt-in (`clip_transits: true`, or a
+number of σ, on a `gaia_dr4` or `iad` block). Runs after `clip_outliers` and
+`bin_transits`; on unbinned data the transit means are formed internally (as
+[`bin_transits`](@ref) forms them) and every CCD of a dropped transit goes.
+
+# The rule
+
+Per instrument (at least 12 transits), on the transit means `a_i` with
+errors `σ_i`:
+
+1. Weighted least-squares fit of the linear single-star model: along-scan
+   zero point, `(Δα*, Δδ)` (sin ψ, cos ψ), parallax (parallax factor) and
+   proper motion (pm factor × sin ψ, cos ψ) -- the columns the likelihood
+   marginalises.
+2. Normalised residuals `u_i = r_i / σ_i`, robust scale `s = 1.4826 · MAD(u)`.
+3. Flag `|u_i − median(u)| > nsigma · s`; refit without the flagged transits
+   and repeat until the flagged set stops changing (`max_iter`).
+
+The MAD scale absorbs any excess common to all transits (under-reported
+errors, a low-amplitude orbit), so what is flagged is a transit that is an
+outlier against the other transits, not against the reported errors.
+
+Unlike `clip_outliers` this IS a model clip: an orbit the five-parameter
+solution misses enters the residuals. A smooth wobble widens `s` and is not
+flagged; a short-period or very eccentric orbit whose reflex is large at a
+few transits can be. That is why it is opt-in and why every dropped transit
+is logged and reported: check the report against the fitted orbit.
+
+# Report
+
+`step = "clip_transits"`, `nsigma`, `n_transits_in`, `n_transits_rejected`,
+`n_in` / `n_out` (records: CCDs when unbinned), `scale` (the MAD scale of `u`
+per instrument, `nothing` where not tested), and per dropped transit `t`
+(weighted-mean epoch), `inst`, `residual` (mas), `z` (`(u − median u)/s`)
+and `n_ccds` (input records in the transit: CCDs unbinned, 1 once binned).
+"""
+function clip_outlier_transits(iad::IADData; nsigma::Real = 5.0, psi_tol::Real = 1e-4,
+                               max_iter::Int = 10, label::AbstractString = "",
+                               verbose::Bool = true)
+    nsigma > 0 || throw(ArgumentError("nsigma must be positive, got $nsigma"))
+    groups = _iad_fov_transits(iad; psi_tol = psi_tol)
+    tr = _iad_bin_groups(iad, groups)
+    nt = n_iad(tr)
+    bad = falses(nt)
+    resid = zeros(nt); zz = zeros(nt)
+    scales = Union{Nothing, Float64}[nothing for _ in 1:n_iad_inst(tr)]
+    for m in 1:n_iad_inst(tr)
+        idx = findall(==(m), tr.inst)
+        length(idx) >= 12 || continue             # too few transits for a robust scale
+        pmf = tr.pm_factor[idx]
+        X = hcat(ones(length(idx)), tr.sinpsi[idx], tr.cospsi[idx],
+                 tr.parallax_factor[idx], tr.sinpsi[idx] .* pmf, tr.cospsi[idx] .* pmf)
+        sw = 1 ./ tr.abscissa_err[idx]
+        y = tr.abscissa[idx]
+        flag = falses(length(idx))
+        for _ in 1:max_iter
+            keep = .!flag
+            q = (sw[keep] .* X[keep, :]) \ (sw[keep] .* y[keep])
+            all(isfinite, q) || break
+            r = y .- X * q
+            u = r .* sw
+            c = median(u[keep])
+            s = 1.4826 * median(abs.(u[keep] .- c))
+            s > 0 || break
+            z = (u .- c) ./ s
+            resid[idx] = r; zz[idx] = z; scales[m] = s
+            newflag = abs.(z) .> nsigma
+            newflag == flag && break
+            flag = newflag
+        end
+        bad[idx] = flag
+    end
+    rej = findall(bad)
+    report = (step = "clip_transits", nsigma = Float64(nsigma), n_transits_in = nt,
+              n_transits_rejected = length(rej), n_in = n_iad(iad),
+              n_out = n_iad(iad) - sum(Int[length(groups[b]) for b in rej]; init = 0),
+              scale = scales, t = tr.t[rej], inst = tr.inst[rej],
+              residual = resid[rej], z = zz[rej], n_ccds = length.(groups[rej]))
+    if verbose
+        tag = isempty(label) ? "" : " ($label)"
+        lines = ["MJD $(round(report.t[r]; digits = 4))  inst $(report.inst[r])  " *
+                 "residual $(round(report.residual[r]; digits = 3)) mas " *
+                 "($(round(report.z[r]; digits = 1))σ robust, $(report.n_ccds[r]) record(s))"
+                 for r in eachindex(rej)]
+        @info "clip_outlier_transits$tag: dropped $(length(rej)) of $nt transits at " *
+              "$(nsigma)σ (robust) from a no-orbit five-parameter solution" *
+              (isempty(lines) ? "" : "\n  " * join(lines, "\n  "))
+    end
+    isempty(rej) && return iad, report
+    keep = reduce(vcat, [collect(groups[b]) for b in 1:nt if !bad[b]]; init = Int[])
+    for m in 1:n_iad_inst(iad)
+        any(i -> iad.inst[i] == m, keep) || throw(ArgumentError(
+            "clip_outlier_transits rejected every transit of instrument $m"))
+    end
+    clean = IADData(; t = iad.t[keep], abscissa = iad.abscissa[keep],
+                    abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
+                    parallax_factor = iad.parallax_factor[keep],
+                    pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+    return clean, report
+end
+
+"""
+    prepare_iad(iad; clip_outliers = nothing, bin = false, clip_transits = nothing,
+                label = "") -> (iad, reports)
+
+The per-instrument data options of a `gaia_dr4` / `iad` block, in their one
+order: [`clip_transit_outliers`](@ref) (CCDs against their own transit, at
+`clip_outliers` σ), then [`bin_transits`](@ref), then
+[`clip_outlier_transits`](@ref) (whole transits, at `clip_transits` σ).
+`nothing`/`false` skips a step. `reports` holds one report per step run.
+"""
+function prepare_iad(iad::IADData; clip_outliers = nothing, bin::Bool = false,
+                     clip_transits = nothing, label::AbstractString = "")
+    reports = Any[]
+    if clip_outliers !== nothing
+        iad, rep = clip_transit_outliers(iad; nsigma = clip_outliers, label = label)
+        push!(reports, merge((step = "clip_outliers",), rep))
+    end
+    if bin
+        iad, rep = bin_transits(iad; label = label)
+        push!(reports, rep)
+    end
+    if clip_transits !== nothing
+        iad, rep = clip_outlier_transits(iad; nsigma = clip_transits, label = label)
+        push!(reports, rep)
+    end
+    return iad, reports
+end
+
 """
     GOSTData
 
