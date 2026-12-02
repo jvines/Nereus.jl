@@ -254,8 +254,10 @@ fit_astrometry(iad = Dict("catalogue" => "hipparcos", "hip" => 27321))
 ```
 
 Supported catalogues are `gaia_dr4` (also `gaia_epoch`, `dr4`) and
-`hipparcos` (also `hip`, `iad`). A `"path"` key, or `NEREUS_GAIA_DR4_XML`,
-short-circuits the download. `resolve_astrometry(spec)` does this standalone,
+`hipparcos` (also `hip`, `iad`). A `gaia_dr4` reference is fetched from the
+ESA archive and cached ([Gaia DR4 epoch data](gaia_dr4.md)); a `"path"` key, or
+`NEREUS_GAIA_DR4_XML`, reads a local file instead (a path that is not a file is
+an error), and `"release" => "prerelease"` reads the June 2026 pre-release. `resolve_astrometry(spec)` does this standalone,
 and passing an `IADData` straight through works too.
 
 Two per-instrument options ride on the same reference. `"jitter"` (default

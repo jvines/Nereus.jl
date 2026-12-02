@@ -231,6 +231,8 @@ rather than a single number trusted.
     "relastrom": { "csv": "/work/in/relastrom.csv" },             // direct-imaging, OR `values`
     "gaia_dr3":  { "params": [86.5, 1.2, 35.2, 12.1, -5.4],       // [α, δ, ϖ, μα*, μδ]
                    "cov": [[/* 5×5 */]], "t_ref": 2016.0 },
+    "gaia_dr4":  { "dr3_source_id": 3937211745905473024,          // OR "source_id" (DR4); fetched + cached at run time
+                   "epoch_astrometry": true, "epoch_rv": true },  // see docs/src/gaia_dr4.md
 
     "transit_times": [                     // measured mid-transit times, one block per planet
       {
@@ -616,7 +618,7 @@ sampler also takes `max_seconds`, `max_evals` and, for `transdim_pt_emcee`,
 
 ### `data`
 The `data` block must contain at least one of `rv`, `transit_photometry`,
-`iad`, `gost`, `hgca`, `relastrom`, `gaia_dr3`, `rm_nights`, `tomography`,
+`iad`, `gost`, `hgca`, `relastrom`, `gaia_dr3`, `gaia_dr4`, `rm_nights`, `tomography`,
 `transit_times`, `ccf` (`_validate_config`). `rm_nights` and `tomography` belong to an
 obliquity fit and need a `model.obliquity` block — see
 [obliquity_jobs.md](src/obliquity_jobs.md). `transit_times` alone is a complete
@@ -637,7 +639,10 @@ fit (a linear or TTV ephemeris from published mid-times).
 - **`transit_photometry`** — a list; each LC has its own `instrument` and
   `exposure_time` (seconds; stored per-cadence in days, `src/runner.jl:838-844`).
   Instrument names are sorted-unique → integer indices.
-- **`iad`** — `hip_id` (auto-fetches the Hipparcos IAD bundle) or `values`
+- **`iad`** — `hip_id` (auto-fetches the Hipparcos IAD bundle), `source_id`
+  (Gaia DR4 epoch astrometry, fetched from the archive like `gaia_dr4`; `path`
+  or `NEREUS_GAIA_DR4_XML` reads a local VOTable, `release: "prerelease"` the
+  June 2026 pre-release) or `values`
   (`t`, `abscissa`, `abscissa_err`, `psi`, `parallax_factor`, `pm_factor`).
   Two keys per block. `"jitter"` (default `true`) gives each IAD instrument
   its own `sigma_iad_<name>` along-scan jitter (mas, added in
@@ -681,6 +686,17 @@ fit (a linear or TTV ephemeris from published mid-times).
 - **`relastrom`** — `{csv}` or `values` (`t`, `ra_off`, `dec_off`, `ra_err`,
   `dec_err`, `planet_idx?`).
 - **`gaia_dr3`** — `{params:[α,δ,ϖ,μα*,μδ], cov:5×5, t_ref}`.
+- **`gaia_dr4`** — Gaia DR4 epoch astrometry and/or epoch RVs of one star,
+  fetched from the ESA archive at run time (TAP + DataLink) and cached
+  content-addressed for offline reruns: `source_id` (DR4) or `dr3_source_id`
+  (mapped through `gaiadr4.dr3_neighbourhood`; none or several counterparts is
+  an error), `epoch_astrometry` / `epoch_rv` (default `true`). The astrometry
+  is one more IAD instrument (`GaiaDR4_<source_id>`, or `instrument`; `jitter`
+  and `clip_outliers` as for `iad`), the RVs one more RV instrument
+  (`GAIA_RVS`, or `rv_instrument`) with its own offset and jitter. Also
+  `drop_rv_outliers`, `offline`, `refresh`, `cache_dir`, `data_structure`.
+  `GAIA_USER` / `GAIA_PASSWORD` log in to the archive. Full description:
+  [gaia_dr4.md](src/gaia_dr4.md).
 - **`transit_times`** — measured mid-transit times: a list
   of per-planet blocks (schema above). See "Transit times" below.
 - **`ccf`** — CCF profiles fitted as Gaussian line components, static or tied

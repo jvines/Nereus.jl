@@ -7,6 +7,30 @@ git history (`git log --first-parent develop`).
 
 ### Added
 
+- **Gaia DR4 epoch data fetched at run time.** A `data.gaia_dr4` block (`source_id`, or `dr3_source_id`
+  mapped through the archive's `gaiadr4.dr3_neighbourhood`; `epoch_astrometry`, `epoch_rv`) fetches the
+  star's DR4 epoch astrometry and single-lined epoch RVs from the ESA archive over TAP and DataLink,
+  discovering the products from the DataLink service descriptors, and caches the raw responses
+  content-addressed (SHA-256) so reruns work offline (`offline`, `NEREUS_OFFLINE=1`). The astrometry is one
+  more IAD instrument (`GaiaDR4_<source_id>`), the RVs one more RV instrument (`GAIA_RVS`, BJD_TDB, m/s) with
+  its own offset and jitter; `summary.json` records the products and their hashes under `gaia_dr4`.
+  Anonymous by default, ESA login with `GAIA_USER` / `GAIA_PASSWORD`; batched, one request at a time,
+  retries with backoff, the maintenance page recognised. Julia API: `fetch_gaia_dr4_epoch`,
+  `resolve_gaia_dr4_source_id(s)`, `discover_gaia_dr4_products`, `read_gaia_epoch_rv`. See
+  `docs/src/gaia_dr4.md`.
+- **`read_gaia_epoch_votable` reads any VOTable layout.** Columns are decoded from the FIELD declarations
+  (TABLEDATA, BINARY, BINARY2; variable-length or fixed `[10]` arrays, as in the DR4 data model), from a
+  path or bytes; identical output on the June 2026 pre-release.
+
+### Changed
+
+- **`iad` references to a Gaia DR4 `source_id` are fetched from the archive.** A job's `data.iad` block with
+  `source_id`, and `fit_astrometry(iad = Dict("catalogue" => "gaia_dr4", ...))`, now read the released DR4 epoch
+  astrometry through the same cached archive fetch as `data.gaia_dr4`, instead of the June 2026 pre-release
+  file. `"release": "prerelease"` reads the pre-release file as before; `path` / `NEREUS_GAIA_DR4_XML` still
+  read a local file, and a path that is not a file is now an error instead of a silent switch to the
+  pre-release.
+
 - **Classical RV phase fold.** `plot_rv_phasefold(...; inst_palette = :classical)` (and
   `plot_rv_timeseries`; `output.plot_kwargs.inst_palette = "classical"` in a job config, which sets both)
   colors instruments from a categorical set: Okabe-Ito (colorblind-safe)
