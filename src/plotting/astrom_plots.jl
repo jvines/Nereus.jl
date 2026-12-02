@@ -886,9 +886,13 @@ end
 # 3. Joint RV + astrometry phase fold
 # =====================================================================
 
+# Posterior draws behind the bands of `plot_rv_astrom_phasefold`. A few hundred
+# draw a band as smooth as the plot needs; 20000 took minutes on a joint fit.
+const ASTROM_PHASEFOLD_N_DRAWS = 500
+
 """
     plot_rv_astrom_phasefold(chains, params, data;
-                              n_draws=100, planet_idx=1,
+                              n_draws=, planet_idx=1,
                               output=nothing, fmt=:png, figsize=(1100, 1300))
 
 Two-panel joint diagnostic for an RV+astrometry fit:
@@ -913,7 +917,7 @@ Returns the `Figure`. Requires both RV and (relAST or HGCA)
 astrometry.
 """
 function plot_rv_astrom_phasefold(chains, params, data;
-                                    n_draws::Int = 20000,
+                                    n_draws::Int = ASTROM_PHASEFOLD_N_DRAWS,
                                     planet_idx::Int = 1,
                                     output::Union{Nothing, String} = nothing,
                                     fmt::Symbol = :png,
@@ -1056,7 +1060,12 @@ function plot_rv_astrom_phasefold(chains, params, data;
         t_fine = tp_med .+ ph_fine .* P_med
         model_fine = compute_rv_model_planet(theta_med, data, t_fine,
                                                planet_idx)
-        lines!(ax_rv, ph_fine, model_fine;
+        # The line is the pointwise median of the draws the band is made of, on
+        # the same phase grid and frame (periastron), so it is inside and
+        # centred in the band; the max-lp curve only when there is no band. The
+        # data above are folded on the max-lp orbit.
+        line_fine = ci_band === nothing ? model_fine : ci_band.median
+        lines!(ax_rv, ph_fine, line_fine;
                 color = :black, linewidth = 2.5)
 
         xlims!(ax_rv, -0.5, 0.5)
@@ -1068,8 +1077,8 @@ function plot_rv_astrom_phasefold(chains, params, data;
             yk = _ylim_keep_inst(data.rv_inst, params; ylim_instruments, ylim_exclude) .&
                  (_is_sb2_data(data) ? (data.rv_comp .== 1) : trues(length(data.t_rv)))
             vals = rv_folded[yk]; errs = data.rv_err[yk]
-            extra = ci_band === nothing ? model_fine :
-                    vcat(model_fine, _band_extra(vals, errs, model_fine, ci_band))
+            extra = ci_band === nothing ? line_fine :
+                    vcat(line_fine, _band_extra(vals, errs, line_fine, ci_band))
             lo = filter(isfinite, vcat(vals .- errs, extra))
             hi = filter(isfinite, vcat(vals .+ errs, extra))
             if !isempty(lo) && maximum(hi) > minimum(lo)
@@ -1722,6 +1731,7 @@ function plot_pm_anomaly(chains, params, data;
         ndraw = min(n_draws, length(active_idx))
         proj_ra  = fill(NaN, max(ndraw, 0), length(dr_proj))
         proj_dec = fill(NaN, max(ndraw, 0), length(dr_proj))
+        med_ra = nothing; med_dec = nothing    # pointwise median of the band draws
         if ndraw > 0
             draw_idx = active_idx[rand(1:length(active_idx), ndraw)]
             ng = length(t_grid)
@@ -1773,6 +1783,8 @@ function plot_pm_anomaly(chains, params, data;
                     lo_dec[k] = NaN; hi_dec[k] = NaN
                 end
             end
+            med_ra  = [(c = filter(isfinite, view(μra_mat,  :, k)); length(c) >= 4 ? median(c) : NaN) for k in 1:ng]
+            med_dec = [(c = filter(isfinite, view(μdec_mat, :, k)); length(c) >= 4 ? median(c) : NaN) for k in 1:ng]
             ok_ra  = isfinite.(lo_ra)  .& isfinite.(hi_ra)
             ok_dec = isfinite.(lo_dec) .& isfinite.(hi_dec)
             if any(ok_ra)
@@ -1816,10 +1828,14 @@ function plot_pm_anomaly(chains, params, data;
                     μdec_m[k] += μd
                 end
             end
-            lines!(ax_ra,  t_grid, μra_m;
+            # The line is the median of the draws the band is made of, so it
+            # sits inside and centred in it; the max-lp curve only when no
+            # draws were taken.
+            lra, ldec = med_ra === nothing ? (μra_m, μdec_m) : (med_ra, med_dec)
+            lines!(ax_ra,  t_grid, lra;
                     color = NEREUS_COLORS.model, linewidth = 2.0,
-                    label = "Best fit")
-            lines!(ax_dec, t_grid, μdec_m;
+                    label = med_ra === nothing ? "Best fit" : "Posterior median")
+            lines!(ax_dec, t_grid, ldec;
                     color = NEREUS_COLORS.model, linewidth = 2.0)
         end
 
