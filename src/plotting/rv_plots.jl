@@ -541,7 +541,7 @@ function plot_rv_phasefold(chains, params, data;
                             fmt::Symbol=:png,
                             save_pdf::Bool=false,
                             figsize=FIG_RV_FOLD,
-                            n_draws::Int=60000,
+                            n_draws::Int=ASTROM_PHASEFOLD_N_DRAWS,
                             bf_cutoff::Real=10.0,
                             credmass::Real=0.85,
                             subtract_gp::Bool=true,
