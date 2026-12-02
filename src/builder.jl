@@ -370,7 +370,7 @@ function build_target(;
 
     for (name, spec) in pairs(rv)
         for (key, val) in pairs(spec)
-            key === :data && continue
+            key in (:data, :time_format, :source, :ra, :dec) && continue   # read by _spec_bjd
             priors_dict["$(key)_$(name)"] = _to_prior_spec(val)
         end
     end
@@ -380,7 +380,7 @@ function build_target(;
     # `exposure_time` is data, not a prior, and was handled above.
     for (name, spec) in pairs(phot)
         for (key, val) in pairs(spec)
-            key in (:data, :exposure_time) && continue
+            key in (:data, :exposure_time, :time_format, :source, :ra, :dec) && continue
             priors_dict["$(key)_$(name)"] = _to_prior_spec(val)
         end
     end
