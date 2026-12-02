@@ -3,6 +3,24 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## 0.9.17
+
+### Fixed
+
+- **A burn-in that leaves nothing to record is refused up front.** `pt_emcee`, `transdim_pt_emcee`, `pt_whitening`, `ensemble`,
+  `ess` and the NUTS warm start now raise an `ArgumentError` naming the sampler and both values (`n_burnin = 2000` against
+  `n_steps = 1500`, the `pt_emcee` defaults) instead of dying in the summary with `empty data vector`.
+
+### Added
+
+- **Gaia DR4 epoch data on the typed fits.** `fit_joint`, `fit_rv` and `fit_astrometry` take a
+  `gaia_dr4` keyword: exactly a job config's `data.gaia_dr4` block (same keys, same reader, same
+  cache and offline rules). The epoch RVs join the RV data as the instrument `GAIA_RVS`
+  (`gamma_GAIA_RVS`, `sigma_GAIA_RVS`), the epoch astrometry as the IAD instrument
+  `GaiaDR4_<id>`; the fetch provenance lands in `summary["gaia_dr4"]`. An RV-only `fit_joint`
+  needs no RV channel. A `GAIA_RVS` instrument already in the RV channel, or an `iad` entry with
+  the same astrometry name, is refused as double counting.
+
 ## 0.9.16
 
 ### Added

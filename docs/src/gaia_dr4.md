@@ -63,6 +63,21 @@ ep.astrometry.iad          # IADData
 ep.rv.bjd, ep.rv.rv, ep.rv.rv_err   # BJD_TDB, m/s, m/s
 ```
 
+## From the typed API
+
+`fit_joint(...; gaia_dr4 = Dict(...))` (and `fit_rv`, `fit_astrometry`, with the other
+product switched off) takes the same dictionary as `data.gaia_dr4` above and reads it through
+the same code. The Gaia RVs become the RV instrument `GAIA_RVS`, the epoch astrometry the IAD
+instrument `GaiaDR4_<id>`, and `summary["gaia_dr4"]` carries the provenance. `fit_joint` accepts
+`gaia_dr4` with fewer than two channels.
+
+```julia
+fit_joint(rv_channel, as_channel; gaia_dr4 = Dict("source_id" => 4912062772547406976,
+                                                  "epoch_astrometry" => false))
+```
+
+From Python this is the `GaiaDR4` channel of astronereus.
+
 ## What is fetched, and how
 
 **DR3 → DR4.** A DR3 id is never used as a DR4 id. It is looked up in the TAP
@@ -78,22 +93,25 @@ or `fit_astrometry(iad = Dict("catalogue" => "gaia_dr4", "source_id" => ...))`;
 both go through the same cached fetch (DR4 `source_id` only). There, `path`
 reads a local VOTable and `release: "prerelease"` the June 2026 pre-release.
 
-**Products.** The DataLink `links` service is asked for
-`ID = "Gaia DR4 <source_id>"`, and the products are read from its answer, not
-from a fixed list: rows with an `access_url` are used as they are, and rows
-that point at a service descriptor are expanded over its input parameters (the
-source id from the row, each advertised retrieval type, the `DATAMODEL_GAIA`
-data structure, VOTable format, release Gaia DR4). DR4 renamed several DataLink
-structures relative to DR3, so products are matched by what their names say:
+**Products.** Each product is requested from the data server directly,
+`<data-server>/data?ID=Gaia DR4 <source_id>&RETRIEVAL_TYPE=<RT>&LINKING_PARAMETER=SOURCE_ID`
+-- the URL the released archive's DataLink `#this` rows point at. The DataLink
+`links` service itself is not consulted: it is slow or unavailable under load
+and adds nothing. The retrieval types, in order, keeping the first that holds
+the source's rows:
 
-- epoch astrometry: `EPOCH` + `ASTROMETRY` (`EPOCH_ASTROMETRY`, preferred over
-  `EPOCH_ASTROMETRY_BRIGHT` and `EPOCH_ASTROMETRY_CROWDED_FIELD`, which have the
-  same columns);
-- epoch RVs: `RVS` + `SINGLE` (`EPOCH_PARAMETERS_RVS_SINGLE`, the table
-  `rvs_epoch_parameters_single`). Double-lined transits
-  (`EPOCH_PARAMETERS_RVS_DOUBLE`) are not read: they are two stars' velocities.
+- epoch astrometry: `EPOCH_ASTROMETRY`, then `EPOCH_ASTROMETRY_BRIGHT` (same
+  columns);
+- epoch RVs: `EPOCH_PARAMETERS_RVS_SINGLE` (the table
+  `rvs_epoch_parameters_single`). Double-lined transits are not read: they are
+  two stars' velocities.
 
-A DataLink row or parameter naming another data release is an error. ZIP and
+The data server builds a product before it sends a byte (40 s and more under
+load), so requests wait up to the session `timeout` (180 s) for the first byte
+and are retried with backoff (6 retries) on 429/5xx and timeouts.
+`discover_gaia_dr4_products` still parses a DataLink `links` answer (both
+`#this` rows with a direct `access_url` and service descriptors) for callers
+that have one. ZIP and
 gzip packaging are unpacked. Products are read as VOTable, ECSV or CSV; the VOTable reader
 decodes columns from their FIELD declarations (TABLEDATA, BINARY, BINARY2), so a
 change between fixed and variable-length arrays does not matter.
@@ -105,12 +123,18 @@ barycentric-corrected), Δt from J2017.5.
 **Epoch RVs** keep the rows with `rv_validity_flag = true`, a finite
 `radial_velocity`, a positive `radial_velocity_error` and a finite time; a
 repeated `transit_id` is kept once. Velocities are converted from km/s to m/s.
-The time is `obs_time_rv` (days from JD 2455197.5, TCB) plus
-`obs_time_bary_corr` (ns), which the data model says is added to move the time
-from Gaia to the barycentre, converted from TCB to TDB (IAU 2006 B3), so the
-series is in BJD_TDB like any other RV series. `radial_velocity_error` already
-carries the archive's correction for underestimated errors; the instrument
-jitter takes up the rest. The archive's `outlier_status` is a time-series
+The time is `obs_time_rv` (days from JD 2455197.5, TCB), converted from TCB to
+TDB (IAU 2006 B3), so the series is in BJD_TDB like any other RV series.
+`obs_time_rv` is already barycentric (DR4 documentation, section 25.18.2: "the
+mean barycentric time over the CCDs used to obtain radial_velocity");
+`obs_time_bary_corr` is the Roemer correction used to compute it and is not
+added again. On the released products, `obs_time_rv` sits a constant 59 s (the
+AF to RVS crossing) after the astrometry's barycentric time of the same
+transit. `radial_velocity` is the final barycentric velocity: the
+`rv_systematic_corr` column records a correction the pipeline already applied
+to the spectra (25.18.2, 6.4.8.6), so it is not applied again.
+`radial_velocity_error` already carries the archive's correction for
+underestimated errors (6.4.8.7); the instrument jitter takes up the rest. The archive's `outlier_status` is a time-series
 statistic that a real orbit can trip, so it is ignored unless
 `drop_rv_outliers` is set (then odd values, RV outliers, are dropped).
 
