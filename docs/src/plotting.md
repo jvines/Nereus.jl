@@ -322,6 +322,10 @@ posterior-sampled orbits (`n_draws=0` ⇒ no fan, the default). The host
 star sits at the origin (star glyph); periastron (red diamond) is
 annotated; the x-axis is reversed (north up, east left). `bf_cutoff`
 default `5.0`. No-ops if `data.relastrom` is `nothing`.
+A companion with no relAST rows (e.g. an RV + IAD planet) is drawn as the
+**stellar reflex orbit** about the barycentre, the quantity the epoch astrometry
+measures, read in μas when it is under 1 mas; `plot_rv_astrom_phasefold` does
+the same in its sky panel.
 
 ### `plot_relastrom_timeseries(chains, params, data; n_draws, planet_idx, output, fmt, save_pdf, figsize, bf_cutoff)`
 

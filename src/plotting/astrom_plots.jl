@@ -179,17 +179,39 @@ aware (handles `:a_driven` mode where the period is derived from a).
 @inline _orbit_period_days(theta::Theta, k::Int) = planet_P(theta, k)
 
 """
-    _trace_orbit(orb, t_start, P; n_pts=400) -> (Δra, Δdec)
+    _has_relastrom(data, planet_idx) -> Bool
 
-Sample the companion's sky-plane offset over one full orbital period
-starting at `t_start` (BJD). Returns vectors of (mas, mas).
+Whether companion `planet_idx` has relative-astrometry rows. Without them the
+sky-plane figures draw the star's reflex (what IAD/GOST/HGCA measure), not the
+companion's relative orbit, which no data constrain on the sky.
 """
-function _trace_orbit(orb, t_start::Real, P::Real; n_pts::Int = 400)
+_has_relastrom(data, planet_idx::Int) =
+    data.relastrom !== nothing && any(==(planet_idx), data.relastrom.planet_idx)
+
+"""
+    _sky_offset(orb, t, M_sec) -> (Δra*, Δdec)
+
+Sky-plane offset [mas] at `t`: the companion relative to the star when
+`M_sec === nothing`, else the star's reflex about the barycentre
+(`star_reflex_offset`, as the `astrometry_model` sky panel draws it).
+"""
+@inline _sky_offset(orb, t::Real, ::Nothing) = relastrom_offset(orb, t)
+@inline _sky_offset(orb, t::Real, M_sec::Real) = star_reflex_offset(orb, t, M_sec)
+
+"""
+    _trace_orbit(orb, t_start, P; n_pts=400, M_sec=nothing) -> (Δra, Δdec)
+
+Sample the sky-plane offset over one full orbital period starting at
+`t_start` (BJD): the companion's relative orbit, or the star's reflex when
+`M_sec` is given (`_sky_offset`). Returns vectors of (mas, mas).
+"""
+function _trace_orbit(orb, t_start::Real, P::Real; n_pts::Int = 400,
+                      M_sec = nothing)
     ts = collect(range(t_start, t_start + P; length = n_pts))
     Δra  = Vector{Float64}(undef, n_pts)
     Δdec = Vector{Float64}(undef, n_pts)
     @inbounds for (i, t) in enumerate(ts)
-        r, d = relastrom_offset(orb, t)
+        r, d = _sky_offset(orb, t, M_sec)
         Δra[i]  = r
         Δdec[i] = d
     end
@@ -316,6 +338,11 @@ The host star sits at the origin (star glyph, which no other element of the
 figure uses); periastron of the best-fit orbit is a red diamond. The x-axis is
 reversed so RA increases to the LEFT (north up, east left convention).
 
+A companion with no relAST rows has no measured relative orbit: the figure then
+draws the star's reflex orbit (`star_reflex_offset`, barycentre at the origin),
+the quantity IAD/GOST/HGCA measure, titled "Stellar reflex orbit". Either way
+the axes are read in mas or μas from the final extent (`_sky_units!`).
+
 Returns the `Figure`.
 """
 function plot_orbit_skyplane(chains, params, data;
@@ -328,6 +355,9 @@ function plot_orbit_skyplane(chains, params, data;
                               bf_cutoff::Real = 5.0)
     relast = data.relastrom
     _has_astrom_orbit(params, planet_idx) || return Figure()   # no astrometric orbit
+    # No relAST for this companion: the data measure the star's reflex, so
+    # that is the orbit drawn (barycentre at the origin), not the relative one.
+    reflex = !_has_relastrom(data, planet_idx)
 
     with_theme(nereus_theme()) do
         fig = Figure(; size = figsize)
@@ -335,6 +365,7 @@ function plot_orbit_skyplane(chains, params, data;
         ax = Axis(ga[1, 1];
                    xlabel = _sky_xlabel("mas"),
                    ylabel = _sky_ylabel("mas"),
+                   title = reflex ? "Stellar reflex orbit" : "",
                    aspect = DataAspect())
         _flip_xaxis!(ax)
 
@@ -360,10 +391,11 @@ function plot_orbit_skyplane(chains, params, data;
                 M_pri = astrom_M_pri(theta)
                 plx   = astrom_plx(theta)
                 try
-                    orb, _ = Nereus._planet_orbit(theta, planet_idx,
+                    orb, Ms = Nereus._planet_orbit(theta, planet_idx,
                                                     M_pri, plx, data.t_ref)
                     Δra, Δdec, _ = _trace_orbit(orb, data.t_ref, P;
-                                                  n_pts = 250)
+                                                  n_pts = 250,
+                                                  M_sec = reflex ? Ms : nothing)
                     lines!(ax, Δra, Δdec;
                             color = (NEREUS_COLORS.ci, 0.15),
                             linewidth = 0.8)
@@ -382,16 +414,19 @@ function plot_orbit_skyplane(chains, params, data;
             M_pri_med = astrom_M_pri(theta_med)
             plx_med   = astrom_plx(theta_med)
             try
-                orb_med, _ = Nereus._planet_orbit(theta_med, planet_idx,
+                orb_med, Ms_med = Nereus._planet_orbit(theta_med, planet_idx,
                                                     M_pri_med, plx_med,
                                                     data.t_ref)
+                Ms_sky = reflex ? Ms_med : nothing
                 Δra_m, Δdec_m, ts_m = _trace_orbit(orb_med, data.t_ref,
-                                                     P_med; n_pts = 600)
+                                                     P_med; n_pts = 600,
+                                                     M_sec = Ms_sky)
                 orbit_xspan = maximum(Δra_m) - minimum(Δra_m)
                 orbit_yspan = maximum(Δdec_m) - minimum(Δdec_m)
                 lines!(ax, Δra_m, Δdec_m;
                         color = NEREUS_COLORS.model,
-                        linewidth = 2.5, label = "Best fit")
+                        linewidth = 2.5,
+                        label = reflex ? "Stellar reflex (best fit)" : "Best fit")
 
                 # Compute periastron position now, defer the scatter
                 # call so it sits on top of the data markers.
@@ -401,7 +436,7 @@ function plot_orbit_skyplane(chains, params, data;
                 e_med, _ = planet_e_w(theta_med, planet_idx)
                 tp_med = anchor_to_tp(time_kind, t_anc, P_med, e_med, ω_med, data.t_ref,
                                       params.config.parametrization.t_ref_c)
-                periastron_pos = relastrom_offset(orb_med, tp_med)
+                periastron_pos = _sky_offset(orb_med, tp_med, Ms_sky)
             catch err
                 @warn "Could not trace median orbit" exception=err
             end
@@ -414,10 +449,11 @@ function plot_orbit_skyplane(chains, params, data;
         plotted_inst_obs = false
         if isfinite(P_med) && P_med > 0 && n_rv(data) > 0
             try
-                orb_for_obs, _ = Nereus._planet_orbit(theta_med, planet_idx,
+                orb_for_obs, Ms_obs = Nereus._planet_orbit(theta_med, planet_idx,
                                                        astrom_M_pri(theta_med),
                                                        astrom_plx(theta_med),
                                                        data.t_ref)
+                Ms_obs_sky = reflex ? Ms_obs : nothing
                 t_obs = data.t_rv
                 t_min = minimum(t_obs)
                 t_max = maximum(t_obs)
@@ -429,7 +465,7 @@ function plot_orbit_skyplane(chains, params, data;
                     Δra_i  = Vector{Float64}(undef, length(t_i))
                     Δdec_i = Vector{Float64}(undef, length(t_i))
                     @inbounds for k in eachindex(t_i)
-                        Δra_i[k], Δdec_i[k] = relastrom_offset(orb_for_obs, t_i[k])
+                        Δra_i[k], Δdec_i[k] = _sky_offset(orb_for_obs, t_i[k], Ms_obs_sky)
                     end
                     scatter!(ax, Δra_i, Δdec_i;
                               color = t_i .- t_min,
@@ -486,11 +522,12 @@ function plot_orbit_skyplane(chains, params, data;
                       label = "Periastron")
         end
 
-        # ---- 6. Host star at origin -------------------------------
+        # ---- 6. Host star (relative orbit) / barycentre (reflex) at origin
         scatter!(ax, [0.0], [0.0];
                   color = :gold, marker = :star5,
                   markersize = 22, strokewidth = 1.5,
-                  strokecolor = :black, label = "Host star")
+                  strokecolor = :black,
+                  label = reflex ? "Barycentre" : "Host star")
 
         # Legend below the axis to keep the orbit/markers unobscured
         # regardless of orientation.
@@ -910,6 +947,10 @@ Two-panel joint diagnostic for an RV+astrometry fit:
 
 This visually connects the two observable channels.
 
+A companion with no relAST rows gets the star's reflex orbit instead of the
+relative one (barycentre at the origin, RV epochs on the reflex track), as in
+`plot_orbit_skyplane`; the sky axes are read in mas or μas from their extent.
+
 The y-limits of the RV panel ignore the instruments in `ylim_exclude` (default
 the Gaia RVS epoch RVs); `ylim_instruments` names the ones that set them. Points
 outside are drawn as triangles on the axis edge.
@@ -934,6 +975,9 @@ function plot_rv_astrom_phasefold(chains, params, data;
         "plot_rv_astrom_phasefold requires RV data"))
     has_astrometry(data) || throw(ArgumentError(
         "plot_rv_astrom_phasefold requires relAST or HGCA astrometry"))
+    # No relAST for this companion: draw the star's reflex (what the data
+    # measure), barycentre at the origin, not the companion's relative orbit.
+    reflex = !_has_relastrom(data, planet_idx)
 
     with_theme(nereus_theme()) do
         fig = Figure(; size = figsize)
@@ -941,9 +985,11 @@ function plot_rv_astrom_phasefold(chains, params, data;
         ax_rv = Axis(fig[1, 1];
                       xlabel = "Phase",
                       ylabel = rich("RV (m s", superscript("-1"), ")"))
+        # Provisional labels: `_sky_units!` sets the unit once limits are final.
         ax_sky = Axis(fig[2, 1];
                        xlabel = _sky_xlabel("mas"),
                        ylabel = _sky_ylabel("mas"),
+                       title = reflex ? "Stellar reflex orbit" : "",
                        aspect = DataAspect())
         _flip_xaxis!(ax_sky)
 
@@ -1105,9 +1151,10 @@ function plot_rv_astrom_phasefold(chains, params, data;
         plx_med   = astrom_plx(theta_med)
 
         try
-            orb_med, _ = Nereus._planet_orbit(theta_med, planet_idx,
+            orb_med, Ms_med = Nereus._planet_orbit(theta_med, planet_idx,
                                                 M_pri_med, plx_med,
                                                 data.t_ref)
+            Ms_sky = reflex ? Ms_med : nothing
 
             # Colour-coded orbit track (sample at fine phase grid).
             n_track = 600
@@ -1116,7 +1163,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             Δra_t  = Vector{Float64}(undef, n_track)
             Δdec_t = Vector{Float64}(undef, n_track)
             @inbounds for (j, t) in enumerate(t_track)
-                r, d = relastrom_offset(orb_med, t)
+                r, d = _sky_offset(orb_med, t, Ms_sky)
                 Δra_t[j]  = r
                 Δdec_t[j] = d
             end
@@ -1132,7 +1179,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             Δra_rv  = Vector{Float64}(undef, length(data.t_rv))
             Δdec_rv = Vector{Float64}(undef, length(data.t_rv))
             @inbounds for (j, t) in enumerate(data.t_rv)
-                r, d = relastrom_offset(orb_med, t)
+                r, d = _sky_offset(orb_med, t, Ms_sky)
                 Δra_rv[j]  = r
                 Δdec_rv[j] = d
             end
@@ -1170,11 +1217,12 @@ function plot_rv_astrom_phasefold(chains, params, data;
             end
         end
 
-        # Host star
+        # Host star (relative orbit) or barycentre (reflex)
         scatter!(ax_sky, [0.0], [0.0];
                   color = :gold, marker = :star5,
                   markersize = 22, strokewidth = 1.5,
-                  strokecolor = :black, label = "Host star")
+                  strokecolor = :black,
+                  label = reflex ? "Barycentre" : "Host star")
 
         Colorbar(fig[1:2, 2];
                   colormap = NEREUS_CMAP,
