@@ -169,7 +169,7 @@ function plot_rv_activity_corr(chains, params, data;
             count(inst_mask) >= 3 || continue
 
             gamma = try
-                Float64(get_param(theta_med, "gamma_$ins"))
+                Float64(rv_gamma(theta_med, ii))
             catch
                 0.0
             end
@@ -178,7 +178,7 @@ function plot_rv_activity_corr(chains, params, data;
             err = data.rv_err[inst_mask]
             # line weights: RV errors with the instrument's fitted jitter in quadrature
             jit = try
-                Float64(get_param(theta_med, "sigma_$ins"))
+                Float64(rv_sigma(theta_med, ii))
             catch
                 0.0
             end
