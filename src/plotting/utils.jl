@@ -355,9 +355,75 @@ function _band_extra(vals::AbstractVector{<:Real}, errs::AbstractVector{<:Real},
     return Float64[]
 end
 
+"""RV instruments left out of the y-limits of the RV plots unless asked for:
+the Gaia DR4 epoch RVs (errors ~150 m/s, scatter of hundreds) would set the
+scale of a fit whose planets are tens of m/s."""
+const DEFAULT_YLIM_EXCLUDE = ("GAIA_RVS",)
+
+# Instrument index for a name (case-insensitive) or an index; 0 when unknown.
+function _rv_inst_index(names, x)
+    x isa Integer && return Int(x)
+    u = uppercase(String(x))
+    k = findfirst(n -> uppercase(String(n)) == u, names)
+    return k === nothing ? 0 : k
+end
+
+"""
+    _ylim_keep_inst(inst, params; ylim_instruments=nothing,
+                    ylim_exclude=DEFAULT_YLIM_EXCLUDE) -> BitVector
+
+Which points (`inst` = instrument index of each) set the y-limits of an RV
+plot. `ylim_instruments` (names or indices) picks the instruments that do,
+and wins; otherwise every instrument except `ylim_exclude` (default the
+Gaia RVS epoch RVs). If that would leave nothing, every point sets them.
+"""
+function _ylim_keep_inst(inst::AbstractVector{<:Integer}, params;
+                         ylim_instruments = nothing,
+                         ylim_exclude = DEFAULT_YLIM_EXCLUDE)
+    names = params.config.instruments.rv_names
+    wrap(x) = x === nothing ? () : (x isa Union{AbstractString, Symbol, Integer} ? (x,) : x)
+    keep = if ylim_instruments !== nothing
+        ids = Set(_rv_inst_index(names, x) for x in wrap(ylim_instruments))
+        BitVector([i in ids for i in inst])
+    else
+        ids = Set(_rv_inst_index(names, x) for x in wrap(ylim_exclude))
+        BitVector([!(i in ids) for i in inst])
+    end
+    return any(keep) ? keep : trues(length(inst))
+end
+
+"""
+    _mark_clipped!(ax, x, y, inst, n_inst; palette=:cool)
+
+After the limits of `ax` are set: every point of `y` outside them is drawn as
+a triangle on the axis edge (up for above, down for below) in its
+instrument's colour, so a point the frame excludes is not silently lost.
+Returns the number of points marked.
+"""
+function _mark_clipped!(ax, x::AbstractVector{<:Real}, y::AbstractVector{<:Real},
+                        inst::AbstractVector{<:Integer}, n_inst::Int;
+                        palette = :cool)
+    yl = ax.limits[][2]
+    (yl isa Tuple && all(v -> v isa Real && isfinite(v), yl)) || return 0
+    lo, hi = Float64(yl[1]), Float64(yl[2])
+    edge = 0.025 * (hi - lo)
+    n = 0
+    for (sel, ypos, mk) in ((y .> hi, hi - edge, :utriangle),
+                             (y .< lo, lo + edge, :dtriangle))
+        any(sel) || continue
+        cols = [inst_color(i, n_inst; palette = palette) for i in inst[sel]]
+        scatter!(ax, x[sel], fill(ypos, count(sel)); color = cols, marker = mk,
+                 markersize = 12, strokewidth = 1.5, strokecolor = :black,
+                 inspectable = false)
+        n += count(sel)
+    end
+    return n
+end
+
 """
     _frame_all_ylims!(ax, ax_r, vals, residuals, errs;
-                        extra=Float64[], pad_frac=0.10, resid_pad=1.15)
+                        extra=Float64[], pad_frac=0.10, resid_pad=1.15,
+                        keep=nothing)
 
 Y-limits for an RV data panel (`ax`) and its residual panel (`ax_r`) that
 contain every plotted point with its error bar. This is how the RV figures
@@ -376,7 +442,11 @@ function _frame_all_ylims!(ax, ax_r,
                              errs::AbstractVector{<:Real};
                              extra::AbstractVector{<:Real} = Float64[],
                              pad_frac::Float64 = 0.10,
-                             resid_pad::Float64 = 1.15)
+                             resid_pad::Float64 = 1.15,
+                             keep::Union{Nothing, AbstractVector{Bool}} = nothing)
+    if keep !== nothing
+        vals = vals[keep]; residuals = residuals[keep]; errs = errs[keep]
+    end
     e  = [isfinite(x) ? abs(Float64(x)) : 0.0 for x in errs]
     lo = filter(isfinite, vcat(vals .- e, extra))
     hi = filter(isfinite, vcat(vals .+ e, extra))
@@ -417,7 +487,11 @@ function _tight_ylims_rv!(ax, ax_r,
                             resid_pad_frac::Float64 = 0.30,
                             sparse_n::Int = 50,
                             sparse_pad::Float64 = 0.15,
-                            sparse_resid_pad::Float64 = 1.4)
+                            sparse_resid_pad::Float64 = 1.4,
+                            keep::Union{Nothing, AbstractVector{Bool}} = nothing)
+    if keep !== nothing
+        vals = vals[keep]; residuals = residuals[keep]
+    end
     if length(vals) <= sparse_n
         _fmin(v) = (f = filter(isfinite, v); isempty(f) ? Inf : minimum(f))
         _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))

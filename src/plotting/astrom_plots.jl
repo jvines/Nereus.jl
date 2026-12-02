@@ -905,6 +905,10 @@ Two-panel joint diagnostic for an RV+astrometry fit:
 
 This visually connects the two observable channels.
 
+The y-limits of the RV panel ignore the instruments in `ylim_exclude` (default
+the Gaia RVS epoch RVs); `ylim_instruments` names the ones that set them. Points
+outside are drawn as triangles on the axis edge.
+
 Returns the `Figure`. Requires both RV and (relAST or HGCA)
 astrometry.
 """
@@ -917,6 +921,8 @@ function plot_rv_astrom_phasefold(chains, params, data;
                                     bf_cutoff::Real = 10.0,
                                     credmass::Real = 0.85,
                                     subtract_gp::Bool = true,
+                                    ylim_instruments = nothing,
+                                    ylim_exclude = DEFAULT_YLIM_EXCLUDE,
                                     figsize = (1100, 1300))
     _has_astrom_orbit(params, planet_idx) || return Figure()   # no astrometric orbit
     n_rv(data) > 0 || throw(ArgumentError(
@@ -1000,6 +1006,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
         ph_fine = collect(range(-0.5, 0.5; length = 800))
         cred_idx = _credible_region_pool(chains, params, planet_idx;
                                           credmass = credmass)
+        ci_band = nothing
         band_idx = _sorted_intersect(active_idx, cred_idx)
         isempty(band_idx) && (band_idx = collect(active_idx))
         if !isempty(band_idx)
@@ -1018,6 +1025,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
                                    planet = planet_idx, n_draws = n_draws,
                                    pool = band_idx,
                                    fold_phase = ph_fine .- Δφ, fold_t0 = tp_med)
+            ci_band = ci
             band!(ax_rv, ph_fine, ci.lo3, ci.hi3; color = (NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
             band!(ax_rv, ph_fine, ci.lo2, ci.hi2; color = (NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
             band!(ax_rv, ph_fine, ci.lo1, ci.hi1; color = (NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
@@ -1052,6 +1060,25 @@ function plot_rv_astrom_phasefold(chains, params, data;
                 color = :black, linewidth = 2.5)
 
         xlims!(ax_rv, -0.5, 0.5)
+        # Y-frame: the points of the instruments that set the limits (not the
+        # Gaia RVS epoch RVs by default, whose scatter flattens the fold), their
+        # error bars, the model and, when it fits, the band. Points outside are
+        # triangles on the edge.
+        let ni = length(inst_names)
+            yk = _ylim_keep_inst(data.rv_inst, params; ylim_instruments, ylim_exclude) .&
+                 (_is_sb2_data(data) ? (data.rv_comp .== 1) : trues(length(data.t_rv)))
+            vals = rv_folded[yk]; errs = data.rv_err[yk]
+            extra = ci_band === nothing ? model_fine :
+                    vcat(model_fine, _band_extra(vals, errs, model_fine, ci_band))
+            lo = filter(isfinite, vcat(vals .- errs, extra))
+            hi = filter(isfinite, vcat(vals .+ errs, extra))
+            if !isempty(lo) && maximum(hi) > minimum(lo)
+                vlo, vhi = minimum(lo), maximum(hi)
+                ylims!(ax_rv, vlo - 0.1 * (vhi - vlo), vhi + 0.1 * (vhi - vlo))
+            end
+            allk = findall(_is_sb2_data(data) ? (data.rv_comp .== 1) : trues(length(data.t_rv)))
+            _mark_clipped!(ax_rv, phases_rv[allk], rv_folded[allk], data.rv_inst[allk], ni)
+        end
         # Per-instrument legend for the RV panel (marker shapes are the only
         # way to tell instruments apart; the figure-level legend below only
         # carries the sky-panel entries).
