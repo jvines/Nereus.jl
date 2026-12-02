@@ -81,7 +81,8 @@ the data and model configuration. Follows EMPEROR conventions.
 The user can override any prior by passing it in the `priors` kwarg
 to `Params()`.
 
-With an astrometric planet the default `plx` prior is a Gaussian truncated at
+With an astrometric planet, or with intermediate astrometry at K = 0, the
+default `plx` prior is a Gaussian truncated at
 ±10σ around, in order of preference: `gaia_plx` (a `(plx, plx_err)` NamedTuple,
 e.g. from [`fetch_gaia_parallax`](@ref)), the HGCA catalogue parallax, the G23H
 catalogue parallax; with none of them, `LogUniform(0.1, 1000)` mas.
@@ -398,12 +399,14 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
 
     # --- Astrometry: parallax (mas) and primary mass (M_sun) ---
     # If any planet has AS as a data source, we have `plx` and `M_pri`
-    # slots in the layout. The default plx prior is Gaussian centered
+    # slots in the layout; with intermediate astrometry and no AS planet (the
+    # K = 0 single-star model) only `plx` (`needs_plx_slot`), under the same
+    # default as with a companion. The default plx prior is Gaussian centered
     # on the Gaia DR3 / HGCA / G23H parallax. The default M_pri prior is a FixedPrior at
     # config.M_s (back-compat with the pre-sampling-M_pri code); the
     # user passes a NormalPrior to enable propagation of stellar-mass
     # uncertainty into the companion mass.
-    if any(AS_SOURCE in m for m in config.planet_modes)
+    if needs_plx_slot(config, data)
         plx_ref = if gaia_plx !== nothing
             (gaia_plx.plx, gaia_plx.plx_err)
         elseif data.hgca !== nothing
@@ -422,6 +425,8 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
         else
             dic["plx"] = LogUniformPrior(0.1, 1000.0)
         end
+    end
+    if any(AS_SOURCE in m for m in config.planet_modes)
         # Default: fix M_pri at config.M_s. Override via priors[].
         if !isnan(config.M_s)
             dic["M_pri"] = FixedPrior(config.M_s)

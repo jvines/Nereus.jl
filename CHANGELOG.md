@@ -20,6 +20,13 @@ git history (`git log --first-parent develop`).
 
 ### Added
 
+- **K = 0 single-star astrometric model.** With intermediate astrometry (Hipparcos IAD, Gaia DR4 epoch astrometry)
+  and no astrometric planet (`max_kplanet = 0`, or every planet RV-only), the abscissae are fitted with zero reflex
+  and the same sampled `plx`, marginalised zero points and shared proper motion, and `sigma_iad_*` jitters as with a
+  companion, so ln Z(K = 0) and ln Z(K = 1) differ only by the orbit. Before, such a config failed on its `plx`
+  prior, and without one the IAD was modelled at ϖ = 0. An `M_pri` prior (and a `plx` prior without IAD) is ignored
+  with an info line there, so a K = 0 config differs from its K = 1 one only in `max_kplanet` and `planet_modes`.
+
 - **Gaia DR4 epoch RVs in the RV channel.** An RV channel takes `gaia_dr4` (a DR4 `source_id`, or a dict of the
   `data.gaia_dr4` options): the epoch RVs join it as `GAIA_RVS`, the astrometry stays an `iad` entry. An RV channel
   with only `gaia_dr4` and no data fits the Gaia RVs alone.

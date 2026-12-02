@@ -743,9 +743,13 @@ function plot_rv_phasefold(chains, params, data;
         # (`bin_phasefold`, the same robust binner as the transit
         # folds): median bins shrug off outliers that drag a weighted
         # mean, which matters exactly when the fold is hard to read.
+        # The bins are made of the points that set the y-limits: a Gaia RVS
+        # epoch RV (150 m/s) would give a bin an error bar that spans the figure.
+        ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
+                                        ylim_instruments, ylim_exclude)
         xb = Float64[]; yb = Float64[]; eb = Float64[]
-        if count(keep) > 50
-            xb, yb, eb = bin_phasefold(phases_data[keep], rv_folded[keep];
+        if count(ykeep) > 50
+            xb, yb, eb = bin_phasefold(phases_data[ykeep], rv_folded[ykeep];
                                         target = 12, xlo = -0.5, xhi = 0.5,
                                         min_count = 4)
             errorbars!(ax, xb, yb, eb;
@@ -754,7 +758,7 @@ function plot_rv_phasefold(chains, params, data;
                       color=NEREUS_COLORS.rv_bin, markersize=14,
                       strokewidth=2, strokecolor=:black)
 
-            xb_r, yb_r, eb_r = bin_phasefold(phases_data[keep], residuals[keep];
+            xb_r, yb_r, eb_r = bin_phasefold(phases_data[ykeep], residuals[ykeep];
                                               target = 12, xlo = -0.5,
                                               xhi = 0.5, min_count = 4)
             errorbars!(ax_r, xb_r, yb_r, eb_r;
@@ -788,9 +792,6 @@ function plot_rv_phasefold(chains, params, data;
         # overwritten by a second mechanism down here.
         # Both panels are framed on the points they draw (`keep`): the
         # in-transit RM points are not drawn and must not set the scale.
-        # Points that set the limits: the drawn ones of the instruments that do.
-        ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
-                                        ylim_instruments, ylim_exclude)
         if robust_ylim
             _fmin(v) = (f = filter(isfinite, v); isempty(f) ? Inf  : minimum(f))
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
