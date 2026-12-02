@@ -441,7 +441,8 @@ struct EvidenceReport
     ss_plus::Tuple{Float64, Float64}    # geometric-bridge SS
     hybrid::Tuple{Float64, Float64}     # H+
     hybrid_beta_star::Float64
-    # H+ from the first and from the second half of the recorded steps
+    # The tempered value the sampler quotes (H+; SS+ for pt_hmc, TI+ for
+    # sample_pt) from the first and from the second half of the recorded steps
     # (`_evidence_halves`), (NaN, NaN) when the run did not keep them. A gap
     # between the two means the rungs were still settling while the sums were
     # taken; `_tempered_quotable` refuses such a ladder (TEMPERED_SETTLE_TOL).

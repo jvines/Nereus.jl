@@ -164,11 +164,11 @@ end
 # the cold draws kept so far. A function, not a closure: `nL` is rebound every
 # sweep and a closure capturing it would box it.
 _pt_hmc_snapshot(sweep, βs, states, sweep_rng, sumL, sumL2, nL, evidence_acc,
-                 cold_ys, swap_acc) =
+                 cold_ys, swap_acc, ev_blocks) =
     (; sweep, betas = βs, θ = map(st -> st.θ, states),
        logL = map(st -> st.logL, states), Minv = map(st -> st.Minv, states),
        ε = map(st -> st.ε, states), sweep_rng, sumL, sumL2, nL,
-       evidence = evidence_acc, cold_ys, swap_acc)
+       evidence = evidence_acc, cold_ys, swap_acc, evidence_blocks = ev_blocks)
 
 """
     _pt_hmc_core(parts, dim, init_ys, βs; kwargs...) -> NamedTuple
@@ -253,6 +253,12 @@ function _pt_hmc_core(parts, dim::Int,
               copy(saved.cold_ys::Vector{Vector{Float64}})
     evidence_acc = saved === nothing ? EvidenceAccumulator(n_temps) :
                    deepcopy(saved.evidence::EvidenceAccumulator)
+    # The same sums in blocks of sweeps, for the half-run settling check
+    # (`_evidence_halves`, `TEMPERED_SETTLE_TOL`): 64 blocks over the run. A
+    # checkpoint written before they were kept resumes with its accumulator as
+    # the first block.
+    ev_blocks = EvidenceBlocks(max(1, n_sweeps ÷ 64), Int[], EvidenceAccumulator[])
+    saved === nothing || _evidence_blocks_restore!(ev_blocks, saved, evidence_acc, 0)
     logL_buf = Vector{Float64}(undef, n_temps)
     # running mean/var of per-temp ⟨logL⟩ (walker-averaged) for ladder adaptation
     sumL = saved === nothing ? zeros(n_temps) : copy(saved.sumL::Vector{Float64})
@@ -266,7 +272,7 @@ function _pt_hmc_core(parts, dim::Int,
     # The warm-up is the expensive part of a short run: keep it.
     save !== nothing && saved === nothing &&
         save(_pt_hmc_snapshot(0, βs, states, sweep_rng, sumL, sumL2, nL,
-                              evidence_acc, cold_ys, swap_acc))
+                              evidence_acc, cold_ys, swap_acc, ev_blocks))
     last_ck = time()
 
     for sweep in (sweep0 + 1):n_sweeps
@@ -304,6 +310,7 @@ function _pt_hmc_core(parts, dim::Int,
                 logL_buf[i] = states[i, w].logL
             end
             update_evidence!(evidence_acc, logL_buf, βs)
+            update_evidence!(_evidence_block!(ev_blocks, sweep, 0, n_temps), logL_buf, βs)
         end
         for w in 1:W; push!(cold_ys, copy(states[n_temps, w].θ)); end
         update!(pb; n_done = sweep,
@@ -311,7 +318,7 @@ function _pt_hmc_core(parts, dim::Int,
         if save !== nothing &&
            (sweep == n_sweeps || time() - last_ck >= checkpoint_interval)
             save(_pt_hmc_snapshot(sweep, βs, states, sweep_rng, sumL, sumL2, nL,
-                                  evidence_acc, cold_ys, swap_acc))
+                                  evidence_acc, cold_ys, swap_acc, ev_blocks))
             last_ck = time()
         end
     end
@@ -319,7 +326,8 @@ function _pt_hmc_core(parts, dim::Int,
 
     meanL = sumL ./ max(nL, 1)
     varL = max.(sumL2 ./ max(nL, 1) .- meanL .^ 2, 0.0)
-    report = evidence_report(evidence_acc, βs)
+    report = _with_halves(evidence_report(evidence_acc, βs),
+                          _evidence_halves(ev_blocks, 0, βs; est = :ss_plus))
     return (cold_ys = cold_ys, report = report, meanlogL = meanL, varlogL = varL,
             swap_acc = swap_acc ./ max(1, nL * W))
 end
@@ -596,7 +604,7 @@ end
 # bridge sampling to 0.1.
 function _pt_hmc_tempered_ok(report::EvidenceReport, βs::AbstractVector,
                              swap_acc::AbstractVector, swap_min::Float64)
-    ok, why = _tempered_quotable(βs, swap_acc; swap_min)
+    ok, why = _tempered_quotable(βs, swap_acc; swap_min, halves = report.halves)
     ok || return (ok, why)
     isfinite(report.ss_plus[1]) || return (false, "SS+ is not finite")
     return (true, "")
