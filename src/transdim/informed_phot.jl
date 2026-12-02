@@ -167,12 +167,46 @@ end
     n_obs = length(t)
     invP  = 1.0 / P                                      # one divide per period…
     nb    = n_phase_bins
-    @inbounds for i in 1:n_obs
-        x  = t[i] * invP                                 # …not per cadence
-        ph = x - floor(x)                                # ∈ [0,1)
-        b  = min(nb, 1 + unsafe_trunc(Int, ph * nb))     # ph ≥ 0 ⇒ trunc == floor
-        bin_w[b]  += w[i]
-        bin_wf[b] += wf[i]
+    if length(bin_w) >= 4nb && length(bin_wf) >= 4nb
+        # Four interleaved accumulator sets (cadence i goes to set i mod 4). Time-
+        # ordered cadences fall in the same phase bin run after run, so a single
+        # set serialises the adds on one memory location (store-to-load latency);
+        # four independent chains run about 2.5x faster. Same per-bin sums up to
+        # the order of the additions (1e-16 relative).
+        @inbounds begin
+            n4 = n_obs - n_obs % 4
+            i = 1
+            while i <= n4
+                for u in 0:3
+                    x  = t[i + u] * invP
+                    ph = x - floor(x)
+                    b  = min(nb, 1 + unsafe_trunc(Int, ph * nb)) + u * nb
+                    bin_w[b]  += w[i + u]
+                    bin_wf[b] += wf[i + u]
+                end
+                i += 4
+            end
+            while i <= n_obs
+                x  = t[i] * invP
+                ph = x - floor(x)
+                b  = min(nb, 1 + unsafe_trunc(Int, ph * nb))
+                bin_w[b]  += w[i]
+                bin_wf[b] += wf[i]
+                i += 1
+            end
+            for b in 1:nb
+                bin_w[b]  = (bin_w[b] + bin_w[b + nb]) + (bin_w[b + 2nb] + bin_w[b + 3nb])
+                bin_wf[b] = (bin_wf[b] + bin_wf[b + nb]) + (bin_wf[b + 2nb] + bin_wf[b + 3nb])
+            end
+        end
+    else
+        @inbounds for i in 1:n_obs
+            x  = t[i] * invP                                 # …not per cadence
+            ph = x - floor(x)                                # ∈ [0,1)
+            b  = min(nb, 1 + unsafe_trunc(Int, ph * nb))     # ph ≥ 0 ⇒ trunc == floor
+            bin_w[b]  += w[i]
+            bin_wf[b] += wf[i]
+        end
     end
 
     best_snr   = 0.0
@@ -325,8 +359,8 @@ function _box_least_squares(
         # >= 1.12 and took the whole pre-fit transit search down with it (see
         # src/threading.jl).
         n_slots = _nthread_chunks()
-        BW  = [zeros(Float64, n_phase_bins) for _ in 1:n_slots]
-        BWF = [zeros(Float64, n_phase_bins) for _ in 1:n_slots]
+        BW  = [zeros(Float64, 4 * n_phase_bins) for _ in 1:n_slots]
+        BWF = [zeros(Float64, 4 * n_phase_bins) for _ in 1:n_slots]
         chunks = _chunk_ranges(n_per, n_slots)
         Threads.@threads :static for slot in 1:length(chunks)
             for pi in chunks[slot]
@@ -347,8 +381,8 @@ function _box_least_squares(
         chunks = _chunk_ranges(n_per, 4 * Threads.nthreads())
         tasks = map(chunks) do ch
             Threads.@spawn begin
-                bw  = zeros(Float64, n_phase_bins)
-                bwf = zeros(Float64, n_phase_bins)
+                bw  = zeros(Float64, 4 * n_phase_bins)
+                bwf = zeros(Float64, 4 * n_phase_bins)
                 @inbounds for pi in ch
                     durs_pi = rho_star === nothing ? durations :
                               _duty_grid(rho_star, periods[pi], duration_multipliers)
@@ -361,8 +395,8 @@ function _box_least_squares(
         end
         foreach(wait, tasks)
     else
-        bin_w  = zeros(Float64, n_phase_bins)
-        bin_wf = zeros(Float64, n_phase_bins)
+        bin_w  = zeros(Float64, 4 * n_phase_bins)
+        bin_wf = zeros(Float64, 4 * n_phase_bins)
         @inbounds for pi in 1:n_per
             durs_pi = rho_star === nothing ? durations :
                       _duty_grid(rho_star, periods[pi], duration_multipliers)
