@@ -373,7 +373,7 @@ const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
                                 "pm_timeseries", "pm_phasefold",
                                 "rv_astrom_phasefold", "orbit_skyplane",
                                 "iad_residuals", "epoch_astrometry_orbit",
-                                "astrometry_model",
+                                "astrometry_model", "rv_phasefold_astrom_sky",
                                 "hgca_pm_residuals",
                                 "relastrom_timeseries", "relastrom_residuals",
                                 "g23h_residuals", "pm_anomaly",
@@ -2730,6 +2730,7 @@ function _auto_plot_kinds(chains, params, data; result = nothing)
     data.g23h     !== nothing && push!(kinds, "g23h_residuals")
     data.gost     !== nothing && push!(kinds, "pm_anomaly")
     (n_rv(data) > 0 && has_astrometry(data)) && push!(kinds, "rv_astrom_phasefold")
+    (n_rv(data) > 0 && data.iad !== nothing) && push!(kinds, "rv_phasefold_astrom_sky")
     n_phot(data) > 0 && append!(kinds, ["ttv_oc", "transit_overlay"])
     isempty(data.transit_times) || push!(kinds, "ttv_oc")
     any(has_any_rm, params.config.planet_modes) && push!(kinds, "rm_anomaly")
@@ -3072,6 +3073,15 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             plot_astrometry_model(chains, params, data; planet_idx = k,
                                   output = out_dir,
                                   _kw_for(plot_astrometry_model, kw; except = (:output, :filename, :planet_idx))...)
+        end
+    elseif name == "rv_phasefold_astrom_sky"
+        # The RV fold over the astrometry_model sky panel, per companion.
+        (n_rv(data) > 0 && data.iad !== nothing) || return nothing
+        return _per_planet(name, "models/rv_phasefold_astrom_sky_K*.png", out_dir,
+                           params.config.max_kplanet) do k
+            plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx = k,
+                output = out_dir,
+                _kw_for(plot_rv_phasefold_astrom_sky, kw; except = (:output, :filename, :planet_idx))...)
         end
     elseif name == "epoch_astrometry_orbit"
         # The sky-plane orbit WITH the data on it. IAD abscissae are 1-D, so

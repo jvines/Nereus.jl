@@ -5,6 +5,15 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Added (plots)
+
+- **`rv_phasefold_astrom_sky`**: per astrometric companion, the RV phase fold (`plot_rv_phasefold`: other signals
+  subtracted, 1/2/3σ bands and median of 2500 draws) over the `astrometry_model` sky panel (the orbit with every
+  mission's binned abscissae). In the default plot set of `run_job` for RV + IAD fits:
+  `plots/models/rv_phasefold_astrom_sky_K<k>.png`, plus `..._K<k>_<mission>.png` zoomed on the most precise mission.
+  `color_by` (`output.plot_kwargs`, also taken by `plot_rv_phasefold`): `"instrument"` (default, pastel `cool` per
+  instrument) or `"bjd"` (`cool` colormap over BJD with a colorbar). Julia API: `plot_rv_phasefold_astrom_sky`.
+
 ### Added (Gaia DR4)
 
 - **`bin_transits` and `clip_transits` on `gaia_dr4` and `iad` blocks** (both opt-in). `bin_transits: true` replaces the
