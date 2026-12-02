@@ -753,7 +753,10 @@ function _planet_orbit(theta::Theta, k::Int, M_pri::Real, plx::Real,
     # `max(e, zero(e))` returned the constant and lost ∂/∂e.
     e_safe = _anomaly_e(e)
     pc = theta.params.config.parametrization
-    Tp = anchor_to_tp(pc.time, t_anc, P, e_safe, ω, t_ref, pc.t_ref_c)
+    # Tp on the astrometry's MJD: the anchor decodes on the fit's time base,
+    # which is full (B)JD when the RVs are (`astrom_time_offset`).
+    Tp = anchor_to_tp(pc.time, t_anc, P, e_safe, ω, t_ref, pc.t_ref_c) -
+         astrom_time_offset(t_ref)
     # Get M_sec via the parametrization-aware accessor: in :K_driven
     # this internally inverts the mass function from the sampled K;
     # in :M_sec_driven it reads the directly-sampled value.
