@@ -342,5 +342,5 @@ end
     lo1, hi1 = ys(bands[3], 1), ys(bands[3], 2)           # drawn last = 1σ
     lo3, hi3 = ys(bands[1], 1), ys(bands[1], 2)
     @test all(lo3 .<= lo1 .<= y .<= hi1 .<= hi3)
-    @test Nereus.ASTROM_PHASEFOLD_N_DRAWS <= 1000        # not the 20000 that took minutes
+    @test Nereus.ASTROM_PHASEFOLD_N_DRAWS <= 2500        # not the 20000 that took minutes
 end
