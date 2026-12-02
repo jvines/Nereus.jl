@@ -251,17 +251,17 @@ end
 
 mutable struct MockArchive
     calls::Vector{Tuple{String, String, Vector{Pair{String, String}}, String}}
-    fail_first_datalink::Int
+    fail_first_data::Int
     html::Bool
     astro::Vector{UInt8}
     rvzip::Vector{UInt8}
 end
 
-function MockArchive(; fail_first_datalink = 0, html = false)
+function MockArchive(; fail_first_data = 0, html = false)
     astro = Vector{UInt8}(codeunits(vot_tabledata(ASTRO_FIELDS, astro_rows(SID))))
     rvzip = zip_bytes(["rvs_epoch_parameters_single.xml" => vot_binary(RV_FIELDS, rv_rows(SID))])
     return MockArchive(Tuple{String, String, Vector{Pair{String, String}}, String}[],
-                       fail_first_datalink, html, astro, rvzip)
+                       fail_first_data, html, astro, rvzip)
 end
 
 ok(body; ct = "application/x-votable+xml", extra = Pair{String, String}[]) =
@@ -291,16 +291,19 @@ function (m::MockArchive)(method, url, headers, body)
             vot_tabledata([("x", "int", "")], [];
                           info = "<INFO name=\"QUERY_STATUS\" value=\"ERROR\">Unknown table</INFO>"))))
     elseif occursin("datalink/links", url)
-        if m.fail_first_datalink > 0
-            m.fail_first_datalink -= 1
-            return _HTTPResp(503, ["Retry-After" => "7"], UInt8[])
-        end
+        error("the fetch must not use the DataLink links service")
         id = q["ID"]
         id == "Gaia DR4 $SID" && return ok(dl_service_doc(SID))
         id == "Gaia DR4 $SID_NORV" && return ok(dl_access_doc(SID_NORV))
         id == "Gaia DR4 $SID_BRIGHT" && return ok(dl_service_doc(SID_BRIGHT))
         return ok(vot_tabledata(DL_FIELDS, []))
     elseif occursin("data-server/data", url)
+        if m.fail_first_data > 0
+            m.fail_first_data -= 1
+            return _HTTPResp(503, ["Retry-After" => "7"], UInt8[])
+        end
+        # the direct request of the released archive's DataLink `#this` rows
+        @assert q["LINKING_PARAMETER"] == "SOURCE_ID" && startswith(q["ID"], "Gaia DR4 ")
         rt = q["RETRIEVAL_TYPE"]
         if q["ID"] == "Gaia DR4 $SID_BRIGHT"
             rt == "EPOCH_ASTROMETRY" && return ok(vot_tabledata(ASTRO_FIELDS, []))
@@ -311,8 +314,6 @@ function (m::MockArchive)(method, url, headers, body)
                     info = "<INFO name=\"QUERY_STATUS\" value=\"ERROR\">No data found</INFO>"))))
         end
         if rt == "EPOCH_ASTROMETRY"
-            @assert q["DATA_STRUCTURE"] == "DATAMODEL_GAIA" && q["FORMAT"] == "votable" &&
-                    q["RELEASE"] == "Gaia DR4" && q["ID"] == "Gaia DR4 $SID"
             return ok(m.astro)
         elseif rt == "EPOCH_ASTROMETRY_BRIGHT"
             return ok(vot_tabledata(ASTRO_FIELDS, astro_rows(SID_NORV; n = 12, seed = 2)))
@@ -450,7 +451,7 @@ broken(args...) = error("the network must not be touched here")
     @testset "fetch, cache, offline rerun" begin
         mktempdir() do dir
             empty!(SLEPT)
-            m = MockArchive(; fail_first_datalink = 1)
+            m = MockArchive(; fail_first_data = 1)
             ep = fetch_gaia_dr4_epoch(; dr3_source_id = DR3_A, cache_dir = dir,
                                       archive = mock_archive(m), verbose = false)
             @test ep.source_id == SID && ep.dr3_source_id == DR3_A

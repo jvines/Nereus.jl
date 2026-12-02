@@ -12,6 +12,25 @@ const _DR4REL_AST = joinpath(_DR4REL_DIR, "EPOCH_ASTROMETRY-Gaia_DR4_$(_DR4REL_S
 const _DR4REL_RV  = joinpath(_DR4REL_DIR, "EPOCH_PARAMETERS_RVS_SINGLE-Gaia_DR4_$(_DR4REL_SID).xml")
 
 @testset "Gaia DR4 released DataLink products" begin
+    @testset "DataLink links answer: #this rows with a direct access_url" begin
+        body = read(joinpath(_DR4REL_DIR, "DATALINK_LINKS-Gaia_DR4_$(_DR4REL_SID).xml"))
+        prods, errs = discover_gaia_dr4_products(body, _DR4REL_SID)
+        @test isempty(errs) && length(prods) == 13
+        kinds = Set(p.kind for p in prods)
+        @test "EPOCH_ASTROMETRY" in kinds && "EPOCH_PARAMETERS_RVS_SINGLE" in kinds
+        a = only(filter(p -> p.kind == "EPOCH_ASTROMETRY", prods))
+        @test isempty(a.params)
+        @test a.url == "https://gea.esac.esa.int/data-server/data?ID=Gaia+DR4+$(_DR4REL_SID)" *
+                       "&RETRIEVAL_TYPE=EPOCH_ASTROMETRY&LINKING_PARAMETER=SOURCE_ID"
+        # the direct request the fetch builds is that same URL
+        d = first(Nereus._gaia_direct_products(GaiaArchive(), _DR4REL_SID, :epoch_astrometry))
+        @test d.url == first(split(a.url, '?'))
+        @test Dict(d.params) == Dict(Nereus._url_query(a.url))   # "+" and "%20" alike
+        @test [p.kind for p in Nereus._gaia_direct_products(GaiaArchive(), _DR4REL_SID, :epoch_rv)] ==
+              ["EPOCH_PARAMETERS_RVS_SINGLE"]
+        @test Nereus._gaia_purpose(a.kind) == (:epoch_astrometry, 1)
+    end
+
     @testset "epoch astrometry (PARAM-held source_id / ra0 / dec0)" begin
         cols, nrows = Nereus._decode_gaia_epoch(_DR4REL_AST)
         @test nrows == 96
