@@ -186,7 +186,7 @@ end
 # by 2π/3 · g₁ · norm (see the b + r == 1 branch).
 function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
     T = float(typeof(b))
-    if b ≥ 1 + r || iszero(r)
+    if b ≥ 1 + r || iszero(_primal(r))
         return one(T)                           # unobscured
     elseif r ≥ 1 + b
         return zero(T)                          # completely obscured
@@ -195,7 +195,7 @@ function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
     r2 = r^2
     b2 = b^2
 
-    if iszero(b)                                # annular ellipse
+    if iszero(_primal(b))                                # annular ellipse
         onemr2 = 1 - r2
         sqrt1mr2 = sqrt(onemr2)
         flux = g_n[1] * onemr2 + 2 / 3 * g_n[2] * sqrt1mr2^3
