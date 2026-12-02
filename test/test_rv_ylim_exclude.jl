@@ -43,8 +43,15 @@ function _gaia_rv_fixture()
 end
 
 _axes(fig) = filter(c -> c isa Axis, fig.content)
-_n_markers(ax, mk) = count(p -> p isa Nereus.CairoMakie.Makie.Scatter &&
-                               p.marker[] == mk, ax.scene.plots)
+# markers sitting on the edge of the frame (where `_mark_clipped!` puts them)
+function _n_edge_markers(ax)
+    lo, hi = ax.limits[][2]
+    e = 0.025 * (hi - lo)
+    ys = reduce(vcat, [Float64[pt[2] for pt in p[1][]] for p in ax.scene.plots
+                       if p isa Nereus.CairoMakie.Makie.Scatter]; init = Float64[])
+    return count(y -> isapprox(y, hi - e; atol = 1e-6 * (hi - lo)) ||
+                      isapprox(y, lo + e; atol = 1e-6 * (hi - lo)), ys)
+end
 
 @testset "Gaia RVS does not set the RV y-limits" begin
     params, data, chains, inst = _gaia_rv_fixture()
@@ -66,14 +73,14 @@ _n_markers(ax, mk) = count(p -> p isa Nereus.CairoMakie.Makie.Scatter &&
             ax, ax_r = _axes(mk())
             lo, hi = ax.limits[][2]
             @test hi - lo < 400                       # Gaia (±900) is out of the frame
-            @test _n_markers(ax, :utriangle) + _n_markers(ax, :dtriangle) >= 1
+            @test _n_edge_markers(ax) >= 1
             # ... and with Gaia choosing the limits, it is framed and not marked
         end
         fig = plot_rv_timeseries(chains, params, data; ylim_instruments = ["GAIA_RVS"])
         ax = first(_axes(fig))
         lo, hi = ax.limits[][2]
         @test lo < minimum(data.rv[1]) + 1 && hi > maximum(data.rv[gaia]) - 1
-        @test _n_markers(ax, :utriangle) + _n_markers(ax, :dtriangle) == 0
+        @test _n_edge_markers(ax) == 0
         # the same on request through the job's plot_kwargs
         kw = Dict{Symbol, Any}(:ylim_instruments => ["HARPS"])
         for f in (plot_rv_timeseries, plot_rv_phasefold, plot_rv_astrom_phasefold)
