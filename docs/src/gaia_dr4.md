@@ -76,7 +76,16 @@ fit_joint(rv_channel, as_channel; gaia_dr4 = Dict("source_id" => 491206277254740
                                                   "epoch_astrometry" => false))
 ```
 
-From Python this is the `GaiaDR4` channel of astronereus.
+The RV channel takes the Gaia epoch RVs directly: `gaia_dr4` is a DR4 `source_id`, or a dict of
+the options above (`dr3_source_id`, `rv_instrument`, `drop_rv_outliers`, `offline`, `local_dir`,
+`epoch_rv_path`, ...). It brings the RVs only; the epoch astrometry stays an astrometry `iad`
+entry (`catalogue = "gaia_dr4"`).
+
+```julia
+rv_channel = Dict("source" => "RV", "data" => rv_data, "gaia_dr4" => 4912062772547406976)
+```
+
+From Python: `RV(data=..., gaia_dr4=4912062772547406976)` (or `gaia_dr4={...}`).
 
 ## What is fetched, and how
 

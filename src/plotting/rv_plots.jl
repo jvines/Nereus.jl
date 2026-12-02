@@ -13,6 +13,11 @@ uses the categorical instrument colors instead of the cool samples (see [`inst_c
 Both panels frame every point with its error bar. `robust_ylim=true`
 zooms instead and can leave points outside the axes (see
 [`_tight_ylims_rv!`](@ref)).
+
+The y-limits are set by every instrument except `ylim_exclude` (default the
+Gaia RVS epoch RVs, `"GAIA_RVS"`); `ylim_instruments` instead names (or
+indexes) the instruments that set them. A point outside the limits is drawn
+as a triangle on the axis edge.
 """
 function plot_rv_timeseries(chains, params, data;
                              output::Union{Nothing, String}=nothing,
@@ -26,6 +31,8 @@ function plot_rv_timeseries(chains, params, data;
                              show_activity::Bool=true,
                              decompose::Bool=false,
                              robust_ylim::Bool=false,
+                             ylim_instruments=nothing,
+                             ylim_exclude=DEFAULT_YLIM_EXCLUDE,
                              inst_palette=:cool)
     inst_palette = _inst_palette(inst_palette)
     with_theme(nereus_theme()) do
@@ -127,6 +134,9 @@ function plot_rv_timeseries(chains, params, data;
         # the residuals.
         frame_y = Float64[]; frame_e = Float64[]
         frame_r = Float64[]; frame_raw = Float64[]
+        frame_t = Float64[]; frame_i = Int[]
+        inst_ok = _ylim_keep_inst(collect(1:length(inst_names)), params;
+                                  ylim_instruments, ylim_exclude)
 
         if decompose
             # === Component decomposition ====================================
@@ -171,6 +181,7 @@ function plot_rv_timeseries(chains, params, data;
                 has_trend && (kep_at_i .+= rv_trend(theta_med, data, data.t_rv[mask]))
                 res_i = raw_i .- kep_at_i .- act_at_data[mask]
                 append!(frame_y, raw_i); append!(frame_e, err_i); append!(frame_r, res_i)
+                append!(frame_t, t_i); append!(frame_i, fill(i, length(t_i)))
                 mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
                 errorbars!(ax, t_i, raw_i, err_i; color=mc, linewidth=ERRBAR_LW)
                 scatter!(ax, t_i, raw_i; color=mc, marker=mk, markersize=12,
@@ -215,10 +226,11 @@ function plot_rv_timeseries(chains, params, data;
                 err_i = data.rv_err[mask]
                 res_i = residuals[mask]
                 append!(frame_y, dec_i); append!(frame_e, err_i); append!(frame_r, res_i)
+                append!(frame_t, t_i); append!(frame_i, fill(i, length(t_i)))
                 mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
 
                 if has_activity
-                    append!(frame_raw, rv_i)
+                    inst_ok[i] && append!(frame_raw, rv_i)
                     scatter!(ax, t_i, rv_i; color=(:gray, 0.30), marker=mk,
                              markersize=10, strokewidth=0,
                              label = raw_labeled ? nothing : "raw RV")
@@ -267,9 +279,17 @@ function plot_rv_timeseries(chains, params, data;
         # instrument) so it stays aligned with `residuals` for the inlier mask.
         if robust_ylim
             rv_centered = data.rv .- [rv_gamma(theta_med, i) for i in data.rv_inst]
-            _tight_ylims_rv!(ax, ax_r, rv_centered, residuals)
+            _tight_ylims_rv!(ax, ax_r, rv_centered, residuals;
+                             keep = _ylim_keep_inst(data.rv_inst, params;
+                                                    ylim_instruments, ylim_exclude))
+            t_all = data.t_rv .- tmin
+            _mark_clipped!(ax, t_all, rv_centered, data.rv_inst, length(inst_names); palette = inst_palette)
+            _mark_clipped!(ax_r, t_all, residuals, data.rv_inst, length(inst_names); palette = inst_palette)
         else
-            _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e; extra = frame_raw)
+            _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e; extra = frame_raw,
+                              keep = inst_ok[frame_i])
+            _mark_clipped!(ax, frame_t, frame_y, frame_i, length(inst_names); palette = inst_palette)
+            _mark_clipped!(ax_r, frame_t, frame_r, frame_i, length(inst_names); palette = inst_palette)
         end
 
         if output !== nothing
@@ -300,13 +320,17 @@ function plot_rv_components(chains, params, data;
                              figsize=FIG_RV, bf_cutoff::Real=10.0,
                              show_keplerian::Bool=true, show_gp::Bool=true,
                              show_total::Bool=true, show_activity::Bool=true,
-                             robust_ylim::Bool=false)
+                             robust_ylim::Bool=false,
+                             ylim_instruments=nothing,
+                             ylim_exclude=DEFAULT_YLIM_EXCLUDE)
     fig = plot_rv_timeseries(chains, params, data;
                               output=nothing, fmt=fmt, save_pdf=save_pdf,
                               figsize=figsize, bf_cutoff=bf_cutoff,
                               show_keplerian=show_keplerian, show_gp=show_gp,
                               show_total=show_total, show_activity=show_activity,
-                              decompose=true, robust_ylim=robust_ylim)
+                              decompose=true, robust_ylim=robust_ylim,
+                              ylim_instruments=ylim_instruments,
+                              ylim_exclude=ylim_exclude)
     if output !== nothing
         mkpath(joinpath(output, "models"))
         _save_plot(joinpath(output, "models", "rv_components.$fmt"), fig;
@@ -522,6 +546,8 @@ function plot_rv_phasefold(chains, params, data;
                             credmass::Real=0.85,
                             subtract_gp::Bool=true,
                             robust_ylim::Bool=false,
+                            ylim_instruments=nothing,
+                            ylim_exclude=DEFAULT_YLIM_EXCLUDE,
                             inst_palette=:cool)
     inst_palette = _inst_palette(inst_palette)
     # SB2 binary block → the dedicated double-lined fold.
@@ -762,11 +788,14 @@ function plot_rv_phasefold(chains, params, data;
         # overwritten by a second mechanism down here.
         # Both panels are framed on the points they draw (`keep`): the
         # in-transit RM points are not drawn and must not set the scale.
+        # Points that set the limits: the drawn ones of the instruments that do.
+        ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
+                                        ylim_instruments, ylim_exclude)
         if robust_ylim
             _fmin(v) = (f = filter(isfinite, v); isempty(f) ? Inf  : minimum(f))
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
-            fold_k = rv_folded[keep]
-            res_k  = residuals[keep]
+            fold_k = rv_folded[ykeep]
+            res_k  = residuals[ykeep]
             if isempty(yb)
                 # Sparse fold, no binned overlay: the points ARE the signal,
                 # so frame all of them except true outliers (residual beyond
@@ -797,11 +826,16 @@ function plot_rv_phasefold(chains, params, data;
             end
             isfinite(rmax) && rmax > 0 && ylims!(ax_r, -rpad * rmax, rpad * rmax)
         else
-            _frame_all_ylims!(ax, ax_r, rv_folded[keep], residuals[keep],
-                              data.rv_err[keep];
+            _frame_all_ylims!(ax, ax_r, rv_folded[ykeep], residuals[ykeep],
+                              data.rv_err[ykeep];
                               extra = vcat(ci.median, yb .- eb, yb .+ eb,
-                                           _band_extra(rv_folded[keep], data.rv_err[keep],
+                                           _band_extra(rv_folded[ykeep], data.rv_err[ykeep],
                                                        vcat(ci.median, yb .- eb, yb .+ eb), ci)))
+        end
+
+        let ni = length(inst_names), kk = findall(keep)
+            _mark_clipped!(ax, phases_data[kk], rv_folded[kk], data.rv_inst[kk], ni; palette = inst_palette)
+            _mark_clipped!(ax_r, phases_data[kk], residuals[kk], data.rv_inst[kk], ni; palette = inst_palette)
         end
 
         ph_lo, ph_hi = extrema(phases_data)
