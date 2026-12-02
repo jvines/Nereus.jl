@@ -60,6 +60,11 @@ git history (`git log --first-parent develop`).
 
 ### Fixed
 
+- **RV mean anomaly from the reference epoch.** Every RV likelihood path takes M = 2π((t − t_ref) − (Tp − t_ref))/P
+  (`anchor_to_tp_rel`), never `t − Tp` at full BJD (~2.46e6 d), where its rounding made ForwardDiff and ReverseDiff
+  gradients differ by a few ulp and split NUTS chains run from the same seed.
+- **No `sqrt` DomainError at the transit contacts for r ≥ 1.** The squared kite area an ulp below zero at b = 1 + r or
+  b = r − 1 is taken as the contact's 0.
 - **A burn-in that leaves nothing to record is refused up front.** `pt_emcee`, `transdim_pt_emcee`, `pt_whitening`, `ensemble`,
   `ess` and the NUTS warm start now raise an `ArgumentError` naming the sampler and both values (`n_burnin = 2000` against
   `n_steps = 1500`, the `pt_emcee` defaults) instead of dying in the summary with `empty data vector`.
