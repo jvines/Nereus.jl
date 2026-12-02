@@ -36,6 +36,7 @@ mode that reads the IAD or the RVs sees the Gaia data.
 | `rv_instrument` | `"GAIA_RVS"` | Name of the RV instrument. |
 | `jitter` | `true` | Along-scan jitter for the astrometry, as for an `iad` block. |
 | `clip_outliers` | `false` | Per-transit CCD outlier clipping, as for an `iad` block. |
+| `exclude_transits` | `[]` | List of Gaia `transit_id`s whose CCDs are all dropped before anything else (`exclude_transits`). An id not in the data is an error. Each dropped transit (id, epoch, CCDs) is logged and in `summary.json` `iad_outliers` with `step` `"exclude"`. |
 | `bin_transits` | `false` | Replace the CCDs of each field-of-view transit by one inverse-variance-weighted abscissa (error `1/sqrt(Î£ 1/ÏÂ²)`) at the weighted-mean time, scan angle, parallax and proper-motion factors (`bin_transits`). Runs after `clip_outliers`. The jitter is then per transit. `summary.json` `iad_outliers` records the CCDs in and transits out. |
 | `clip_transits` | `false` | `true` (5Ï) or a number of Ï: drop whole transits whose mean abscissa deviates from a no-orbit five-parameter solution by more than that many robust (1.4826Â·MAD) Ï, iterated (`clip_outlier_transits`). Runs after binning; on unbinned data every CCD of a dropped transit goes. A model clip: check what it drops against the orbit. Each dropped transit (epoch, residual, z) is logged and in `summary.json` `iad_outliers`. |
 | `drop_rv_outliers` | `false` | Drop the epochs the archive flags as RV outliers (below). |
