@@ -14,6 +14,13 @@ git history (`git log --first-parent develop`).
   `color_by` (`output.plot_kwargs`, also taken by `plot_rv_phasefold`): `"instrument"` (default, pastel `cool` per
   instrument) or `"bjd"` (`cool` colormap over BJD with a colorbar). Julia API: `plot_rv_phasefold_astrom_sky`.
 
+### Fixed (plots)
+
+- **`orbit_skyplane` and `rv_astrom_phasefold` sky panels draw the stellar reflex for a companion without relAST
+  data.** They drew the companion's relative orbit (tens of mas), which no data measure; they now draw the star's reflex
+  about the barycentre (as `astrometry_model` does), RV epochs on it, titled "Stellar reflex orbit", and read in μas
+  when under 1 mas (HIP 107122 b: ~21 μas, was shown as ~16 mas). Companions with relAST keep the relative orbit.
+
 ### Added (Gaia DR4)
 
 - **`bin_transits` and `clip_transits` on `gaia_dr4` and `iad` blocks** (both opt-in). `bin_transits: true` replaces the
