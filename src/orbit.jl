@@ -134,8 +134,12 @@ end
 # (sesinw = secosw = 0, FixedPrior): the gradient of every parameter came back
 # NaN, so NUTS and pt_hmc failed on any circular fit. `==` compares values, so
 # this branch is taken exactly when the orbit is circular.
+# The test is on the primal value: with ForwardDiff >= 1, `==` on a Dual also
+# compares the partials, so Dual(0, ∂) == 0 is false and the guard never fired.
+@inline _primal(x::ForwardDiff.Dual) = _primal(ForwardDiff.value(x))
+@inline _primal(x::Real) = x
 @inline _omega_of(y::Real, x::Real) =
-    (y == 0 && x == 0) ? zero(float(y) * float(x)) : atan(y, x)
+    (iszero(_primal(y)) && iszero(_primal(x))) ? zero(float(y) * float(x)) : atan(y, x)
 
 """
     esinw_to_ew(esinw, ecosw) -> (e, ω)
@@ -147,7 +151,7 @@ function esinw_to_ew(esinw::Real, ecosw::Real)
     # sqrt'(0) is Inf: a fixed circular orbit would turn every partial into
     # NaN (0 × Inf). e = 0 there, and its derivative is taken as 0.
     s2 = esinw^2 + ecosw^2
-    e = s2 == 0 ? zero(s2) : sqrt(s2)
+    e = iszero(_primal(s2)) ? zero(s2) : sqrt(s2)
     return e, _omega_of(esinw, ecosw)
 end
 
