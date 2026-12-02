@@ -41,13 +41,11 @@ else
             # time at Gaia, not up to +-8 min (the Roemer delay) away.
             sha_a = ep.provenance["products"]["epoch_astrometry"]["sha256"]
             sha_r = ep.provenance["products"]["epoch_rv"]["sha256"]
-            ca = Nereus._decode_gaia_epoch(only(Nereus._gaia_votables(
-                     Nereus._gaia_cache_get(dir, sha_a))))[1]
+            ca = Nereus._decode_gaia_epoch(Nereus._gaia_cache_get(dir, sha_a))[1]
             ta = Dict(Int64(ca[:transit_id][i]) => mean(Float64.(collect(ca[:obs_time_tcb][i]))) / 86400e9
                       for i in eachindex(ca[:transit_id]) if !isempty(ca[:obs_time_tcb][i]))
             tr = only(filter(t -> haskey(t, "obs_time_rv"),
-                             reduce(vcat, [first(Nereus.read_votable(d)) for d in
-                                    Nereus._gaia_votables(Nereus._gaia_cache_get(dir, sha_r))])))
+                             Nereus._gaia_tables(Nereus._gaia_cache_get(dir, sha_r))))
             Δ = Float64[]; bc = Float64[]
             for (k, tid) in enumerate(Nereus._vocol(tr, "transit_id"))
                 (tid === missing || !haskey(ta, Int64(tid))) && continue

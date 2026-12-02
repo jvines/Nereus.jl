@@ -2,7 +2,8 @@
 # with the archive replaced by a recorded/mocked TAP + DataLink server: the
 # VOTable reader, DR3 -> DR4 resolution, DataLink product discovery, the
 # content-addressed cache and offline reruns, retries and the maintenance page,
-# the ESA login, the epoch-RV reader, and the `data.gaia_dr4` job block.
+# the ESA login, the epoch-RV reader, local files (research downloader layout,
+# ESA bulk ECSV/CSV) read with no network, and the `data.gaia_dr4` job block.
 #
 # The live archive is exercised by test_gaia_dr4_live.jl (NEREUS_LIVE_GAIA_DR4=1).
 
@@ -105,6 +106,38 @@ function zip_bytes(files::Vector{Pair{String, String}})
                      stdout = devnull))
         return read(zp)
     end
+end
+
+
+gz_bytes(s) = Nereus.CodecZlib.transcode(Nereus.CodecZlib.GzipCompressor,
+                                         Vector{UInt8}(codeunits(s)))
+
+# ESA bulk-download style ECSV (or plain CSV with `ecsv = false`): arrays as
+# bracketed lists in quoted fields, nulls as empty fields / `null` in arrays
+const _ECSV_T = Dict("long" => "int64", "double" => "float64", "float" => "float32",
+                     "boolean" => "bool", "short" => "int16", "unsignedByte" => "uint8",
+                     "int" => "int32")
+_csv_el(x) = x === missing ? "null" : x isa Bool ? (x ? "true" : "false") :
+             x isa AbstractFloat && isnan(x) ? "null" : repr(x isa Float32 ? Float64(x) : x)
+function bulk_csv(fields, rows; ecsv = true)
+    io = IOBuffer()
+    if ecsv
+        println(io, "# %ECSV 1.0\n# ---\n# delimiter: ','\n# datatype:")
+        for (n, dt, as) in fields
+            if isempty(as)
+                println(io, "# - {name: $n, datatype: $(_ECSV_T[dt])}")
+            else
+                println(io, "# - {name: $n, datatype: string, subtype: '$(_ECSV_T[dt])[$as]'}")
+            end
+        end
+        println(io, "# schema: astropy-2.0")
+    end
+    println(io, join(first.(fields), ","))
+    for r in rows
+        println(io, join([v isa AbstractVector ? "\"[" * join(_csv_el.(v), ", ") * "]\"" :
+                          v === missing ? "" : _csv_el(v) for v in r], ","))
+    end
+    return String(take!(io))
 end
 
 # ---------------------------------------------------------------------------
@@ -537,6 +570,126 @@ broken(args...) = error("the network must not be touched here")
                 a = mock_archive(MockArchive())
                 @test !Nereus._gaia_login!(a) && Nereus._gaia_batch(a) == 50
             end
+        end
+    end
+
+    @testset "local files only, no network" begin
+        ref_a = Nereus.read_gaia_epoch_votable(Vector{UInt8}(codeunits(vot_binary(ASTRO_FIELDS, astro_rows(SID)))), SID).iad
+        ref_r = Nereus.read_gaia_epoch_rv(Vector{UInt8}(codeunits(vot_binary(RV_FIELDS, rv_rows(SID)))), SID)
+        nonet = GaiaArchive(; transport = broken)
+        mktempdir() do top
+            cache = mkpath(joinpath(top, "cache"))           # stays empty
+            # 1. the research downloader's layout: <out>/<run>/<dr4 id>/<PRODUCT>_<key16>.<ext>
+            nas = joinpath(top, "gaia_dr4")
+            sdir = mkpath(joinpath(nas, "union", string(SID)))
+            mkpath(joinpath(nas, "express_ppps", "123"))
+            write(joinpath(sdir, "datalink.xml"), DL_SERVICE)
+            write(joinpath(sdir, "EPOCH_ASTROMETRY_0123456789abcdef.xml"),
+                  vot_binary(ASTRO_FIELDS, astro_rows(SID)))
+            write(joinpath(sdir, "EPOCH_PARAMETERS_RVS_SINGLE_fedcba9876543210.zip"),
+                  zip_bytes(["rvs_epoch_parameters_single.xml" => vot_binary(RV_FIELDS, rv_rows(SID))]))
+            write(joinpath(sdir, "EPOCH_SPECTRUM_RVS_00000000000000aa.xml"), "<not read/>")
+            ep = fetch_gaia_dr4_epoch(; source_id = SID, local_dirs = [nas], cache_dir = cache,
+                                      archive = nonet, offline = false, verbose = false)
+            @test ep.astrometry.iad.abscissa == ref_a.abscissa
+            @test ep.astrometry.iad.t == ref_a.t
+            @test ep.rv.bjd == ref_r.bjd && ep.rv.rv == ref_r.rv
+            @test endswith(ep.provenance["products"]["epoch_astrometry"]["local_file"],
+                           "EPOCH_ASTROMETRY_0123456789abcdef.xml")
+            @test isempty(readdir(cache))                     # local products are not copied
+            # the per-source folder given directly, and the run folder
+            ep_s = fetch_gaia_dr4_epoch(; source_id = SID, local_dirs = sdir, cache_dir = cache,
+                                        archive = nonet, verbose = false)
+            @test ep_s.rv.rv == ref_r.rv
+            # DR3 id through the downloader's manifest (in the run folder's parent or named)
+            man = joinpath(top, "manifest_mappings.csv")
+            write(man, "source_id_dr3,source_id_dr4,source_id_release,release,status\n" *
+                       "$DR3_A,$SID,$SID,Gaia DR4,mapped\n$DR3_NONE,,$DR3_NONE,Gaia DR3,identity_dr3_only\n")
+            ep_m = fetch_gaia_dr4_epoch(; dr3_source_id = DR3_A, local_dirs = [nas],
+                                        manifest = man, cache_dir = cache, archive = nonet,
+                                        verbose = false)
+            @test ep_m.source_id == SID && ep_m.dr3_source_id == DR3_A
+            cp(man, joinpath(nas, "manifest.csv"))
+            @test fetch_gaia_dr4_epoch(; dr3_source_id = DR3_A, local_dirs = joinpath(nas, "union"),
+                                       cache_dir = cache, archive = nonet,
+                                       verbose = false).source_id == SID
+            # not mapped locally, not cached: an error, still no network
+            e = try fetch_gaia_dr4_epoch(; dr3_source_id = DR3_NONE, local_dirs = [nas],
+                                         cache_dir = cache, archive = nonet, verbose = false); ""
+                catch err; sprint(showerror, err) end
+            @test occursin("archive is not contacted", e)
+            # a source without local RVs: absent, not fetched
+            ep_n = fetch_gaia_dr4_epoch(; source_id = SID_NORV, local_dirs = [nas],
+                                        cache_dir = cache, archive = nonet, verbose = false)
+            @test ep_n.astrometry === nothing && ep_n.rv === nothing
+
+            # 2. ESA bulk files (ECSV / CSV, gzipped), named by HEALPix level-8 range
+            bulk = mkpath(joinpath(top, "bulk"))
+            h = Nereus._gaia_hpx8(SID)
+            write(joinpath(bulk, "EpochAstrometry_$(lpad(h - 2, 6, '0'))-$(lpad(h + 2, 6, '0')).csv.gz"),
+                  gz_bytes(bulk_csv(ASTRO_FIELDS, vcat(astro_rows(SID_NORV; n = 3), astro_rows(SID)))))
+            write(joinpath(bulk, "EpochAstrometry_$(lpad(h + 3, 6, '0'))-$(lpad(h + 9, 6, '0')).csv.gz"),
+                  "out of range: never opened")
+            write(joinpath(bulk, "RvsEpochParametersSingle_$(lpad(h, 6, '0'))-$(lpad(h, 6, '0')).csv"),
+                  bulk_csv(RV_FIELDS, rv_rows(SID); ecsv = false))
+            ep_b = fetch_gaia_dr4_epoch(; source_id = SID, local_dirs = [bulk], cache_dir = cache,
+                                        archive = nonet, verbose = false)
+            @test ep_b.astrometry.iad.abscissa == ref_a.abscissa
+            @test ep_b.astrometry.iad.t ≈ ref_a.t
+            @test ep_b.astrometry.iad.abscissa_err ≈ ref_a.abscissa_err rtol = 1e-6
+            @test ep_b.rv.bjd == ref_r.bjd
+            @test ep_b.rv.rv ≈ ref_r.rv rtol = 1e-6         # the VOTable field is float32
+            @test ep_b.rv.rv_err ≈ ref_r.rv_err rtol = 1e-6
+            @test ep_b.rv.n_invalid == ref_r.n_invalid
+
+            # 3. explicit product paths (any file name), ECSV RVs gzipped
+            ap = joinpath(top, "my_astrometry.vot")
+            write(ap, vot_tabledata(ASTRO_FIELDS, astro_rows(SID)))
+            rp = joinpath(top, "my_rvs.ecsv.gz")
+            write(rp, gz_bytes(bulk_csv(RV_FIELDS, rv_rows(SID))))
+            ep_p = fetch_gaia_dr4_epoch(; source_id = SID, epoch_astrometry_path = ap,
+                                        epoch_rv_path = rp, cache_dir = cache, archive = nonet,
+                                        verbose = false)
+            @test ep_p.astrometry.iad.abscissa == ref_a.abscissa
+            @test ep_p.rv.rv ≈ ref_r.rv rtol = 1e-6
+            @test ep_p.provenance["products"]["epoch_rv"]["local_file"] == abspath(rp)
+            # a given file without rows of the source is an error, not a fallback
+            @test_throws ArgumentError fetch_gaia_dr4_epoch(; source_id = SID_NORV,
+                epoch_rv_path = rp, epoch_astrometry = false, cache_dir = cache,
+                archive = nonet, verbose = false)
+            @test_throws ArgumentError fetch_gaia_dr4_epoch(; source_id = SID,
+                epoch_rv_path = joinpath(top, "nope.csv"), cache_dir = cache, verbose = false)
+
+            # 4. local -> cache -> network: local astrometry, RVs from the cache
+            fetch_gaia_dr4_epoch(; source_id = SID, cache_dir = cache, epoch_astrometry = false,
+                                 archive = mock_archive(MockArchive()), verbose = false)
+            ep_c = fetch_gaia_dr4_epoch(; source_id = SID, epoch_astrometry_path = ap,
+                                        cache_dir = cache, archive = nonet, verbose = false)
+            @test ep_c.rv.rv == ref_r.rv && haskey(ep_c.provenance["products"]["epoch_rv"], "url")
+            @test haskey(ep_c.provenance["products"]["epoch_astrometry"], "local_file")
+            # NEREUS_GAIA_DR4_DIR: searched first, then cache and archive as usual
+            m = MockArchive()
+            ep_e = withenv("NEREUS_GAIA_DR4_DIR" => bulk) do
+                fetch_gaia_dr4_epoch(; source_id = SID, cache_dir = mkpath(joinpath(top, "c2")),
+                                     archive = mock_archive(m), verbose = false)
+            end
+            @test haskey(ep_e.provenance["products"]["epoch_astrometry"], "local_file")
+            @test isempty(m.calls)
+
+            # 5. the job block
+            data, irv, _, _, iiad, _, prov = Nereus._build_data(Dict("gaia_dr4" =>
+                Dict("source_id" => SID, "local_dir" => [nas], "cache_dir" => joinpath(top, "c3"))))
+            @test irv == ["GAIA_RVS"] && iiad == ["GaiaDR4_$SID"]
+            @test Nereus.n_iad(data.iad) == length(ref_a.t)
+            @test haskey(prov["products"]["epoch_rv"], "local_file")
+            data, irv, _, _, iiad, _, _ = Nereus._build_data(Dict("gaia_dr4" =>
+                Dict("source_id" => SID, "epoch_rv_path" => rp, "epoch_astrometry" => false,
+                     "cache_dir" => joinpath(top, "c3"))))
+            @test irv == ["GAIA_RVS"] && isempty(iiad)
+            errs = Nereus._validate_gaia_dr4!(String[], Dict("source_id" => SID,
+                "local_dir" => [joinpath(top, "missing")], "epoch_rv_path" => 3,
+                "epoch_astrometry_path" => ap, "epoch_astrometry" => false))
+            @test length(errs) == 3
         end
     end
 
