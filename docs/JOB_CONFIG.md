@@ -322,6 +322,8 @@ rather than a single number trusted.
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
     "stability": "none",                   // none | amd | gladman (src/runner.jl:293,1169)
+    // sharing: instruments (series) that share ONE parameter. See "Shared parameters" below.
+    "sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022"]] },
 
     // ttv_backend: consulted only for *_TTV_NB modes (src/runner.jl:1195-1198)
     "ttv_backend": "ttvfaster",            // ttvfaster (default) | nbody
@@ -845,6 +847,30 @@ astrometry). A **circumprimary planet** is a SEPARATE slot (e.g. `RV_ONLY` /
   the classic double-lined fold (primary +K_A vs secondary −K_B), and on a
   planet slot is primary-only. `M_pri` is vestigial for a pure SB2 (M_A is
   derived from the two amplitudes).
+
+### `model.sharing` — shared jitter, offset, limb darkening
+
+`{category: [[series, ...], ...]}`. The series in one inner list share one
+parameter; a series in no list keeps its own. Categories: `sigma` (RV jitter),
+`gamma` (RV offset), `ld` (limb darkening), `pm_jitter`, `pm_offset`,
+`pm_dilution`, `as_jitter`.
+
+Several RV series of one instrument differ in zero point but not in noise, and
+one or two points cannot constrain a jitter of their own. Share the jitter and
+keep the offsets:
+
+```json
+"sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022", "FEROS_EXPRESS_2026"]] }
+```
+
+This gives one parameter `sigma_FEROS_EXPRESS+FEROS_EXPRESS_2022+FEROS_EXPRESS_2026`
+(the names joined with `+`) and the three offsets `gamma_FEROS_EXPRESS`,
+`gamma_FEROS_EXPRESS_2022`, `gamma_FEROS_EXPRESS_2026`. Prior overrides in
+`priors` use that group name. The parameter is an ordinary slot, so every
+sampler, trans-dim, checkpoint/resume and the plots handle it with no further
+option; `rv_timeseries` draws each series with its own offset and the group's
+jitter. An unknown series, or one in two groups of the same category, is an
+error.
 
 ### `model.stability`
 `none | amd | gladman` (`src/runner.jl:293,1169`). AMD/Gladman both need `M_s`.

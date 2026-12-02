@@ -171,6 +171,7 @@ const TEST_UNITS = [
     (name = "test_indicator_floor_ws.jl", seconds = 4, files = ["test_indicator_floor_ws.jl"]),
     (name = "test_indicator_nan_mask.jl", seconds = 60, files = ["test_indicator_nan_mask.jl"]),
     (name = "test_zero_planet_job.jl", seconds = 30, files = ["test_zero_planet_job.jl"]),
+    (name = "test_shared_rv_jitter.jl", seconds = 60, files = ["test_shared_rv_jitter.jl"]),
     (name = "test_noise_kwargs_plain_vectors.jl", seconds = 10, files = ["test_noise_kwargs_plain_vectors.jl"]),
     (name = "test_occupancy_noise_labels.jl", seconds = 10, files = ["test_occupancy_noise_labels.jl"]),
     (name = "test_noise_swap_state.jl", seconds = 300, files = ["test_noise_swap_state.jl"]),
