@@ -215,6 +215,16 @@ lines bury neither a sub-mas orbit nor Gaia's abscissae nor the sense of motion.
 EVERY sky panel of both figures comes through here. That is the point: an
 abscissa looks the same wherever it is drawn.
 """
+# Legend entry for a mission's sky points: the points are transit means formed
+# for the plot; say so, with how many records the fit used, so an unbinned fit
+# is not read as a binned one.
+function _am_iad_label(S, m)
+    n_rec = count(==(m), S.iad.inst)
+    n_pt  = count(==(m), S.np.inst)
+    n_pt < n_rec ? "$(S.names[m]) IAD ($(n_rec) in fit, $(n_pt) transit means shown)" :
+                   "$(S.names[m]) IAD ($(n_rec) in fit)"
+end
+
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                        linewidth::Real = 2.5)
     order = sort(collect(insts); by = m -> S.med_σ[m], rev = true)
@@ -241,7 +251,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         scatter!(ax, S.xn[sel], S.yn[sel]; color = S.cols[m],
                  marker = sky_inst_marker(m), markersize = 9,
                  strokewidth = 0.8, strokecolor = :black,
-                 label = "$(S.names[m]) IAD (binned)")
+                 label = _am_iad_label(S, m))
     end
     scatter!(ax, [S.peri[1]], [S.peri[2]]; color = :red, marker = :diamond,
              markersize = 15, strokewidth = 1.2, strokecolor = :black,
@@ -523,11 +533,18 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         rowsize!(fig.layout, 1, Makie.Relative(0.40))
         save_fig(fig, "")
         if S.zoom != 0 && base !== nothing
-            delete!(leg); delete!(ax)
-            ax = _am_sky_axis(fig[2, 1])
-            _am_draw_sky!(ax, S, [S.zoom]; frame = frame_zoom)
-            _am_legend!(fig[3, 1], ax; nbanks = 2)
-            save_fig(fig, "_" * _mission_slug(S.names[S.zoom]))
+            # A fresh figure: deleting and redrawing the sky axis in place left
+            # the RV panel blank in the saved zoom variant.
+            fz = Figure(; size = figsize)
+            plot_rv_phasefold(chains, params, data; planet = planet_idx,
+                              n_draws, credmass, subtract_gp, robust_ylim,
+                              ylim_instruments, ylim_exclude, inst_palette, color_by,
+                              _into = (fz, fz[1, 1]))
+            axz = _am_sky_axis(fz[2, 1])
+            _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
+            _am_legend!(fz[3, 1], axz; nbanks = 2)
+            rowsize!(fz.layout, 1, Makie.Relative(0.40))
+            save_fig(fz, "_" * _mission_slug(S.names[S.zoom]))
         end
         fig
     end
