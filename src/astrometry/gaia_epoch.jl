@@ -18,9 +18,9 @@
 # centroid_pos_al. No new likelihood is required.
 #
 # The data is distributed as a VOTable with a BINARY2 (base64) payload and
-# variable-length per-CCD arrays. There is no Julia VOTable/BINARY2 reader in
-# the General registry, so — as with `_parse_van_leeuwen_iad` — we decode the
-# specific schema by hand. The reader is validated against ESA's `gaiasupdate`
+# per-CCD arrays (variable-length in the pre-release, fixed [10] in the DR4 data
+# model). `read_votable` (votable.jl) decodes it column by column from the
+# FIELD declarations, so either layout reads the same. The reader is validated against ESA's `gaiasupdate`
 # reference fit to machine precision (test/validation/validate_gaia_dr4_epoch.jl).
 #
 # Reference epochs (ESA gaiasupdate/constants.py):
@@ -34,32 +34,6 @@ using Base64
 using Downloads
 
 export GaiaEpochSource, read_gaia_epoch_votable, fetch_gaia_dr4_prerelease
-
-# --- BINARY2 field schema for the DR4 epoch-astrometry table, in stream order.
-# (name, element type, is_variable_length). Variable-length arrays hold the
-# per-CCD values of a field-of-view transit.
-const _GEP_LONG, _GEP_DBL, _GEP_FLT, _GEP_SHORT, _GEP_BOOL = :long, :double, :float, :short, :bool
-const _GAIA_EPOCH_SCHEMA = [
-    (:solution_id, _GEP_LONG, false), (:source_id, _GEP_LONG, false),
-    (:transit_id, _GEP_LONG, false), (:ra0, _GEP_DBL, false), (:dec0, _GEP_DBL, false),
-    (:agis_source_excess_noise, _GEP_FLT, false),
-    (:obs_time_tcb, _GEP_LONG, true), (:obs_time_bary_corr, _GEP_FLT, false),
-    (:scan_pos_angle, _GEP_DBL, true), (:zeta, _GEP_FLT, false),
-    (:parallax_factor_al, _GEP_FLT, false), (:parallax_factor_ac, _GEP_FLT, false),
-    (:colour_factor_al, _GEP_FLT, true), (:colour_factor_ac, _GEP_FLT, true),
-    (:nu_eff_used_in_astrometry, _GEP_FLT, false), (:nu_eff_error, _GEP_FLT, false),
-    (:centroid_pos_al, _GEP_DBL, true), (:centroid_pos_ac, _GEP_DBL, true),
-    (:calculated_pos_ac, _GEP_DBL, true),
-    (:centroid_pos_error_al, _GEP_FLT, true), (:centroid_pos_error_ac, _GEP_FLT, true),
-    (:used_by_agis_al, _GEP_BOOL, true), (:used_by_agis_ac, _GEP_BOOL, true),
-    (:transit_acq_flags, _GEP_SHORT, false), (:transit_proc_flags, _GEP_SHORT, false),
-    (:ccd_proc_flags, _GEP_SHORT, true), (:multipeak, _GEP_BOOL, false),
-    (:blended, _GEP_BOOL, false), (:ipd_error_al, _GEP_FLT, true),
-    (:ipd_error_ac, _GEP_FLT, true), (:g_mag, _GEP_FLT, false),
-    (:g_class, _GEP_SHORT, false), (:gates, _GEP_SHORT, true),
-    (:source_dist_to_last_ci, _GEP_FLT, true), (:ac_rate, _GEP_FLT, false),
-    (:sub_pixel_coord, _GEP_FLT, true), (:mu, _GEP_FLT, true),
-]
 
 # time constants
 const _GEP_NS_TO_YR  = 1e-9 / (365.25 * 86400.0)   # nanoseconds → Julian years
@@ -95,63 +69,54 @@ function Base.show(io::IO, s::GaiaEpochSource)
           ", G=", round(s.g_mag, digits=2), ")")
 end
 
-# --- BINARY2 stream extraction + decode -------------------------------------
+# --- decode --------------------------------------------------------------------
+#
+# Columns are read by name from the VOTable's own FIELD declarations
+# (`read_votable`), so the variable-length arrays of the pre-release and the
+# fixed `[10]` arrays of the DR4 data model decode alike, as do TABLEDATA and
+# BINARY serialisations. A file without these columns is not epoch astrometry.
+const _GEP_REQUIRED = (:source_id, :transit_id, :ra0, :dec0, :obs_time_tcb,
+                       :obs_time_bary_corr, :scan_pos_angle, :parallax_factor_al,
+                       :centroid_pos_al, :centroid_pos_error_al, :used_by_agis_al)
 
-_gep_read_scalar(io, t) =
-    t === _GEP_LONG  ? ntoh(read(io, Int64)) :
-    t === _GEP_DBL   ? ntoh(read(io, Float64)) :
-    t === _GEP_FLT   ? ntoh(read(io, Float32)) :
-    t === _GEP_SHORT ? ntoh(read(io, Int16)) :
-                       read(io, UInt8)          # boolean: 'T'/'F'/'?' byte
-
-function _gep_read_array(io, t)
-    n = ntoh(read(io, Int32))
-    out = Vector{Any}(undef, n)
-    @inbounds for i in 1:n
-        out[i] = _gep_read_scalar(io, t)
-    end
-    return out
+# decode all rows into a column-oriented Dict (Symbol => Vector), from a file
+# path or the raw bytes of a VOTable
+function _decode_gaia_epoch(src)
+    bytes = src isa AbstractString ? read(src) : src
+    tables, _ = read_votable(bytes)
+    i = findfirst(t -> haskey(t, "centroid_pos_al"), tables)
+    i === nothing && throw(ArgumentError(
+        "no epoch-astrometry table (no centroid_pos_al column) in " *
+        (src isa AbstractString ? src : "the VOTable")))
+    t = tables[i]
+    cols = Dict{Symbol, Vector{Any}}(Symbol(lowercase(k)) => v for (k, v) in t.columns)
+    missing_cols = [c for c in _GEP_REQUIRED if !haskey(cols, c)]
+    isempty(missing_cols) || throw(ArgumentError(
+        "epoch-astrometry table lacks column(s) $(join(missing_cols, ", "))"))
+    haskey(cols, :g_mag) || (cols[:g_mag] = Any[NaN for _ in 1:t.nrows])
+    return cols, t.nrows
 end
 
-# pull the base64 <STREAM> payload out of the VOTable and decode to bytes
-function _gaia_epoch_stream_bytes(path::AbstractString)
-    xml = read(path, String)
-    i = findfirst("<STREAM", xml)
-    i === nothing && throw(ArgumentError("no <STREAM> in $path — not a BINARY2 VOTable?"))
-    gt = first(i) + first(findfirst(">", xml[first(i):end])) - 1     # '>' closing the opening tag
-    e  = first(i) + first(findfirst("</STREAM>", xml[first(i):end])) - 1
-    b64 = replace(xml[gt+1:e-1], r"\s" => "")
-    return base64decode(b64)
-end
-
-# decode all rows into a column-oriented Dict (Symbol => Vector)
-function _decode_gaia_epoch(path::AbstractString)
-    io = IOBuffer(_gaia_epoch_stream_bytes(path))
-    nmaskbytes = cld(length(_GAIA_EPOCH_SCHEMA), 8)
-    cols = Dict{Symbol, Vector{Any}}(f[1] => Any[] for f in _GAIA_EPOCH_SCHEMA)
-    nrows = 0
-    while !eof(io)
-        read(io, nmaskbytes)                     # BINARY2 null mask (all values encoded regardless)
-        for (name, t, isvar) in _GAIA_EPOCH_SCHEMA
-            push!(cols[name], isvar ? _gep_read_array(io, t) : _gep_read_scalar(io, t))
-        end
-        nrows += 1
-    end
-    return cols, nrows
-end
-
+# a CCD is used when its flag is true: a decoded Bool, or the raw T/t/1 byte
+_gep_isT(b::Bool) = b
+_gep_isT(::Missing) = false
 _gep_isT(b) = (b == UInt8('T') || b == UInt8('t') || b == UInt8('1'))
+
+_gep_f(x) = x === missing ? NaN : Float64(x)
 
 # assemble one source's IADData from the exploded per-CCD transits
 function _gep_build_source(cols, rows_idx)
     # Guard against duplicated transit blocks (cf. the Octofitter G23H audit —
     # a user catalog with repeated per-target scan blocks double-counts data).
-    # A repeated transit_id would double-count that transit's abscissae; keep the
-    # first occurrence and warn.
+    # A repeated transit block would double-count that transit's abscissae; keep
+    # the first occurrence and warn. A block is keyed by its transit_id and first
+    # CCD time, so a serialisation with one row per CCD (same transit_id, other
+    # times) is not mistaken for duplication.
     tids = cols[:transit_id]
-    seen = Set{Int64}(); kept = Int[]; n_dup = 0
+    seen = Set{Tuple{Int64, Any}}(); kept = Int[]; n_dup = 0
     for r in rows_idx
-        tid = Int64(tids[r])
+        tt = cols[:obs_time_tcb][r]
+        tid = (Int64(tids[r]), tt isa AbstractVector ? (isempty(tt) ? nothing : first(tt)) : tt)
         if tid in seen
             n_dup += 1
         else
@@ -167,9 +132,10 @@ function _gep_build_source(cols, rows_idx)
     n_bad = 0                      # usable abscissa, but a non-finite epoch/angle/parallax factor
     for r in rows_idx
         times = cols[:obs_time_tcb][r]
+        times === missing && continue                       # NULL scalar time: no epoch
         n = length(times)
-        bc  = Float64(cols[:obs_time_bary_corr][r])           # per-transit scalar (ns)
-        pAL = Float64(cols[:parallax_factor_al][r])           # per-transit scalar
+        bc  = _gep_f(cols[:obs_time_bary_corr][r])             # per-transit scalar (ns)
+        pAL = _gep_f(cols[:parallax_factor_al][r])             # per-transit scalar
         θs  = cols[:scan_pos_angle][r]
         ws  = cols[:centroid_pos_al][r]
         σs  = cols[:centroid_pos_error_al][r]
@@ -223,7 +189,7 @@ error) are retained. The resulting [`IADData`](@ref) plugs directly into
 as marginalised nuisances and any planetary/binary photocentre orbit is the
 signal.
 """
-function read_gaia_epoch_votable(path::AbstractString)
+function read_gaia_epoch_votable(path::Union{AbstractString, AbstractVector{UInt8}})
     cols, _ = _decode_gaia_epoch(path)
     sids = cols[:source_id]
     out = Dict{Int64, GaiaEpochSource}()
@@ -236,10 +202,12 @@ function read_gaia_epoch_votable(path::AbstractString)
     return out
 end
 
-function read_gaia_epoch_votable(path::AbstractString, source_id::Integer)
+function read_gaia_epoch_votable(path::Union{AbstractString, AbstractVector{UInt8}},
+                                 source_id::Integer)
     cols, _ = _decode_gaia_epoch(path)
     idx = findall(==(Int64(source_id)), cols[:source_id])
-    isempty(idx) && throw(ArgumentError("source_id $source_id not found in $path"))
+    isempty(idx) && throw(ArgumentError("source_id $source_id not found in " *
+                                    (path isa AbstractString ? path : "the VOTable")))
     return GaiaEpochSource(Int64(source_id),
         Float64(cols[:ra0][idx[1]]), Float64(cols[:dec0][idx[1]]),
         Float64(cols[:g_mag][idx[1]]), _gep_build_source(cols, idx))
