@@ -447,11 +447,7 @@ function _validate_config(cfg::AbstractDict)
                 catch err
                     push!(errs, "$at: " * sprint(showerror, err))
                 end
-                try
-                    _iad_clip_nsigma(_get(e, :clip_outliers; default = false))
-                catch err
-                    push!(errs, "$at: " * sprint(showerror, err))
-                end
+                _iad_block_validate!(errs, e, at)
             end
         end
         if _has(data_cfg, :gost)
@@ -859,11 +855,8 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
             d = _parse_iad_block(b)
             name = _iad_block_name(b, i)
             push!(iad_names, name)
-            nsig = _iad_clip_nsigma(_get(b, :clip_outliers; default = false))
-            if nsig !== nothing
-                d, rep = clip_transit_outliers(d; nsigma = nsig, label = name)
-                push!(iad_outliers, merge((instrument = name,), rep))
-            end
+            d, reps = _iad_block_prepare(d, b, name)
+            append!(iad_outliers, reps)
             jit = _iad_jitter_flag(_get(b, :jitter; default = true))
             append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
             push!(parsed, d)
@@ -878,11 +871,8 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
             "block: the same transits would be counted twice. Drop one, or name the " *
             "gaia_dr4 one with `instrument`"))
         d = gaia_dr4.astrometry.iad
-        nsig = _iad_clip_nsigma(_get(gblock, :clip_outliers; default = false))
-        if nsig !== nothing
-            d, rep = clip_transit_outliers(d; nsigma = nsig, label = name)
-            push!(iad_outliers, merge((instrument = name,), rep))
-        end
+        d, reps = _iad_block_prepare(d, gblock, name)
+        append!(iad_outliers, reps)
         jit = _iad_jitter_flag(_get(gblock, :jitter; default = true))
         append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
         push!(parsed, d)
@@ -1348,6 +1338,7 @@ end
 
 const _GAIA_DR4_BLOCK_KEYS = ("source_id", "dr3_source_id", "epoch_astrometry", "epoch_rv",
                               "instrument", "rv_instrument", "jitter", "clip_outliers",
+                              "bin_transits", "clip_transits",
                               "drop_rv_outliers", "offline", "refresh", "cache_dir",
                               "data_structure", "local_dir", "epoch_astrometry_path",
                               "epoch_rv_path", "manifest")
@@ -1376,11 +1367,7 @@ function _validate_gaia_dr4!(errs, g)
     _get(g, :epoch_astrometry; default = true) === false &&
         _get(g, :epoch_rv; default = true) === false &&
         push!(errs, "`data.gaia_dr4` asks for neither `epoch_astrometry` nor `epoch_rv`")
-    try
-        _iad_clip_nsigma(_get(g, :clip_outliers; default = false))
-    catch err
-        push!(errs, "`data.gaia_dr4`: " * sprint(showerror, err))
-    end
+    _iad_block_validate!(errs, g, "`data.gaia_dr4`")
     for k in (:local_dir, :epoch_astrometry_path, :epoch_rv_path, :manifest)
         v = _get(g, k; default = nothing)
         v === nothing && continue

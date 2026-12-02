@@ -661,7 +661,12 @@ fit (a linear or TTV ephemeris from published mid-times).
   off by default): `true` (or a number of σ, default 5) drops the CCD abscissae
   that disagree with the other CCDs of their own field-of-view transit
   (`clip_transit_outliers`) — model-independent, so it cannot touch an orbit
-  signal. What it dropped is in `summary.json` as `iad_outliers`. `<name>` is
+  signal. `"bin_transits"` (opt-in) then replaces the CCDs of each Gaia field-of-view
+  transit by one inverse-variance-weighted abscissa (`bin_transits`), and
+  `"clip_transits"` (opt-in, `true` = 5σ or a number) drops whole transits that
+  deviate from a no-orbit five-parameter solution by more than that many robust
+  (MAD) σ (`clip_outlier_transits`; a model clip, so check it against the orbit).
+  What they dropped or binned is in `summary.json` as `iad_outliers`. `<name>` is
   the block's `instrument`, else `HIP<hip_id>` / `GaiaDR4_<source_id>`.
   A jitter as large as the reflex is a second mode, "noise instead of orbit",
   and from the prior it is the cheaper way up: on HD 114762 (RV + DR4) every
