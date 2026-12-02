@@ -248,7 +248,7 @@ function sample_pt_whitening(
     checkpoint_interval::Real = 900.0,
     resume::Bool = false,
 )
-    _check_burnin("pt_whitening", n_steps, n_burnin; thin)
+    _check_burnin("pt_whitening", n_steps, n_burnin; thin, checkpoint)
     @warn "sample_pt_whitening is deprecated: its whitened swap accepts about " *
           "8x less often than the identity swap (median 0.027 vs 0.22 on a " *
           "measured RV + astrometry target) and it is beaten by `pt_emcee` on " *
