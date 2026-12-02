@@ -10,6 +10,36 @@ git history (`git log --first-parent develop`).
 - **Shared RV jitter in a job config, documented and tested.** `model.sharing = {"sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022"]]}`
   gives the series of a group one jitter `sigma_<A>+<B>` while each keeps its own offset `gamma_<series>`; an unknown series or a
   series in two groups is an error (`docs/JOB_CONFIG.md`, `model.sharing`).
+- **Gaia DR4 epoch data fetched at run time.** A `data.gaia_dr4` block (`source_id`, or `dr3_source_id`
+  mapped through the archive's `gaiadr4.dr3_neighbourhood`; `epoch_astrometry`, `epoch_rv`) fetches the
+  star's DR4 epoch astrometry and single-lined epoch RVs from the ESA archive over TAP and DataLink,
+  discovering the products from the DataLink service descriptors, and caches the raw responses
+  content-addressed (SHA-256) so reruns work offline (`offline`, `NEREUS_OFFLINE=1`). The astrometry is one
+  more IAD instrument (`GaiaDR4_<source_id>`), the RVs one more RV instrument (`GAIA_RVS`, BJD_TDB, m/s) with
+  its own offset and jitter; `summary.json` records the products and their hashes under `gaia_dr4`.
+  Anonymous by default, ESA login with `GAIA_USER` / `GAIA_PASSWORD`; batched, one request at a time,
+  retries with backoff, the maintenance page recognised. Julia API: `fetch_gaia_dr4_epoch`,
+  `resolve_gaia_dr4_source_id(s)`, `discover_gaia_dr4_products`, `read_gaia_epoch_rv`. See
+  `docs/src/gaia_dr4.md`.
+- **Gaia DR4 products from local files, with no network.** `data.gaia_dr4` takes `local_dir` (directories laid
+  out by the research-repo downloader, `<out>/<run>/<dr4 id>/<PRODUCT>_<key>.<ext>`, or ESA bulk files named by
+  HEALPix range), `epoch_astrometry_path` / `epoch_rv_path` (one file per product) and `manifest` (DR3 -> DR4
+  from a local CSV); when any is given the archive is never contacted. Resolution order local files -> cache
+  -> archive; `NEREUS_GAIA_DR4_DIR` adds directories searched first. Products are read as VOTable, ECSV or
+  CSV, plain, gzipped or zipped (the ESA bulk-download format), through one table reader.
+- **`read_gaia_epoch_votable` reads any VOTable layout.** Columns are decoded from the FIELD declarations
+  (TABLEDATA, BINARY, BINARY2; variable-length or fixed `[10]` arrays, as in the DR4 data model), from a
+  path or bytes; identical output on the June 2026 pre-release.
+
+### Changed
+
+- **`iad` references to a Gaia DR4 `source_id` are fetched from the archive.** A job's `data.iad` block with
+  `source_id`, and `fit_astrometry(iad = Dict("catalogue" => "gaia_dr4", ...))`, now read the released DR4 epoch
+  astrometry through the same cached archive fetch as `data.gaia_dr4`, instead of the June 2026 pre-release
+  file. `"release": "prerelease"` reads the pre-release file as before; `path` / `NEREUS_GAIA_DR4_XML` still
+  read a local file, and a path that is not a file is now an error instead of a silent switch to the
+  pre-release.
+
 - **Classical RV phase fold.** `plot_rv_phasefold(...; inst_palette = :classical)` (and
   `plot_rv_timeseries`; `output.plot_kwargs.inst_palette = "classical"` in a job config, which sets both)
   colors instruments from a categorical set: Okabe-Ito (colorblind-safe)
@@ -30,6 +60,11 @@ git history (`git log --first-parent develop`).
   `TEMPERED_SETTLE_TOL` (1 in ln Z) the tempered stack is not quoted (`tempered_check` says why: −464.3 then
   −462.5 on that run, 0.2 apart on the long one), and on a ladder that reaches β = 0 `convergence_stop` keeps
   running until the halves agree.
+- **The same settling check in every tempering sampler.** Trans-dim pt_emcee, pt_whitening, pt_hmc and
+  `sample_pt` keep their quoted tempered value (H+; SS+ for pt_hmc, TI+ for `sample_pt`) from each half of the
+  recorded steps in `EvidenceReport.halves` and refuse the tempered stack past `TEMPERED_SETTLE_TOL`; trans-dim
+  pt_emcee's `convergence_stop` waits for the halves on a ladder that reaches β = 0 (the others have no
+  `convergence_stop`). pt_hmc and `sample_pt` checkpoints now carry the evidence blocks.
 
 ## 0.9.15
 

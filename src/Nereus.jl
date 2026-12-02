@@ -72,7 +72,9 @@ include("astrometry/likelihood.jl")  # rel + HGCA log-likelihoods (needs project
 include("astrometry/loaders.jl")     # FITS / orvara-format loaders for catalogs
 include("astrometry/fetchers.jl")    # ESA bundle + GOST scraper (cached)
 include("astrometry/gaia_parallax.jl")  # runtime Gaia DR3 parallax lookup (by id or name, cached)
+include("astrometry/votable.jl")     # dependency-free VOTable reader (TABLEDATA/BINARY/BINARY2)
 include("astrometry/gaia_epoch.jl")  # Gaia DR4 epoch-astrometry reader → IADData (needs IADData)
+include("astrometry/gaia_archive.jl")  # Gaia DR4 epoch astrometry + epoch RVs via TAP/DataLink, cached (needs gaia_epoch, gaia_parallax)
 include("astrometry/solution_ladder.jl")  # exact 5/7/9-param evidences (needs IADData)
 include("likelihood.jl")     # calls gp_log_likelihood, check_stability, astrom_log_likelihood
 include("transit_likelihood.jl")
