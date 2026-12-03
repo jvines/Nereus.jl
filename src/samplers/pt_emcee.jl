@@ -1400,6 +1400,16 @@ in place.
   Walkers spread over several peaks start the ensemble multimodal, where the
   stretch and DE moves stall, so use it with `period_jump_prob`. Off draws
   exactly what it did.
+- `transit_init::Bool=false` — opt-in. The planets with transit geometry
+  slots and a sampled period (`:phic` or `:Tc` anchor) start every walker of
+  every rung at the box least-squares solution of the photometry within their
+  period prior (src/samplers/transit_init.jl): P, the time anchor and (with
+  `geom = :b_rr`) Rp/R★ = √depth, scattered by the search's resolution; the
+  rest from the prior. For a period prior wide against what the light curve
+  measures, where prior draws start outside the transit basin and settle in
+  local modes (transits in the gaps, a period that lines up part of them).
+  Applies to the prior starts (`init = nothing`, `init_strategy = :prior`);
+  the prior and the posterior are unchanged.
 - `period_jump_prob::Real=0.0` — opt-in. Per walker, step and eligible planet
   (as for `informed_init`), the probability of a period jump: with probability
   3/4 the planet's (P, K, time anchor) are redrawn from the mixture over its
@@ -1516,6 +1526,7 @@ function sample_pt_emcee(
     trim_burnin::Bool = false,
     node_flip::Real = 0.1,
     informed_init::Bool = false,
+    transit_init::Bool = false,
     period_jump_prob::Real = 0.0,
     burnin_hold = nothing,
     burnin_hold_frac::Real = 0.5,
@@ -1820,6 +1831,9 @@ function sample_pt_emcee(
               "not the :a_driven parametrization); walkers start from the prior."
         init_plan = nothing
     end
+    # Transit-informed starts (`transit_init`, src/samplers/transit_init.jl).
+    tinit_plan = transit_init && ck === nothing ? transit_init_plan(target.params, data) : nothing
+    tinit_plan !== nothing && isempty(tinit_plan) && (tinit_plan = nothing)
     # Buffers are keyed by CHUNK, never by `Threads.threadid()` (see
     # src/threading.jl); `:static` keeps the 1:1 chunk-to-thread mapping, but
     # the buffers no longer depend on it.
@@ -1870,6 +1884,8 @@ function sample_pt_emcee(
                             x_b[d] = th.values[idx]
                         end
                     end
+                    tinit_plan === nothing ||
+                        _transit_init_draw!(x_b, tinit_plan, target.params.layout.unfrozen_priors, rng)
                     @inbounds for d in 1:n_dim
                         state[t, w, d] = x_b[d]
                     end
@@ -1895,6 +1911,17 @@ function sample_pt_emcee(
         end
     end
     end   # _sigint_deferred
+    # Started walkers that sit on a circular seam (transit_init puts every walker
+    # at one transit phase, and a phase at ±π is where a reference epoch half a
+    # period from a transit puts it) are re-charted before the first step: the
+    # first pruning pass otherwise measures that cluster as spanning the window
+    # and seeds walkers between its two halves, off the transit, 750 in ln p
+    # below it on the test light curve. A no-op for prior starts, whose
+    # angles fill the circle (circular_cut keeps a seam unless an arc is
+    # clearly emptier).
+    if ck === nothing && tinit_plan !== nothing && !isempty(seam)
+        _pt_ensemble_recut!(state, params, seam, (target.transform,), recut_moved)
+    end
 
     # --- Sample storage (β=1, post-burnin, thinned; bounded space) ---
     n_keep_per_walker = max(0, cld(n_steps - n_burnin, thin))
