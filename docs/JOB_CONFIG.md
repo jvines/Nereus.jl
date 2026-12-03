@@ -157,7 +157,10 @@ rather than a single number trusted.
                                            //   astrometry, RM modes, and derived masses
     "R_s": null,                           // R_sun. Needed for transit fits + RM modes
     "T_eff": null,                         // K. Drives T_eq / insolation / TSM / ESM in `derived`
-    "J_mag": null, "K_mag": null,          // mags; J for TSM, K for ESM
+    "J_mag": null, "K_mag": null,          // 2MASS J / Ks; explicit values override catalogue lookup
+    "photometry_offline": false,           // cached 2MASS only when true; default inherits NEREUS_OFFLINE
+    "hip_id": null,                        // optional target identity for 2MASS lookup
+    "ra_deg": null, "dec_deg": null,       // Gaia DR3-epoch ICRS degrees; unique match within 1 arcsec
     "Ab": 0.3,                             // Bond albedo (default 0.3), for T_eq
     // 1σ uncertainties of M_s, R_s, T_eff. The derived table draws the star
     // per posterior sample from these, so they are IN the derived error bars
@@ -183,7 +186,7 @@ rather than a single number trusted.
     // correction), +-10 sigma truncated, ahead of the HGCA/G23H value.
     // Recorded in summary.star.gaia. Cached under $NEREUS_DATA_CACHE/gaia.
     "gaia_id": null,
-    "name": null
+    "name": null                          // also used to resolve missing J / Ks
   },
 
   // ---- Time base -----------------------------------------------------
@@ -1124,6 +1127,26 @@ prior when that degeneracy is present.
 numbers live under `fitted` / `derived`
 (from `science_summary`, `src/science_tables.jl:680-749`).
 
+`TSM_k<n>` and `ESM_k<n>` are dimensionless standard derived rows whenever
+the required planet and stellar quantities are known. Missing `star.J_mag` /
+`star.K_mag` are filled from 2MASS J / Ks, matched by Gaia DR3 ID, name, HIP,
+or a unique source within 1 arcsec of the supplied coordinates. Explicit
+magnitudes take precedence per band. Existing HGCA/G23H or IAD HIP references,
+Gaia DR4 blocks' explicit `dr3_source_id`, and GOST coordinates supply fallback
+identities. No DR4 ID is treated as a DR3 ID; supply an ID for high proper-motion
+targets because coordinate matching does not propagate positions between epochs.
+Catalogue magnitudes and target
+resolutions share the existing Gaia JSON cache. `star.photometry_offline=true`
+uses cached data only. An unavailable or ambiguous lookup warns once, records
+`lookup_error` in the photometry provenance and skips the affected metric.
+
+The metrics follow [Kempton et al. (2018)](https://arxiv.org/abs/1805.03671):
+zero-albedo equilibrium temperature with full redistribution, independent of
+the displayed `Teq`'s `star.Ab`; ESM uses `T_day = 1.10 Teq`. TSM uses factors
+0.190, 1.26, 1.28 and 1.15 across the 1.5, 2.75 and 4 Earth-radius boundaries,
+extending 1.15 above 10 Earth radii. Stellar uncertainties propagate per draw;
+magnitude uncertainties are not sampled.
+
 ```jsonc
 {
   "status":         "ok",                  // "ok" | "failed"  (failed adds error+traceback)
@@ -1219,6 +1242,12 @@ numbers live under `fitted` / `derived`
     "priors":          { /* prior block per param */ },
     "data_provenance": { /* per-instrument provenance */ },
     "stellar":         { /* M_s, R_s, T_eff, … */ },
+    "photometry":      {                    // present when spectroscopy metrics are applicable
+      "J_mag": { "value": 8.2, "source": "2MASS", "band": "J",
+                 "source_id": 123456789, "designation": "01234567+0123456" },
+      "K_mag": { "value": 7.7, "source": "user" }
+      // lookup_error: reason when an unavailable band prevents a metric
+    },
     "log_evidence":    12345.67,
     "n_evals":         4501500
   },

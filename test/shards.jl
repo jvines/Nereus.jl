@@ -131,6 +131,7 @@ const TEST_UNITS = [
     (name = "test_fit_summary_transdim.jl", seconds = 138, files = ["test_fit_summary_transdim.jl"]),
     # Two short fits (run_job, fit_rv); not yet measured on the CI runner.
     (name = "test_derived_stellar.jl", seconds = 176, files = ["test_derived_stellar.jl"]),
+    (name = "test_tsm_esm.jl", seconds = 60, files = ["test_tsm_esm.jl"]),
     (name = "test_fit_transit_keywords.jl", seconds = 3, files = ["test_fit_transit_keywords.jl"]),
     (name = "test_fit_joint_rho_s.jl", seconds = 74, files = ["test_fit_joint_rho_s.jl"]),
     # The two full default-settings fits, split so they run in different

@@ -25,6 +25,41 @@ target yourself, call a sampler directly) and [`run_job`](examples.md) (a single
 JSON/Dict config, for pipelines and non-Julia callers). They are three
 interfaces to one engine, not three engines.
 
+## Atmospheric spectroscopy metrics
+
+The standard derived tables and `summary.json` include dimensionless `TSM_k<n>`
+and `ESM_k<n>` when the required planetary and stellar quantities are available.
+TSM needs mass, radius, stellar radius and effective temperature, and ESM needs
+radius, stellar radius and effective temperature; both need the orbital separation.
+Missing J / Ks magnitudes are fetched from the Gaia DR3–2MASS crossmatch.
+Pass `gaia_id`, `name`, `hip_id`, or `ra_deg` and `dec_deg` to identify the star
+(in that order of preference). Coordinates are ICRS degrees at the Gaia DR3
+epoch, J2016.0, and must have a unique match within 1 arcsec. An HGCA/G23H
+Hipparcos ID already present in the data, an IAD HIP reference, a Gaia DR4
+block's explicit `dr3_source_id`, or GOST coordinates supply a fallback when
+no star identity is given. For a high proper-motion target, prefer an ID;
+coordinate-only matching does not propagate the input position between epochs.
+
+`J_mag` and `K_mag` override catalogue values independently. Results are cached
+under `NEREUS_DATA_CACHE/gaia` (default `~/.nereus/gaia`), including name and
+coordinate resolutions. `photometry_offline=true` restricts this lookup to the
+cache; its default follows `NEREUS_OFFLINE`. A failed, ambiguous or incomplete lookup produces one warning and omits
+the metrics whose required magnitude is unavailable; the fit continues.
+`run_info.photometry` records each magnitude's value and source (`user` or
+`2MASS`), Gaia source ID, 2MASS designation and any lookup failure.
+
+Following [Kempton et al. (2018)](https://arxiv.org/abs/1805.03671), the metrics
+use the zero-albedo, full-redistribution temperature, independently of `Ab` for
+the displayed `Teq`. TSM uses radius-bin factors 0.190, 1.26, 1.28 and 1.15 at
+1.5, 2.75 and 4 Earth radii; Nereus extends 1.15 above 10 Earth radii. ESM uses
+the 7.5 μm Planck ratio, `T_day = 1.10 Teq`, the squared radius ratio and
+`4.29e6 * 10^(-K_mag/5)`. Magnitudes are held fixed; the stellar uncertainties
+already propagated by the derived table also reach these metrics.
+
+The same keywords pass through astronereus `fit_*` calls. Read the results as
+`result.derived["TSM_k1"]` and `result.derived["ESM_k1"]`, with provenance in
+`result.raw["run_info"]["photometry"]`. These additions retain Python API v4.
+
 ---
 
 ## The eight entry points

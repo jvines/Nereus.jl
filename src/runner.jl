@@ -117,6 +117,8 @@ function run_job(cfg::AbstractDict)
 
         # --- Save outputs ----------------------------------------------
         chains = result.chains
+        star = _resolve_photometry_star(star, params, data;
+            specs=(_get(cfg, :data; default=Dict()),))
         # Re-chart every full-circle angle (Mo, Ω, λ; ω under :ew) before
         # anything reads a draw: seam into the emptiest arc of its posterior,
         # median inside the user's window. Without it a posterior centred on
@@ -235,6 +237,9 @@ function run_job(cfg::AbstractDict)
                               n_walkers = _ensemble_n_walkers(cfg, params),
                               result = result, _star_science_kwargs(star)...)
         for (k, v) in sci; k == "status" || (summary[k] = v); end
+        if haskey(sci["run_info"], "photometry")
+            get!(summary, "star", Dict{String,Any}())["photometry"] = sci["run_info"]["photometry"]
+        end
         # The planet-count block, one convergence verdict, evidence reliability.
         _finalize_run_reporting!(summary, chains, params, result; cfg,
                                  engine = _job_sampler_name(cfg),
@@ -1686,6 +1691,10 @@ function _build_star(s)
         T_eff = _get(s, :T_eff; default = nothing),
         J_mag = _get(s, :J_mag; default = nothing),
         K_mag = _get(s, :K_mag; default = nothing),
+        photometry_offline = Bool(_get(s, :photometry_offline; default = _gaia_offline_default())),
+        hip_id = _get(s, :hip_id; default = _get(s, :hip; default = nothing)),
+        ra_deg = _get(s, :ra_deg; default = _get(s, :ra; default = nothing)),
+        dec_deg = _get(s, :dec_deg; default = _get(s, :dec; default = nothing)),
         Ab    = Float64(_get(s, :Ab; default = 0.3)),
         sigma_M_s   = sig(:sigma_M_s),
         sigma_R_s   = sig(:sigma_R_s),
@@ -1706,6 +1715,18 @@ function _build_star(s)
             n === nothing ? nothing : String(n)
         end,
     )
+end
+
+# Resolve ahead of both the legacy derived summary and the science tables so
+# a failed lookup produces only one warning for the whole result.
+function _resolve_photometry_star(star, params, data; specs=())
+    (star.T_eff === nothing || star.R_s === nothing ||
+     !any(has_geometry, params.layout.planet_blocks)) && return star
+    p = _resolve_metric_photometry(star.J_mag, star.K_mag;
+        gaia_id=star.gaia_id, name=star.name, hip_id=star.hip_id,
+        ra_deg=star.ra_deg, dec_deg=star.dec_deg, data, specs,
+        offline=star.photometry_offline)
+    return merge(star, (; J_mag=p.J_mag, K_mag=p.K_mag, photometry=p.provenance))
 end
 
 # The Gaia DR3 parallax a fit asked for through `star.gaia_id` / `star.name`, or
@@ -1732,6 +1753,10 @@ function _star_science_kwargs(star)
     f(x) = x === nothing ? nothing : Float64(x)
     return (; M_s = f(star.M_s), R_s = f(star.R_s), T_eff = f(star.T_eff),
               J_mag = f(star.J_mag), K_mag = f(star.K_mag), Ab = star.Ab,
+              gaia_id = star.gaia_id, name = star.name, hip_id = star.hip_id,
+              ra_deg = star.ra_deg, dec_deg = star.dec_deg,
+              photometry_offline = star.photometry_offline,
+              photometry_provenance = get(star, :photometry, nothing),
               sigma_M_s = star.sigma_M_s, sigma_R_s = star.sigma_R_s,
               sigma_T_eff = star.sigma_T_eff,
               distance_pc = star.distance_pc, trend_sep_arcsec = star.trend_sep_arcsec,

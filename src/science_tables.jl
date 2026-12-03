@@ -511,6 +511,9 @@ estimates are available, a CONSERVATIVE fractional error is assumed
 function science_derived(chains, params::Params;
                           M_s=nothing, R_s=nothing, T_eff=nothing,
                           J_mag=nothing, K_mag=nothing, Ab=0.0,
+                          gaia_id=nothing, name=nothing, hip_id=nothing,
+                          ra_deg=nothing, dec_deg=nothing, photometry_offline=_gaia_offline_default(),
+                          photometry_provenance=nothing,
                           sigma_M_s=nothing, sigma_R_s=nothing, sigma_T_eff=nothing,
                           ms_frac=0.10, rs_frac=0.05, teff_abs=150.0,
                           seed::Int=20260620, t_ref=nothing, data=nothing,
@@ -545,14 +548,28 @@ function science_derived(chains, params::Params;
 
     entries = Vector{Pair{String, Dict{String, Any}}}()
     rho_first = nothing        # first transiting planet's rho_star_transit
+    photometry = photometry_provenance
     # One planet slot at a time, in slot order: compute_derived holds some 25
     # vectors the length of the chain per slot, dropped once summarised.
     for kk in 1:cfg.max_kplanet
         kk in live || continue
         for dp in compute_derived(chains, params;
                                   M_s=ms_v, R_s=rs_v, T_eff=tf_v,
-                                  J_mag=J_mag, K_mag=K_mag, Ab=Ab, planets = kk:kk,
+                                  Ab=Ab, planets = kk:kk,
                                   t_ref = t_ref, separation_epoch = separation_epoch)
+            # Resolve once, only when a radius and the stellar quantities
+            # make spectroscopy metrics possible. Streaming planets must not
+            # repeat a failed request or its warning.
+            if rs_v !== nothing && tf_v !== nothing && haskey(dp.values, "radius_jup") &&
+               haskey(dp.values, "a_Rs")
+                if photometry === nothing
+                    p = _resolve_metric_photometry(J_mag, K_mag;
+                                                   gaia_id, name, hip_id, ra_deg, dec_deg, data,
+                                                   offline=photometry_offline)
+                    J_mag, K_mag, photometry = p.J_mag, p.K_mag, p.provenance
+                end
+                _spectroscopy_metrics!(dp.values, rs_v, tf_v, J_mag, K_mag)
+            end
             rho_first === nothing && (rho_first = _first_rho_transit([dp]))
             k = parse(Int, split(dp.name, "_")[end])     # "planet_1" → 1
             k in live || continue
@@ -595,6 +612,7 @@ function science_derived(chains, params::Params;
                                      "stellar" => stellar,
         "note" => "derived per-draw with stellar (M★/R★/T_eff) uncertainty " *
                   "propagated; conditioned on planet active")
+    photometry === nothing || (conditioning["photometry"] = photometry)
     # ψ is folded to the axis angle by compute_derived; i★ and λ (and |λ|,
     # which the flip sends to 180° - |λ|) are the sampler's representative.
     _spin_sense_notes!(entries, conditioning, params,
@@ -711,6 +729,7 @@ function _texsym(name::AbstractString)
                    "K_A"=>"K_{\\rm A}", "K_B"=>"K_{\\rm B}",
                    "rr"=>"R_p/R_\\star", "radius_jup"=>"R_p", "radius_earth"=>"R_p",
                    "density_gcc"=>"\\rho_p", "Teq"=>"T_{\\rm eq}",
+                   "TSM"=>"\\mathrm{TSM}", "ESM"=>"\\mathrm{ESM}",
                    "S_earth"=>"S", "S_Wm2"=>"S", "P_yr"=>"P", "P_days"=>"P",
                    "a_mas"=>"a", "alpha_star_uas"=>"\\alpha_\\star",
                    "alpha_rel"=>"\\alpha_{\\rm rel}", "alpha_star"=>"\\alpha_\\star",
@@ -1022,12 +1041,17 @@ function science_summary(out_dir::AbstractString, chains, params::Params, data::
                           result=nothing, formats=(:json, :csv, :ecsv, :dat, :tex),
                           M_s=nothing, R_s=nothing, T_eff=nothing,
                           J_mag=nothing, K_mag=nothing, Ab=0.0,
+                          gaia_id=nothing, name=nothing, hip_id=nothing,
+                          ra_deg=nothing, dec_deg=nothing, photometry_offline=_gaia_offline_default(),
+                          photometry_provenance=nothing,
                           sigma_M_s=nothing, sigma_R_s=nothing, sigma_T_eff=nothing,
                           distance_pc=nothing, trend_sep_arcsec=nothing,
                           separation_epoch=nothing)
     fit_e, fit_c = science_fitted(chains, params)
     der_e, der_c = science_derived(chains, params; M_s=M_s, R_s=R_s, T_eff=T_eff,
                                     J_mag=J_mag, K_mag=K_mag, Ab=Ab,
+                                    gaia_id, name, hip_id, ra_deg, dec_deg,
+                                    photometry_offline, photometry_provenance,
                                     sigma_M_s=sigma_M_s, sigma_R_s=sigma_R_s,
                                     sigma_T_eff=sigma_T_eff, t_ref=data.t_ref, data=data,
                                     distance_pc=distance_pc,
@@ -1060,6 +1084,7 @@ function science_summary(out_dir::AbstractString, chains, params::Params, data::
         "priors" => _prior_block(params),
         "data_provenance" => _provenance(data, params),
         "stellar" => der_c["stellar"])
+    haskey(der_c, "photometry") && (run_info["photometry"] = der_c["photometry"])
     if result !== nothing
         run_info["log_evidence"] = hasfield(typeof(result), :log_evidence) ?
             Float64(getfield(result, :log_evidence)) : nothing
