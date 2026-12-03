@@ -169,6 +169,11 @@ always contains the frame of the zoom panel, so the box drawn for the zoom lies
 inside it even when the orbit is smaller than the zoom mission's error bars.
 """
 function _am_wide_frame(S, orbit_frame::Real)
+    # With Gaia epoch astrometry in the fit the axes follow Gaia and the orbit,
+    # never Hipparcos: the Hipparcos lines run off the edge, drawn in full.
+    if S.zoom != 0 && startswith(S.names[S.zoom], "Gaia")
+        return _am_sky_frame(S, [S.zoom]; bars = true)
+    end
     full = _am_sky_frame(S, 1:S.n_inst; bars = false)
     f = _orbit_square(S.x_t, S.y_t, orbit_frame)
     f[2] - f[1] >= full[2] - full[1] && return full
@@ -224,11 +229,6 @@ end
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                        linewidth::Real = 2.5)
     order = sort(collect(insts); by = m -> S.med_σ[m], rev = true)
-    # Error bars longer than a fifth of the orbit (Hipparcos on a mas-scale orbit)
-    # are clipped to that length so they do not swamp the orbit; the fit used the
-    # full errors.
-    span = max(maximum(S.x_t) - minimum(S.x_t), maximum(S.y_t) - minimum(S.y_t))
-    h_max = 0.2 * span
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
@@ -236,8 +236,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         bar = Point2f[]
         for g in sel
             push!(con, Point2f(S.xm[g], S.ym[g]), Point2f(S.xn[g], S.yn[g]))
-            h = min(S.np.σ[g], h_max)
-            dx, dy = h * S.np.ux[g], h * S.np.uy[g]
+            dx, dy = S.np.σ[g] * S.np.ux[g], S.np.σ[g] * S.np.uy[g]
             push!(bar, Point2f(S.xn[g] - dx, S.yn[g] - dy),
                        Point2f(S.xn[g] + dx, S.yn[g] + dy))
         end
