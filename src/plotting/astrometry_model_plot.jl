@@ -220,11 +220,9 @@ lines bury neither a sub-mas orbit nor Gaia's abscissae nor the sense of motion.
 EVERY sky panel of both figures comes through here. That is the point: an
 abscissa looks the same wherever it is drawn.
 """
-# Legend entry for a mission's sky points: "Hipparcos IAD", "Gaia epoch astrometry".
-function _am_iad_label(S, m)
-    nm = S.names[m]
-    startswith(nm, "Gaia") ? replace(nm, "Gaia" => "Gaia epoch astrometry"; count = 1) : "$(nm) IAD"
-end
+# Legend entry for a mission's sky points: `output.astrometry_names[mission]`,
+# else "<mission> IAD".
+_am_iad_label(S, m) = get(ASTROMETRY_NAMES[], S.names[m], "$(S.names[m]) IAD")
 
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                        linewidth::Real = 2.5)
