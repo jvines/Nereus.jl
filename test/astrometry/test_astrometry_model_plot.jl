@@ -128,7 +128,7 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
             lab = Nereus._am_iad_label(S, m)
             @test !occursin("binned", lab)
             @test !occursin("(", lab)
-            @test lab == "$(S.names[m]) IAD"
+            @test lab in ("Hipparcos IAD", "Gaia epoch astrometry")
         end
     end
 

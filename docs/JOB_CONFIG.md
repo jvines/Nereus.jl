@@ -527,7 +527,7 @@ rather than a single number trusted.
     "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
     "bin_gap":      0.01,                  // astrometry normal-point gap (days) when bin_plots is true
     "instrument_names": {},                // legend name per RV instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key
-    "astrometry_names": {},                // legend name per astrometry mission, e.g. {"Gaia": "Gaia epoch astrometry"}; default: "<mission> IAD"
+    "astrometry_names": {},                // legend name per astrometry mission, e.g. {"Gaia": "Gaia epoch astrometry"}; default: "Hipparcos IAD", "Gaia epoch astrometry"
 
     // VALID plot names (src/runner.jl:321-336, _KNOWN_PLOTS). Each no-ops when
     // its required data/model is absent.
