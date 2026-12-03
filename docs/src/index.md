@@ -184,7 +184,7 @@ This is version `0.9.0`.
   source (a DR3 id through the archive's neighbourhood table), fetches its
   epoch astrometry and epoch RVs over TAP/DataLink, caches them
   content-addressed for offline reruns, and feeds them to the IAD and RV
-  likelihoods (RVs as instrument `GAIA_RVS`). →
+  likelihoods (RVs as instrument `Gaia`). →
   [Gaia DR4 epoch data](gaia_dr4.md)
 - **One JSON/dict entry point** — `run_job` is the single
   config-driven dispatcher used from Docker, Python (juliacall), and

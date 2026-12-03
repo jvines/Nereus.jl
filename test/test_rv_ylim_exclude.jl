@@ -2,7 +2,7 @@
 #
 # Gaia DR4 epoch RVs (errors ~150 m/s, scatter of hundreds of m/s) set the
 # scale of every RV plot of a fit whose planet has K ~ 30 m/s and flattened its
-# phase fold. By default the instrument GAIA_RVS does not set the limits;
+# phase fold. By default the instrument Gaia does not set the limits;
 # `ylim_instruments` picks the ones that do. A Gaia point outside the limits is
 # drawn as a triangle on the axis edge instead of vanishing.
 
@@ -13,7 +13,7 @@ function _gaia_rv_fixture()
     rng = MersenneTwister(5)
     n = 36
     t = sort(900.0 .* rand(rng, n))
-    inst_names = ["HARPS", "FEROS", "GAIA_RVS"]
+    inst_names = ["HARPS", "FEROS", "Gaia"]
     inst = [i <= 12 ? 3 : (isodd(i) ? 1 : 2) for i in 1:n]
     err = [i == 3 ? 150.0 : 2.0 for i in inst]
     data = Data(; t_rv = t, rv = zeros(n), rv_err = err, rv_inst = inst)
@@ -22,8 +22,8 @@ function _gaia_rv_fixture()
                     data = data, M_s = 1.0)
     vals = Dict("P_k1" => 11.3, "K_k1" => 36.0, "sesinw_k1" => 0.05, "secosw_k1" => -0.02,
                 "Mo_k1" => 0.7,
-                "gamma_HARPS" => 0.0, "gamma_FEROS" => 0.0, "gamma_GAIA_RVS" => 0.0,
-                "sigma_HARPS" => 0.5, "sigma_FEROS" => 0.5, "sigma_GAIA_RVS" => 0.5)
+                "gamma_HARPS" => 0.0, "gamma_FEROS" => 0.0, "gamma_Gaia" => 0.0,
+                "sigma_HARPS" => 0.5, "sigma_FEROS" => 0.5, "sigma_Gaia" => 0.5)
     theta = Theta{Float64}(params)
     for (k, v) in vals
         set_param!(theta, k, v)
@@ -64,7 +64,7 @@ end
         @test Nereus._ylim_keep_inst(inst, params; ylim_instruments = "gaia_rvs") == gaia
         @test Nereus._ylim_keep_inst(inst, params; ylim_instruments = [1, 2]) == others
         # excluding everything leaves everything
-        @test all(Nereus._ylim_keep_inst(inst, params; ylim_exclude = ["HARPS", "FEROS", "GAIA_RVS"]))
+        @test all(Nereus._ylim_keep_inst(inst, params; ylim_exclude = ["HARPS", "FEROS", "Gaia"]))
     end
 
     @testset "timeseries and phase fold" begin
@@ -76,7 +76,7 @@ end
             @test _n_edge_markers(ax) >= 1
             # ... and with Gaia choosing the limits, it is framed and not marked
         end
-        fig = plot_rv_timeseries(chains, params, data; ylim_instruments = ["GAIA_RVS"])
+        fig = plot_rv_timeseries(chains, params, data; ylim_instruments = ["Gaia"])
         ax = first(_axes(fig))
         lo, hi = ax.limits[][2]
         @test lo < minimum(data.rv[1]) + 1 && hi > maximum(data.rv[gaia]) - 1
