@@ -572,6 +572,23 @@ function _k_and_angular(want_K::Bool, want_ang::Bool, k::Int)
     end
 end
 
+# (beta_G, dG [mag], alpha_phot [mas]) of planet k for one draw: the companion's
+# light fraction in G under the model's `companion_light` (`companion_beta`, the
+# likelihood's own), the magnitude difference behind it, and the semi-major
+# axis of the PHOTOCENTRE orbit, a ϖ (B − β), the angle comparable with the a0
+# of Gaia and Hipparcos.
+function _photocentre(k::Int)
+    return function (theta)
+        a = planet_a(theta, k)
+        ms = planet_M_sec(theta, k)
+        mp = astrom_M_pri(theta)
+        plx = astrom_plx(theta)
+        β = companion_beta(theta, k, mp, ms)
+        dG = companion_dG(theta, k, mp, ms)
+        return (Float64(β), Float64(dG), Float64(a * plx * (ms / (mp + ms) - β)))
+    end
+end
+
 # (sky separation [mas], position angle [rad, east of north]) of planet k's
 # companion relative to its host at `t_sep`, for one draw.
 function _sep_pa(k::Int, t_ref::Float64, t_sep::Float64)
@@ -923,6 +940,21 @@ function compute_derived(chains, params::Params;
                 # orbit (a_star = a M_sec/(M_pri+M_sec) times the parallax).
                 derived["alpha_rel"] = a_mas
                 derived["alpha_star"] = alpha_uas ./ 1000
+            end
+        end
+
+        # Luminous single-lined companion (`CompanionLight`, not :dark): the
+        # light fraction β in G the likelihood used, the magnitude difference
+        # ΔG behind it, and the photocentre orbit a ϖ (B − β). Reported only
+        # when some draw has β > 0, so planets and brown dwarfs under the
+        # default `:ms` add nothing.
+        cls = config.companion_light
+        if want_ang && !(block isa SB2Block) && k <= length(cls) && cls[k].mode !== :dark
+            beta_v, dG_v, aphot_v = _per_draw(_photocentre(k), chains, params, k, Val(3))
+            if any(b -> isfinite(b) && b > 0, beta_v)
+                derived["beta_G"] = beta_v
+                derived["dG"] = dG_v
+                derived["alpha_phot"] = aphot_v
             end
         end
 
