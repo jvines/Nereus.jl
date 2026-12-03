@@ -772,6 +772,8 @@ function sample_pt_whitening(
             step0 >= hold.step && fill!(is_held, false)
         end
     end
+    # All resume fields have been restored; release the saved draw buffers.
+    ck = nothing
     last_ck = time()
     show_progress && any(is_held) &&
         _burnin_hold_info("pt_whitening", hold, params, n_burnin)
@@ -1004,27 +1006,28 @@ function sample_pt_whitening(
     show_progress && pj_plan !== nothing &&
         _period_jump_info("pt_whitening", pj_plan, params, pj_proposed, pj_accepted)
 
-    samples    = samples[1:keep_idx, :]
-    lp_samples = lp_samples[1:keep_idx]
+    draws_end = keep_idx
+    kept_samples = @view samples[1:draws_end, :]
+    kept_lp = @view lp_samples[1:draws_end]
 
     # --- Walkers still settling into the main mode (`trim_burnin`), as in
     # sample_pt_emcee; the walkers move in x here, and so does the test
     # (src/samplers/burnin_trim.jl).
     n_burnin_used = min(n_burnin, n_steps)
-    burnin_trim, n_trimmed = _pt_trim("pt_whitening", samples, lp_samples,
+    burnin_trim, n_trimmed = _pt_trim("pt_whitening", kept_samples, kept_lp,
         n_walkers_eff, n_dim - count(is_held); trim = trim_burnin,
         cuts = _evidence_cuts(ev_blocks, n_burnin, thin), n_burnin_used, thin,
         extend = nothing, circ = circular_indices(params),
         names = layout.unfrozen_names, show_progress)
     ev_acc = evidence_acc
+    r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
-        rows = n_trimmed * n_walkers_eff
-        samples = samples[(rows + 1):end, :]
-        lp_samples = lp_samples[(rows + 1):end]
-        keep_idx -= rows
+        keep_idx -= r0
         ev_acc = _evidence_from(ev_blocks, n_burnin + n_trimmed * thin + 1, n_temps)
         n_burnin_used += n_trimmed * thin
     end
+    kept_samples = @view samples[(r0 + 1):draws_end, :]
+    kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
     # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
     ev_report = _with_halves(evidence_report(ev_acc, βs),
@@ -1036,21 +1039,9 @@ function sample_pt_whitening(
     # --- Output: walkers as separate chains (matches pt_emcee) ---------
     param_names = Symbol.(layout.unfrozen_names)
     push!(param_names, :lp)
-    samples_with_lp = hcat(samples, lp_samples)
-    chains = if keep_idx > 0 && n_walkers_eff > 0 &&
-                keep_idx % n_walkers_eff == 0
-        n_step_kept = keep_idx ÷ n_walkers_eff
-        cube = Array{Float64, 3}(undef, n_step_kept, n_dim + 1, n_walkers_eff)
-        @inbounds for w in 1:n_walkers_eff, s in 1:n_step_kept
-            row = (s - 1) * n_walkers_eff + w
-            for d in 1:(n_dim + 1)
-                cube[s, d, w] = samples_with_lp[row, d]
-            end
-        end
-        MCMCChains.Chains(cube, param_names)
-    else
-        MCMCChains.Chains(samples_with_lp, param_names)
-    end
+    chains = MCMCChains.Chains(
+        _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff),
+        param_names)
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl).
     chains = with_density_columns(chains, target.params)
 
@@ -1067,7 +1058,7 @@ function sample_pt_whitening(
     end
     # Collective drift of the cold ensemble, which R-hat cannot see (see
     # `ensemble_drift`); warns when it finds one.
-    drift = _pt_drift(samples, keep_idx, n_walkers_eff, params; sampler = "pt_whitening",
+    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_whitening",
                       de_move = p_de)
     return WhiteningPTResult(
         chains, log_z, ev_report, acc_within,

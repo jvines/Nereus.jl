@@ -5,6 +5,13 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Fixed (samplers)
+
+- **Parallel-tempering draw finalisation uses one output array.** `pt_emcee`, `transdim_pt_emcee` and
+  `pt_whitening` build their chains directly from views of the retained draws, avoiding full-size slicing and
+  concatenation copies. Resumed runs release the checkpoint draw buffers after restoring state. Draw order,
+  chain layouts, burn-in trimming and evidence are unchanged.
+
 ### Fixed (plots)
 
 - **Multi-walker PDF traces use one raster per figure.** With `output.save_pdf = true`, each walker allocated

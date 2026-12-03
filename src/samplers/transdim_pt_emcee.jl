@@ -2927,6 +2927,8 @@ function sample_transdim_pt_emcee(
             step0 >= hold.step && fill!(is_held, false)
         end
     end
+    # All resume fields have been restored; release the saved draw buffers.
+    ck = nothing
     last_ck = time()
     show_progress && any(is_held) &&
         _burnin_hold_info("td-pt_emcee", hold, params, n_burnin)
@@ -3345,26 +3347,27 @@ function sample_transdim_pt_emcee(
               "relabels the circle and changes neither the posterior nor the evidence."
     end
 
-    samples    = samples[1:keep_idx, :]
-    lp_samples = lp_samples[1:keep_idx]
+    draws_end = keep_idx
+    kept_samples = @view samples[1:draws_end, :]
+    kept_lp = @view lp_samples[1:draws_end]
 
     # --- Walkers still settling into the main mode (`trim_burnin`), as in
     # sample_pt_emcee, but within each model: log densities of different models
     # are never compared (src/samplers/burnin_trim.jl).
-    burnin_trim, n_trimmed = _td_trim(samples, lp_samples, n_walkers_eff, n_dim, max_k,
+    burnin_trim, n_trimmed = _td_trim(kept_samples, kept_lp, n_walkers_eff, n_dim, max_k,
         noise_toggle_idx, collect(Bool, td_states[1, 1].noise_active), dim_owner,
         flat_shift, findall(is_held); trim = trim_burnin,
         cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin), n_burnin_used, thin,
         extend = ext_on, circ, names = layout.unfrozen_names, show_progress)
     ev_acc = evidence_acc
+    r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
-        rows = n_trimmed * n_walkers_eff
-        samples = samples[(rows + 1):end, :]
-        lp_samples = lp_samples[(rows + 1):end]
-        keep_idx -= rows
+        keep_idx -= r0
         ev_acc = _evidence_from(ev_blocks, n_burnin_used + n_trimmed * thin + 1, n_temps)
         n_burnin_used += n_trimmed * thin
     end
+    kept_samples = @view samples[(r0 + 1):draws_end, :]
+    kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
     # --- Evidence
     ev_report = _with_halves(evidence_report(ev_acc, βs),
@@ -3381,8 +3384,9 @@ function sample_transdim_pt_emcee(
                         [Symbol("planet_active_$k") for k in 1:max_k],
                         noise_active_names,
                         [:lp])
-    samples_with_lp = hcat(samples, lp_samples)
-    chains = MCMCChains.Chains(samples_with_lp, param_names)
+    chains = MCMCChains.Chains(
+        _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff; flat = true),
+        param_names)
 
     acc_within = accept_within ./ max.(propose_within, 1)
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
@@ -3423,7 +3427,7 @@ function sample_transdim_pt_emcee(
     end
     # Collective drift of the cold ensemble, which R-hat cannot see (see
     # `ensemble_drift`); warns when it finds one.
-    drift = _td_drift(samples, keep_idx, n_walkers_eff, param_names, params;
+    drift = _td_drift(kept_samples, keep_idx, n_walkers_eff, param_names, params;
                       sampler = "transdim_pt_emcee", de_move = p_de)
 
     cnt(m, k) = Int[sp_cnt[m, t, k][] for t in 1:n_temps]

@@ -62,6 +62,9 @@ using Statistics: cov, quantile, median, std
 using LinearAlgebra: cholesky, logdet, Symmetric, norm, I, issuccess
 import Dates, JSON3
 
+# Loaded here before all three PT ensemble samplers (see src/Nereus.jl).
+include("draws_finalize.jl")
+
 export sample_pt_emcee, PTemceeResult, mode_laplace_evidence
 
 """
@@ -2272,6 +2275,9 @@ function sample_pt_emcee(
             step0 >= hold.step && empty!(held_x)
         end
     end
+    # All resume fields have been restored. Release the checkpoint's draw
+    # buffers before sampling and finalisation allocate further arrays.
+    ck = nothing
     last_ck = time()
     show_progress && !isempty(held_x) &&
         _burnin_hold_info("pt_emcee", hold, params, n_burnin)
@@ -2720,8 +2726,9 @@ function sample_pt_emcee(
             names = sci_names)
     end
 
-    samples = samples[1:keep_idx, :]
-    lp_samples = lp_samples[1:keep_idx]
+    draws_end = keep_idx
+    kept_samples = @view samples[1:draws_end, :]
+    kept_lp = @view lp_samples[1:draws_end]
 
     # --- Walkers still settling into the main mode (`trim_burnin`) ------
     # The test runs on every run and only warns. With `trim_burnin` the
@@ -2729,20 +2736,20 @@ function sample_pt_emcee(
     # from the draws and from the evidence sums, and everything below is
     # computed from the rest; n_burnin_used counts them. The run's own state and
     # its checkpoint keep everything (src/samplers/burnin_trim.jl).
-    burnin_trim, n_trimmed = _pt_trim("pt_emcee", samples, lp_samples, n_walkers_eff,
+    burnin_trim, n_trimmed = _pt_trim("pt_emcee", kept_samples, kept_lp, n_walkers_eff,
         n_dim - (isempty(held_x) ? 0 : length(hold.dims)); flat_shift,
         trim = trim_burnin, cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin),
         n_burnin_used, thin, extend = ext_on, circ, names = layout.unfrozen_names,
         show_progress)
     ev_acc = evidence_acc
+    r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
-        rows = n_trimmed * n_walkers_eff
-        samples = samples[(rows + 1):end, :]
-        lp_samples = lp_samples[(rows + 1):end]
-        keep_idx -= rows
+        keep_idx -= r0
         ev_acc = _evidence_from(ev_blocks, n_burnin_used + n_trimmed * thin + 1, n_temps)
         n_burnin_used += n_trimmed * thin
     end
+    kept_samples = @view samples[(r0 + 1):draws_end, :]
+    kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
     # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
     ev_report = _with_halves(evidence_report(ev_acc, βs),
@@ -2764,24 +2771,9 @@ function sample_pt_emcee(
     # stuck walkers / mode-hops) instead of a flattened black blob.
     param_names = Symbol.(layout.unfrozen_names)
     push!(param_names, :lp)
-    samples_with_lp = hcat(samples, lp_samples)
-    chains = if keep_idx > 0 && n_walkers_eff > 0 &&
-                keep_idx % n_walkers_eff == 0
-        # Reshape: row k corresponds to walker ((k-1) mod N)+1 at step
-        # ((k-1) ÷ N)+1. permutedims to (step, dim, walker).
-        n_step_kept = keep_idx ÷ n_walkers_eff
-        cube = Array{Float64, 3}(undef, n_step_kept, n_dim + 1, n_walkers_eff)
-        @inbounds for w in 1:n_walkers_eff, s in 1:n_step_kept
-            row = (s - 1) * n_walkers_eff + w
-            for d in 1:(n_dim + 1)
-                cube[s, d, w] = samples_with_lp[row, d]
-            end
-        end
-        MCMCChains.Chains(cube, param_names)
-    else
-        # Fallback: single flat chain (very small kept count)
-        MCMCChains.Chains(samples_with_lp, param_names)
-    end
+    chains = MCMCChains.Chains(
+        _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff),
+        param_names)
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl). The evidence and the
     # diagnostics below read the sampled columns by name.
     chains = with_density_columns(chains, target.params)
@@ -2977,7 +2969,7 @@ function sample_pt_emcee(
 
     # Collective drift of the cold ensemble, which R-hat cannot see (see
     # `ensemble_drift`); warns when it finds one.
-    drift = _pt_drift(samples, keep_idx, n_walkers_eff, params; sampler = "pt_emcee",
+    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_emcee",
                       de_move = p_de)
 
     return PTemceeResult(

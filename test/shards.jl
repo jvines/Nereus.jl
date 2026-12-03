@@ -138,6 +138,8 @@ const TEST_UNITS = [
     # gives it shard 1 to itself, and ci/run_tests.sh gives shard 1 more threads.
     (name = "test_pt_emcee_stranded.jl", seconds = 186, files = ["test_pt_emcee_stranded.jl"]),
     (name = "test_pt_emcee_resume.jl", seconds = 39, files = ["test_pt_emcee_resume.jl"]),
+    # Draw layout parity and one-cube allocation bound; runtime estimated.
+    (name = "test_draws_finalize.jl", seconds = 2, files = ["test_draws_finalize.jl"]),
     (name = "test_period_jump.jl", seconds = 90, files = ["test_period_jump.jl"]),
     (name = "test_burnin_guard.jl", seconds = 20, files = ["test_burnin_guard.jl"]),
     (name = "test_pt_emcee_progress.jl", seconds = 30, files = ["test_pt_emcee_progress.jl"]),

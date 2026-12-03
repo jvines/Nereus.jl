@@ -10,6 +10,7 @@ using Test
 using Nereus
 using Random
 using Serialization
+using MCMCChains
 
 Random.seed!(7)
 const _RS_N = 60
@@ -56,6 +57,33 @@ _cube(r) = r.chains.value.data
     # Resuming at the checkpoint's own step runs nothing and returns the same.
     same = _rs_run(150; checkpoint = path, resume = true)
     @test _cube(same) == _cube(full)
+
+    # Reuse this fixed-seed run's checkpoint to reconstruct its output with
+    # the old copying finaliser. No additional sampling is needed.
+    saved = open(deserialize, path).state
+    rows = same.n_trimmed * _RS_KW.n_walkers
+    samples = saved.samples[(rows + 1):saved.keep_idx, :]
+    lp = saved.lp_samples[(rows + 1):saved.keep_idx]
+    samples_with_lp = hcat(samples, lp)
+    n_steps = size(samples, 1) ÷ _RS_KW.n_walkers
+    cube = Array{Float64,3}(undef, n_steps, size(samples_with_lp, 2), _RS_KW.n_walkers)
+    for w in 1:_RS_KW.n_walkers, s in 1:n_steps
+        row = (s - 1) * _RS_KW.n_walkers + w
+        for d in 1:size(cube, 2)
+            cube[s, d, w] = samples_with_lp[row, d]
+        end
+    end
+    params = _rs_target().params
+    old_chains = MCMCChains.Chains(cube, vcat(Symbol.(params.layout.unfrozen_names), [:lp]))
+    old_chains = Nereus.with_density_columns(old_chains, params)
+    @test isequal(same.chains.value, old_chains.value)
+    @test names(same.chains) == names(old_chains)
+    @test isequal(same.log_evidence, full.log_evidence)
+    for f in fieldnames(typeof(full.evidence))
+        @test isequal(getfield(same.evidence, f), getfield(full.evidence, f))
+        @test isequal(getfield(ext.evidence, f), getfield(full.evidence, f))
+    end
+    @test isequal(same.drift, full.drift)
 
     # Refusals: no checkpoint, a different run, a total shorter than the saved.
     @test_throws ArgumentError _rs_run(150; resume = true)
