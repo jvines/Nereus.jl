@@ -331,6 +331,12 @@ rather than a single number trusted.
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
     "stability": "none",                   // none | amd | gladman (src/runner.jl:293,1169)
+    // companion_light: light of a single-lined astrometric companion in the photocentre
+    //   (absolute astrometry only; see "Luminous single-lined companions" below).
+    //   "ms" (default) | "dark" | one entry per planet | {"k1": entry}; entry =
+    //   "ms" | "dark" | {"beta": 0.02} | {"dG": 4.3} | {"beta": "free"} | {"dG": "free"}
+    //   | {"mode": "ms", "min_mass": 0.08}
+    "companion_light": "ms",
     // sharing: instruments (series) that share ONE parameter. See "Shared parameters" below.
     "sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022"]] },
 
@@ -886,6 +892,40 @@ astrometry). A **circumprimary planet** is a SEPARATE slot (e.g. `RV_ONLY` /
   planet slot is primary-only. `M_pri` is vestigial for a pure SB2 (M_A is
   derived from the two amplitudes).
 
+### Luminous single-lined companions (`model.companion_light`)
+
+Absolute astrometry (Gaia DR4 epoch astrometry, Hipparcos IAD, HGCA, G23H and
+the DR2/DR3 proper motions) measures the **photocentre**. For a companion of
+mass fraction `B = M_sec/(M_pri+M_sec)` and light fraction
+`β = L_sec/(L_pri+L_sec)` in the astrometric band, the photocentre orbits on
+`a_rel (B − β)`; the primary, which the RVs follow, on `a_rel B`. A stellar
+companion treated as dark therefore has too large an astrometric orbit for its
+RV, and a joint fit pulls K low (HIP 54104, G5V + 0.45 M☉, ΔG ≈ 4.3: 9σ).
+
+Every single-lined astrometric slot (`RVAS`, `RVPMAS`, …) scales its
+absolute-astrometry reflex by `(B − β)/B`. The RV is the primary's and the
+**relative** astrometry of the companion (which measures `a_rel`) is not scaled.
+
+- `"ms"` (default): β from the Pecaut & Mamajek (2013; Mamajek 2022.04.16)
+  mean dwarf sequence in Gaia G, both stars on it,
+  `β = 1/(1 + 10^(0.4 ΔG))`, `ΔG = M_G(M_sec) − M_G(M_pri)`, derived from the
+  sampled masses at every step. Below `min_mass` (default 0.08 M☉) β = 0, so
+  planets and brown dwarfs are unchanged to the last bit.
+- `"dark"`: β = 0, the behaviour before this option.
+- `{"beta": x}` / `{"dG": x}`: β, or ΔG (companion − primary, mag), fixed.
+- `{"beta": "free"}` / `{"dG": "free"}`: sampled as `beta_G_k<k>`
+  (`Uniform 0..0.5`) or `dG_k<k>` (`Uniform 0..15`); override in `priors`.
+- Hipparcos Hp is taken equal to G: one β serves every absolute-astrometry
+  likelihood (both are broad optical bands; for FGK + M, ΔG and ΔHp differ by a
+  few tenths of a magnitude).
+- SB2 binaries (`BINARY`) use their own `f_light` and ignore this.
+- **Derived:** when β > 0, the derived table carries `beta_G_k<k>` (light
+  fraction), `dG_k<k>` (mag) and `alpha_phot_k<k>` (mas), the photocentre
+  semi-major axis `a ϖ (B − β)`, the one comparable with Gaia's a0.
+  `alpha_star_k<k>` stays the primary's orbit.
+- A checkpoint written before this option resumes only if every slot is
+  `"dark"` or has no single-lined astrometry: `"ms"` changes the model.
+
 ### `model.sharing` — shared jitter, offset, limb darkening
 
 `{category: [[series, ...], ...]}`. The series in one inner list share one
@@ -1192,6 +1232,8 @@ numbers live under `fitted` / `derived`
       "msini_earth_k1": { /*…*/ }, "a_au_k1": { /*…*/ }, "Teq_k1": { /*…*/ },
       // not-sampled quantities: P_days_k1 / P_yr_k1 (:a_driven), K_k1 (m/s; :a_driven and
       // :M_sec_driven), and for astrometric planets a_mas_k1 (mas) and alpha_star_uas_k1 (μas)
+      // luminous single-lined companions (companion_light, β > 0): beta_G_k1, dG_k1 (mag),
+      //   alpha_phot_k1 (mas, photocentre semi-major axis a ϖ (B − β))
       // omega_deg_k1 (deg) is the star's argument of periastron; the companion's is omega + 180 (not reported).
       // sep_mas_k1 (mas) / pa_deg_k1 (deg, east of north): companion sky separation and position
       //   angle at star.separation_epoch (default data.t_ref), astrometric planets only.

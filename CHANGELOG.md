@@ -5,6 +5,17 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Fixed (astrometry)
+
+- **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute
+  astrometry (Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H) now sees the photocentre orbit `a_rel (B − β)`, with
+  `β = L_sec/(L_pri+L_sec)` in G from the Pecaut & Mamajek dwarf sequence and the sampled masses; the RV and the
+  companion's relative astrometry are unchanged. A stellar companion treated as dark had too large an astrometric
+  orbit for its RV, and the joint fit pulled K low (HIP 54104: 9σ). Below 0.08 M☉ β = 0, so planet and
+  brown-dwarf fits are unchanged to the last bit. `"dark"` restores the old model; β or ΔG can also be fixed or
+  sampled. The derived table reports `beta_G`, `dG` and the photocentre semi-major axis `alpha_phot`. Checkpoints
+  of single-lined astrometric fits written before this change do not resume under the default.
+
 ### Fixed (plots)
 
 - **Multi-walker PDF traces use one raster per figure.** With `output.save_pdf = true`, each walker allocated

@@ -250,6 +250,8 @@ When any planet's `planet_mode` carries an RM source — `RVPM_RM`,
 | `v_sin_i_star` | system-level stellar projected rotation V·sin(i⋆), **m/s** | `LogUniformPrior(500.0, 100000.0)` |
 | `lambda_k<k>` | per-planet sky-projected obliquity λ (**rad**) | `UniformPrior(-π, π)` |
 | `f_light` | SB2 secondary light fraction L_B/(L_A+L_B), astrometric band (`BINARY` + astrometry only) | `UniformPrior(0.0, 0.5)` — constrain from the CCF flux ratio |
+| `beta_G_k<k>` | light fraction L_sec/(L_pri+L_sec) in G of a single-lined astrometric companion (`companion_light` `{"beta": "free"}` only) | `UniformPrior(0.0, 0.5)` |
+| `dG_k<k>` | G magnitude difference companion − primary (`companion_light` `{"dG": "free"}` only) | `UniformPrior(0.0, 15.0)` |
 
 `v_sin_i_star` is a single system-level slot shared by all RM planets;
 `lambda_k<k>` is added once per RM-enabled planet. Override
