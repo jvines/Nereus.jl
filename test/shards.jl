@@ -124,6 +124,7 @@ const TEST_UNITS = [
     (name = "test_hgca_gost_channel.jl", seconds = 8, files = ["test_hgca_gost_channel.jl"]),
     (name = "test_gaia_parallax.jl", seconds = 3, files = ["test_gaia_parallax.jl"]),
     (name = "test_gaia_plx_prior.jl", seconds = 2, files = ["test_gaia_plx_prior.jl"]),
+    (name = "test_rv_jitter_default.jl", seconds = 8, files = ["test_rv_jitter_default.jl"]),
     (name = "test_gaia_plx_wiring.jl", seconds = 4, files = ["test_gaia_plx_wiring.jl"]),
     (name = "test_fetch_resume.jl", seconds = 14, files = ["test_fetch_resume.jl"]),
     (name = "test_fit_summary_transdim.jl", seconds = 138, files = ["test_fit_summary_transdim.jl"]),

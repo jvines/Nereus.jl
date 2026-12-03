@@ -73,6 +73,46 @@ function _gamma_default_bounds(inst_rv::AbstractVector{<:Real}, rv_scatter::Real
 end
 
 """
+    _is_gaia_rvs_name(label) -> Bool
+
+Whether an RV instrument label is the Gaia RVS epoch series: `Gaia`
+(`GAIA_RV_INSTRUMENT`, what Nereus names the DR4 epoch RVs it fetches), the older
+`GAIA_RVS`, or any name beginning with `gaia` (a `gaia_dr4.rv_instrument`
+rename), in any case.
+"""
+_is_gaia_rvs_name(label::AbstractString) = occursin(r"^gaia"i, label)
+
+_inst_rv_errors(data, idxs) =
+    isempty(data.rv_err) ? Float64[] :
+    Float64[e for (e, i) in zip(data.rv_err, data.rv_inst) if i in idxs]
+
+"""
+    _default_rv_jitter_prior(label, errs) -> PriorSpec
+
+Default prior of an RV jitter `sigma_<label>`, `errs` being that instrument's
+reported errors (m/s).
+
+- Gaia RVS (`_is_gaia_rvs_name`): `LogUniform(0.1, 2e4)` m/s. Its epochs carry
+  errors of 0.3-1 km/s and can need km/s of jitter; a cap in tens of m/s makes
+  the jitter of every precise instrument absorb the RVS scatter instead (HIP 57468:
+  36 RVS epochs at 1.47 km/s rms, every other jitter pushed to 600-1200 m/s).
+- Everything else: Vines+ 2023 Table 7, `N(5, 5^2)` truncated to (0, 50] m/s,
+  scaled up when the instrument is not precise. With `m` the median reported error,
+  the prior is `N(5f, (5f)^2)` on (0, 50f] with `f = max(1, 3m/50)`: the cap is
+  `max(50 m/s, 3m)`, so an instrument whose errors exceed ~17 m/s is never capped
+  below three times its own errors, and one at or below it (every spectrograph
+  with a precise pipeline) gets exactly `N(5, 5^2)` on (0, 50]. The truncated
+  normal keeps the paper's reasoning: the old ModJeffreys prior peaked near 0
+  and added mass to noise-eats-signal modes.
+"""
+function _default_rv_jitter_prior(label::AbstractString, errs::AbstractVector{<:Real})
+    _is_gaia_rvs_name(label) && return LogUniformPrior(0.1, 2.0e4)
+    m = isempty(errs) ? 0.0 : median(errs)
+    f = max(1.0, 3 * m / 50.0)
+    return NormalPrior(5.0 * f, 5.0 * f, 0.0, 50.0 * f)
+end
+
+"""
     default_priors(config, data) -> Dict{String, PriorSpec}
 
 Generate sensible default priors for all model parameters based on
@@ -291,15 +331,9 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
         dic["gamma_$label"] = UniformPrior(
             _gamma_default_bounds(inst_rv, rv_scatter, rv_max; has_astrom)...)
     end
-    for (label, _) in _instrument_groups(instruments.rv_names,
-                                          get(sh, :sigma, nothing))
-        # Vines+ 2023 Table 7: σ_RV ~ N(5, 5²). Truncated to (0, 50] m/s
-        # since σ must be positive and the upper bound is pushed beyond
-        # the 5 m/s mode by enough sigmas that data drives the tail.
-        # The previous ModJeffreysPrior peaked near 0 and (per Vines'
-        # comment about ARMA absorbing signal at low cadence) added
-        # mass to noise-eats-signal modes that the paper avoided.
-        dic["sigma_$label"] = NormalPrior(5.0, 5.0, 0.0, 50.0)
+    for (label, idxs) in _instrument_groups(instruments.rv_names,
+                                             get(sh, :sigma, nothing))
+        dic["sigma_$label"] = _default_rv_jitter_prior(label, _inst_rv_errors(data, idxs))
     end
 
     # --- Relative-astrometry instrumental (sharing-aware) ---
