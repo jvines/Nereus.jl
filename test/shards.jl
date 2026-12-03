@@ -117,6 +117,8 @@ const TEST_UNITS = [
     (name = "test_orbit_derivatives.jl", seconds = 26, files = ["test_orbit_derivatives.jl"]),
     (name = "test_ppc.jl", seconds = 17, files = ["test_ppc.jl"]),
     (name = "test_detection_limits.jl", seconds = 86, files = ["test_detection_limits.jl"]),
+    # Posterior true-mass quantiles and plot serialization; estimated.
+    (name = "test_detection_limits_mass.jl", seconds = 30, files = ["test_detection_limits_mass.jl"]),
     (name = "test_loo.jl", seconds = 12, files = ["test_loo.jl"]),
     (name = "test_model_average.jl", seconds = 120, files = ["test_model_average.jl"]),
     (name = "test_model_stats.jl", seconds = 30, files = ["test_model_stats.jl"]),

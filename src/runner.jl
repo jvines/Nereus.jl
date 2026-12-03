@@ -3699,8 +3699,7 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
         Bool(explicit) || return
     end
 
-    n_rv(data) > 0 || return                          # only RV makes sense here
-    "P_k1" in params.layout.unfrozen_names || return  # need an RV-planet column
+    (n_rv(data) > 0 || has_astrometry(data)) || return
 
     n_bins = Int(_get(out_cfg, :detection_limits_n_bins; default = 30))
     confidence = Float64(_get(out_cfg, :detection_limits_confidence;
@@ -3753,6 +3752,12 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
         plot_detection_limits(res; filename = fig_path, save_pdf = save_pdf)
         plots = get(summary, "plots", String[])
         push!(plots, fig_path)
+        if res.M_limit_95 !== nothing
+            mass_path = joinpath(out_dir, "detection_limits_mass.png")
+            plot_detection_limits(res; quantity = :mass, filename = mass_path,
+                                  save_pdf = save_pdf)
+            push!(plots, mass_path)
+        end
         summary["plots"] = plots
 
         # Write the per-bin arrays to a NetCDF sidecar — `summary.json`
@@ -3770,7 +3775,17 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
             "prior_P_hi"    => res.prior_P_hi,
             "n_bins"        => length(res.P_centers),
             "arrays_path"   => "detection_limits.nc",
+            "min_samples_per_bin" => res.min_samples_per_bin,
         )
+        if res.M_limit_95 !== nothing
+            dl_summary = summary["detection_limits"]
+            dl_summary["mass_units"] = "M_jup"
+            dl_summary["mass_quantity"] = "true companion mass"
+            dl_summary["mass_confidences"] = [0.95, 0.997]
+            dl_summary["mass_plot_path"] = "detection_limits_mass.png"
+            occupied = filter(>(0), res.n_mass_in_bin)
+            dl_summary["min_mass_bin_occupancy"] = isempty(occupied) ? 0 : minimum(occupied)
+        end
     catch err
         @warn "Detection limits failed (continuing)" exception = (err, catch_backtrace())
         summary["detection_limits"] = Dict("status" => "failed",
@@ -4412,13 +4427,13 @@ end
 # client listing `summary["figures"]` never found them. They run after that walk
 # (the manifest is built first), so this adds them once they exist: only those
 # THIS job wrote (they are in `summary["plots"]`, pushed by the step that wrote
-# them), keyed by their basename without extension ("ppc", "detection_limits"),
+# them), keyed by their basename without extension ("ppc", "detection_limits", …),
 # with the .pdf beside each in `figures_pdf` when one was saved. The files stay
 # where they are, so the documented layout of JOB_CONFIG.md is unchanged.
 function _add_root_figures!(summary::AbstractDict, out_dir::AbstractString)
     listed = get(summary, "plots", nothing)
     listed isa AbstractVector || return summary
-    for name in ("ppc", "detection_limits")
+    for name in ("ppc", "detection_limits", "detection_limits_mass")
         png = joinpath(out_dir, name * ".png")
         (png in listed && isfile(png)) || continue
         figs = get!(() -> Dict{String, Any}(), summary, "figures")
