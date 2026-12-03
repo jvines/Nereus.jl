@@ -16,8 +16,9 @@ post-fit stages in this order (`src/runner.jl`, `run_job` body):
 1. **Plots** (`_make_plots`) — model, posterior, and diagnostic figures.
 2. **PPC** (`_run_ppc!`) — posterior predictive checks → `ppc.png` +
    `ppc.json`, summary under the `ppc` key. Default **on**.
-3. **Detection limits** (`_run_detection_limits!`) — Bayesian `K_lim(P)`
-   → `detection_limits.png` + `detection_limits.nc`, summary under
+3. **Detection limits** (`_run_detection_limits!`) — posterior `K_lim(P)` and,
+   for an astrometric slot, true-mass 95%/99.7% limits → `detection_limits.png`,
+   `detection_limits_mass.png` + `detection_limits.nc`, summary under
    `detection_limits`. Default **on for PT samplers only**.
 4. **PSIS-LOO / WAIC** (`_run_loo!`) — predictive cross-validation,
    summary under `loo`. Default **on**; exact under correlated noise
@@ -468,24 +469,29 @@ The LOO draw RNG is seeded from the top-level job `seed`.
 Computes the Bayesian K upper-limit curve `K_lim(P)` from a posterior
 chain. For each log-spaced bin in `P_k<planet>`, takes the
 `confidence`-quantile (default 95%) of the K marginal as the
-detection limit. The interpretation is:
+credible upper limit. Conditional on the data, priors and model, the stated
+fraction of the sampled posterior in that period bin lies below the curve.
+This is a posterior sensitivity limit; it does not by itself establish a
+companion detection or injection-recovery completeness.
 
-> Given my data and priors, anything with K above this curve at
-> period P would have been detected at the stated credible level.
-
-The natural Bayesian counterpart to injection-recovery completeness:
-no need to inject synthetic Keplerians and refit; the posterior
-already tells you what could have been there.
+For a single-lined astrometric companion (`RVAS`, `AS_ONLY`, …), the same draws
+also yield **true companion mass** through the sampled inclination and exact
+mass function. The result carries `M_limit_95`, `M_limit_997` (Jupiter masses),
+`n_mass_in_bin`, and the paired `P_samples` / `M_samples`. The mass credible
+levels are fixed at 95% and 99.7%; `confidence` continues to select the K
+quantile. This works for all supported mass parametrizations and includes the
+fit's `companion_light` model. In `AS_ONLY`, the retained K is the implied RV
+amplitude, a mass scale unconstrained by the companion's RV signal.
 
 **Input requirement.** The chain must span the prior on P
-meaningfully for this to be honest. EMPEROR-style prior-seeded
-parallel-tempering chains
+meaningfully. EMPEROR-style prior-seeded parallel-tempering chains
 ([Vousden+ 2016](https://ui.adsabs.harvard.edu/abs/2016MNRAS.455.1919V/abstract))
 are the canonical input — initial walkers drawn from the prior across
 the temperature ladder, so the cold chain inherits broad period
-coverage even when no signal pins it to a particular mode. Other
-samplers (NUTS, nested sampling, NF-coupled PT) concentrate around
-modes and produce biased limits. The function warns when the chain's
+coverage even when no signal pins it to a particular mode. A chain confined
+to one period mode cannot support a sensitivity claim across the full prior,
+regardless of sampler. Check coverage and convergence before using the curves.
+The function warns when the chain's
 P range covers less than 10% of the prior; the bin's `K_limit` is
 `NaN` whenever it contains fewer than `min_samples_per_bin` draws.
 
@@ -500,6 +506,8 @@ result = sample_pt_emcee(target, data; n_walkers=128, n_steps=10_000,
 chains = result.chains
 res    = detection_limits(chains, params; n_bins=30, confidence=0.95)
 plot_detection_limits(res; filename="detection_limits.png")
+# Astrometric companion: true mass in Jupiter masses, 95% and 99.7%.
+plot_detection_limits(res; quantity=:mass, filename="detection_limits_mass.png", save_pdf=true)
 ```
 
 ## Detectability from the chain
@@ -530,16 +538,18 @@ injection-recovery sense, inject into residuals (Cumming et al. 2008).
 
 ### `plot_detection_limits(res; filename, ...)`
 
-Log-log `K_lim(P)` curve, shaded below the curve.
-Sparse bins are flagged with an x-cross marker. Saves to `filename`
-if given.
+The default `quantity=:K` retains the log-log `K_lim(P)` figure.
+`quantity=:mass` draws the true-mass 95% and 99.7% curves in Jupiter masses,
+overlaid posterior samples in pastel cool colours, with the region above the
+99.7% limit shaded. Sparse bins remain gaps. Saves to `filename` if given;
+`save_pdf=true` writes a matching PDF.
 
 `run_job` (`_run_detection_limits!`) auto-invokes detection limits when
 the sampler is one of `pt_emcee`, `transdim_pt_emcee`, or `pt`
 (the prior-seeded PT set with broad period coverage). For other
-samplers it **skips silently** — their chains concentrate around modes
-and aren't appropriate input. The stage also requires RV data and a
-fitted `P_k1` column; if either is missing it returns early.
+samplers it is disabled by default. The stage uses the slot selected by `detection_limits_planet`;
+`AS_ONLY` supports the mass figure without RV data. Astrometric slots receive
+both K and true-mass figures.
 
 The gate keys on the **engine name only**, so a `pt` run with
 `init_strategy = "pathfinder"` still trips it. That combination is
@@ -557,16 +567,34 @@ you know the chain has broad period coverage), and `false` disables it.
 |---|---|---|
 | `detection_limits`            | (auto: PT-only) | force on/off |
 | `detection_limits_n_bins`     | `30`            | log-spaced P bins |
-| `detection_limits_confidence` | `0.95`          | K-quantile / credible level |
-| `detection_limits_planet`     | `1`             | planet slot for the (P, K) marginal |
+| `detection_limits_confidence` | `0.95`          | K-quantile; mass curves always use 0.95 and 0.997 |
+| `detection_limits_planet`     | `1`             | companion slot for the period/K/mass marginals; use `2` for an outer companion |
 
-Outputs: the figure `detection_limits.png`, a NetCDF sidecar
-`detection_limits.nc` holding the per-bin arrays (`P_centers`,
-`P_edges`, `K_limit`, `n_in_bin`), and a *scalar* `detection_limits`
+Outputs: `detection_limits.png` and, for an astrometric slot,
+`detection_limits_mass.png` (matching PDFs with `save_pdf=true`), a NetCDF
+sidecar `detection_limits.nc` holding the per-bin arrays (`P_centers`,
+`P_edges`, `K_limit`, `n_in_bin`, plus the mass curves and counts when available),
+and a *scalar* `detection_limits`
 block in `summary.json` (`planet_index`, `confidence`, `prior_P_lo`,
 `prior_P_hi`, `n_bins`, `arrays_path`). The arrays are deliberately
 kept out of `summary.json` so it stays human-skimmable — stream them
 from the `.nc` sidecar.
+
+For a mixed inner/outer fit, enable the normal post-fit stage with:
+
+```json
+"output": {
+  "detection_limits": true,
+  "detection_limits_planet": 2,
+  "save_pdf": true
+}
+```
+
+For a comparison of absolute-astrometry-only and joint RV/astrometry sensitivity,
+keep the outer-companion priors identical between `AS_ONLY` and `RVAS`. The
+LTT 9779 long-period runs use `P_k2 ~ LogUniformPrior(2, 1e6)` days and
+`K_k2 ~ LogUniformPrior(0.1, 3e4)` m/s. Quote these priors with the resulting
+limits; the exercise does not claim an outer-companion detection.
 
 ## Fit health — the silent-wrong guard
 

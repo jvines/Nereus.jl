@@ -98,7 +98,9 @@ TI / TI+ / SS+ / H+ stack is in `res.evidence`.
 
 !!! note "What `build_target` auto-derives"
     - `planet_modes` from which observation kinds are present
-      (`RV_ONLY` / `PM_ONLY` / `RVPM` / `RVAS` / `RVPMAS`).
+      (`RV_ONLY` / `PM_ONLY` / `RVPM` / `RVAS` / `RVPMAS`). Select `AS_ONLY`
+      explicitly via `planet_modes` to suppress a companion's RV contribution
+      while fitting its absolute astrometry.
     - The mass parametrization: `:a_driven` if a planet declares `a` +
       `M_sec`, `:M_sec_driven` if `P` + `M_sec` (no `K`), else
       `:K_driven` (`P` + `K`).
@@ -217,7 +219,7 @@ bool; `density` ∈ {`rho_circ` (the default), `rho_star`}), `stability` ∈
 `ttv_n_transits`, `ttv_epochs`, `ttv_backend`.
 
 **`planet_modes`** (known values): `RV_ONLY`, `PM_ONLY`, `RVPM`,
-`RVAS`, `RVPMAS`, `RVPM_RM`, `RVPMAS_RM`, `RVPM_RM_R`, `RVPMAS_RM_R`,
+`RVAS`, `AS_ONLY`, `RVPMAS`, `RVPM_RM`, `RVPMAS_RM`, `RVPM_RM_R`, `RVPMAS_RM_R`,
 `RVPM_RM_A`, `RVPMAS_RM_A`, `RVPM_TTV`, `RVPMAS_TTV`, `RVPM_RM_TTV`,
 `PM_TTV`, `RVPM_TTV_NB`, `RVPMAS_TTV_NB`, `RVPM_GD`,
 `RVPM_RM_GD`, `PM_GD`, `BINARY`, `BINARY_RV`, `PM_DT`.

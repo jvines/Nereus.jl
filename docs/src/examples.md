@@ -9,8 +9,8 @@ validation drivers `validate_runjob_*.jl` in `studies/validation/` (a working
 directory that is not part of the published repository), which are end-to-end
 fits run by hand.
 
-There is **one example per `planet_mode`** —
-`RV_ONLY`, `PM_ONLY`, `RVPM`, `RVAS`, `RVPMAS`, `RVPM_RM`, `RVPM_TTV` —
+These examples cover the common `planet_modes` —
+`RV_ONLY`, `PM_ONLY`, `RVPM`, `RVAS`, `AS_ONLY`, `RVPMAS`, `RVPM_RM`, `RVPM_TTV` —
 plus an ActivityGP-noise example and a trans-dimensional model-selection
 example.
 
@@ -48,7 +48,7 @@ Schema-validated string sets (`run_job` fails fast with a single
 collated error message if any is wrong — see `_validate_config` in
 `src/runner.jl`):
 
-- **`planet_modes`**: `RV_ONLY`, `PM_ONLY`, `RVPM`, `RVAS`, `RVPMAS`,
+- **`planet_modes`**: `RV_ONLY`, `PM_ONLY`, `RVPM`, `RVAS`, `AS_ONLY`, `RVPMAS`,
   `RVPM_RM`, `RVPMAS_RM`, `RVPM_RM_R`, `RVPMAS_RM_R`, `RVPM_RM_A`,
   `RVPMAS_RM_A`, `RVPM_TTV`, `RVPMAS_TTV`, `RVPM_RM_TTV`, `PM_TTV`,
   `RVPM_TTV_NB`, `RVPMAS_TTV_NB`, `RVPM_GD`, `RVPM_RM_GD`,
@@ -423,6 +423,15 @@ before the lobes have equilibrated.
 the GOST-window-averaged Gaia-epoch reflex. Set `planet_modes =>
 ["RVPMAS"]` and add `transit_photometry` / `relastrom` to combine with
 transit and relative astrometry. `SinePrior()` takes no args.
+
+For an absolute-astrometry-only companion in a joint fit, set
+`"planet_modes" => ["RVPMAS", "AS_ONLY"]` and `"max_kplanet" => 2`.
+The first planet keeps its RV and transit contributions; the second has the same
+orbit, mass parametrization, priors and photocentre model as `RVAS`, but its RV
+and transit contributions are exactly zero. `K_k2` is an **implied K**, a mass
+scale inferred from the astrometry. Keep a measured absolute-astrometry block
+(`iad`, `hgca` or `g23h`); scan geometry, a standalone Gaia catalogue constraint
+or relative astrometry alone does not support `AS_ONLY`.
 
 !!! warning "GOST is an auxiliary — it is inert without a Gaia-epoch product"
     `gost_log_likelihood` returns 0. GOST only window-averages the Gaia

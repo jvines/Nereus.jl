@@ -29,6 +29,7 @@ cleanly. Nereus exports the common combinations as named constants
 | `PM_ONLY` | photometry | Transit-only candidate (no RV data / no RV detection yet) |
 | `RVPM` | RV + photometry | Standard transiting planet with confirmation RV |
 | `RVAS` | RV + astrometry | Long-period companion seen in both RV and astrometry (HGCA/IAD/imaging) |
+| `AS_ONLY` | astrometry | Companion constrained by absolute astrometry, with exactly zero RV/transit signal |
 | `RVPMAS` | RV + photometry + astrometry | Joint RV + transit + astrometric (rare but supported) |
 | `RVPM_RM` | RV + photometry + RM | Transiting planet with Rossiter–McLaughlin (Hirano+ 2011) |
 | `RVPMAS_RM` | RV + photometry + astrometry + RM | Above, plus astrometry |
@@ -55,7 +56,7 @@ its signal is present only in the primary's lines. `BINARY` adds
 SB2 example in [Worked examples](examples.md) and the derived masses in
 [Diagnostics](diagnostics.md).
 
-A **single-lined** astrometric companion (`RVAS`, `RVPMAS`, …) that is a star
+A **single-lined** astrometric companion (`RVAS`, `AS_ONLY`, `RVPMAS`, …) that is a star
 shifts the photocentre: absolute astrometry sees an orbit `a_rel (B − β)`, with
 `B = M_sec/(M_pri+M_sec)` and `β = L_sec/(L_pri+L_sec)` in Gaia G, while the RV
 follows the primary on `a_rel B`. `companion_light` (`Params`, `build_target`,
@@ -90,18 +91,28 @@ params = Params(;
 )
 ```
 
-The mode determines which parameter slots a planet has (RV planets
-have `K`, PM planets have `b`, `rr`, AS planets have `inc`/`Omega`, RM
-planets add `lambda`, …). See [Priors → Naming convention](priors.md#naming-convention)
+The mode determines which parameter slots a planet has (RV and `AS_ONLY` planets
+have a mass-scale slot (`K` under `K_driven`), PM planets have `b`, `rr`,
+AS planets have `inc`/`Omega`, RM planets add `lambda`, …). See [Priors → Naming convention](priors.md#naming-convention)
 for the per-mode parameter list, and the `PlanetBlock` subtypes
 (`RVOnlyBlock`, `PMOnlyBlock`, `RVPMBlock`, `RVASBlock`,
 `RVPMASBlock`) in `src/model.jl:813`–`948` for the exact slot order.
 
-!!! warning "Astrometry requires RV"
-    `_make_block` (`src/model.jl:1559`) rejects pure-AS and PM+AS
-    planets — every astrometric planet must also carry `:RV`. RM and
-    TTV both require `:PM` (you need a transit window / transit
-    observations), enforced by the constant definitions.
+`AS_ONLY` shares `RVASBlock` and all `RVAS` orbital parametrizations, priors,
+derived masses and separations, and photocentre handling. The `K_k<k>` key is
+unchanged and labelled **implied K** in the science tables and parameter plots.
+It sets the companion mass without entering RV predictions, likelihoods,
+residuals or PPC; the companion contributes no transit signal. Astrometric plots
+include it; RV phase-fold plots skip it. For a mixed fit, use
+`planet_modes = [RVPMAS, AS_ONLY]` (strings in job configs).
+
+!!! warning "AS_ONLY requires measured absolute astrometry"
+    Supply a nonempty `iad` (Gaia DR4 epochs and/or Hipparcos IAD), `hgca`
+    or `g23h`. Relative astrometry is supported alongside those measurements,
+    but relative astrometry, auxiliary `gost` / `hip_scans` or a standalone
+    `gaia_dr3` constraint is rejected. Gaia catalogue constraints enter through
+    the joint IAD/GOST/Gaia likelihood.
+    PM+AS without RV remains unsupported. RM and TTV require `:PM`.
 
 ### run_job equivalent
 
@@ -110,7 +121,7 @@ constant **names** as strings. The schema validator
 (`_KNOWN_PLANET_MODES` in `src/runner.jl`) recognises exactly:
 
 ```
-RV_ONLY, PM_ONLY, RVPM, RVAS, RVPMAS,
+RV_ONLY, PM_ONLY, RVPM, RVAS, AS_ONLY, RVPMAS,
 RVPM_RM, RVPMAS_RM, RVPM_RM_R, RVPMAS_RM_R,
 RVPM_TTV, RVPMAS_TTV, RVPM_RM_TTV, PM_TTV,
 RVPM_TTV_NB, RVPMAS_TTV_NB,
@@ -398,8 +409,8 @@ fitted one, so `K_k1` of the two tables cannot be confused):
 | derived key | unit | reported when |
 |---|---|---|
 | `P_days` (and `P_yr` in the science table) | d (yr) | `P` is not a slot: `:a_driven` |
-| `K` | m/s | `K` is not a slot and the planet has RV: `:M_sec_driven`, `:a_driven` |
-| `a_mas` | mas | the planet carries astrometry (`RVAS`, `RVPMAS`): `a·ϖ`, the relative orbit as an angle |
+| `K` | m/s | `K` is not a slot and the planet has RV or is `AS_ONLY`: `:M_sec_driven`, `:a_driven` |
+| `a_mas` | mas | the planet carries astrometry (`RVAS`, `AS_ONLY`, `RVPMAS`): `a·ϖ`, the relative orbit as an angle |
 | `alpha_star_uas` | μas | same: `a·ϖ·M_sec/(M_pri+M_sec)`, the host's reflex orbit (astrometric signature) |
 
 Each is evaluated per draw with `planet_P` / `planet_K` / `planet_a` /
