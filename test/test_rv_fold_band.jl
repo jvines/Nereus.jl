@@ -262,7 +262,7 @@ end
         params, data, chains, arr, nm = _fb_bimodal()
         Pcol = arr[:, findfirst(==("P_k1"), nm), 1]
         all_idx = collect(1:size(arr, 1))
-        pm = Nereus._fold_period_mode(chains, 1, all_idx, 2400.0)
+        pm = Nereus._fold_period_mode(chains, params, 1, all_idx, 2400.0)
         lowmode = findall(<(3100), Pcol)
         @test pm.info["multimodal"] && pm.info["n_modes"] == 2
         @test sort(pm.idx) == lowmode
@@ -278,18 +278,23 @@ end
         Random.seed!(7)
         fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 4000)
         @test fb.mode["multimodal"]
-        sub = Nereus._fold_period_mode(chains, 1, Nereus._given_band_pool(chains, params, 1, pool),
+        sub = Nereus._fold_period_mode(chains, params, 1, Nereus._given_band_pool(chains, params, 1, pool),
                                        planet_P(θ, 1)).idx
         @test all(<(3100), Pcol[sub])
+        # the band is the mode's alone: as narrow as the band of the mode's draws
         Random.seed!(7)
         fbs = Nereus._fold_band(chains, params, data, θ, 1, sub, ph; n_draws = 4000)
-        @test fb.band.lo2 ≈ fbs.band.lo2 && fb.band.hi2 ≈ fbs.band.hi2
+        @test !fbs.mode["multimodal"]
+        w(b) = median(b.hi2 .- b.lo2)
+        @test isapprox(w(fb.band), w(fbs.band); rtol = 0.1)
+        pool2 = Nereus._given_band_pool(chains, params, 1, pool)
+        @test isapprox(fb.mode["fraction_used"], mean(Pcol[pool2] .< 3100); atol = 0.03)
         @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
         s = Nereus._fold_mode_summary(chains, params, data)
-        @test s["K1"]["multimodal"] && s["K1"]["fraction_used"] == fb.mode["fraction_used"]
+        @test s["K1"]["multimodal"] && isapprox(s["K1"]["fraction_used"], fb.mode["fraction_used"]; atol = 0.03)
         # a unimodal posterior: every draw, as before
         params1, data1, chains1, arr1, _ = _fb_bimodal(; bimodal = false)
-        pm1 = Nereus._fold_period_mode(chains1, 1, collect(1:size(arr1, 1)), 2400.0)
+        pm1 = Nereus._fold_period_mode(chains1, params1, 1, collect(1:size(arr1, 1)), 2400.0)
         @test !pm1.info["multimodal"] && pm1.info["fraction_used"] == 1.0
         @test pm1.idx == collect(1:size(arr1, 1))
     end
