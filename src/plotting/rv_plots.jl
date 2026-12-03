@@ -756,7 +756,7 @@ function plot_rv_phasefold(chains, params, data;
                               inst_color(i, length(inst_names); palette=inst_palette),
                       marker = inst_marker(i), markersize = 13,
                       strokewidth = 1.5, strokecolor = :black))
-            push!(leg_names, _inst_display(ins))
+            (nm = _inst_display(ins); nm in leg_names && (nm = String(ins)); push!(leg_names, nm))
 
             errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
