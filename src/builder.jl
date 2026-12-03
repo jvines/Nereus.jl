@@ -134,6 +134,9 @@ docstring above for the full block grammar and example.
 - `M_s` — primary mass for transit `a/R*` calculations. Defaults to
   `M_pri` if numeric, else `NaN`.
 - `stability` — `:none`, `:amd`, or `:gladman`. Default `:none`.
+- `companion_light` — the light a single-lined astrometric companion adds to
+  the absolute-astrometry photocentre: `nothing` (default, main-sequence light
+  in G above 0.08 M☉), `:dark`, or per planet (`resolve_companion_light`).
 
 # Returns
 
@@ -200,6 +203,9 @@ function build_target(;
     # Target position (degrees, ICRS): what an HJD `time_format` needs.
     ra = nothing,
     dec = nothing,
+    # Light of each single-lined astrometric companion in the photocentre
+    # (`CompanionLight`, `resolve_companion_light`). `nothing`: `:ms`.
+    companion_light = nothing,
 )
     has_rv     = !isempty(rv)
     has_phot   = !isempty(phot)
@@ -438,6 +444,7 @@ function build_target(;
         ttv_n_transits  = ttv_n_transits,
         ttv_epochs      = ttv_epochs,
         ttv_backend     = ttv_backend,
+        companion_light = companion_light,
     )
     require_a_Rs_source(params, data)
     require_iad_determined(params, data)
