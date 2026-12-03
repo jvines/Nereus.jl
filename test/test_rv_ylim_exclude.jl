@@ -61,7 +61,7 @@ end
     @testset "_ylim_keep_inst" begin
         @test Nereus._ylim_keep_inst(inst, params) == others
         @test Nereus._ylim_keep_inst(inst, params; ylim_exclude = ["feros"]) == (inst .!= 2)
-        @test Nereus._ylim_keep_inst(inst, params; ylim_instruments = "gaia_rvs") == gaia
+        @test Nereus._ylim_keep_inst(inst, params; ylim_instruments = "gaia") == gaia
         @test Nereus._ylim_keep_inst(inst, params; ylim_instruments = [1, 2]) == others
         # excluding everything leaves everything
         @test all(Nereus._ylim_keep_inst(inst, params; ylim_exclude = ["HARPS", "FEROS", "Gaia"]))
