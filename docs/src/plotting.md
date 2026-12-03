@@ -220,7 +220,7 @@ sets the credible-band mass; `subtract_gp=true` removes the GP/activity
 contribution. Phase 0 is the conjunction of the max-lp draw of the
 credible region, and the black line is that draw's Keplerian, the model the
 points are de-trended with and the residuals are computed against. The
-1/2/3σ bands are the family of Keplerians of 20000 credible draws: each
+1/2/3σ bands are the family of Keplerians of 100000 credible draws (all of them when fewer): each
 draw's own curve on a fixed grid of 1000 phases, laid from the true longitude
 of the reference's apastron (where an orbit moves slowest; from conjunction,
 an eccentric orbit with its conjunction on the periastron plunge drew a wall),

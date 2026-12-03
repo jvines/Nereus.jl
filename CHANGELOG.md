@@ -17,7 +17,7 @@ git history (`git log --first-parent develop`).
 - **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
   (and so of `rv_phasefold_astrom_sky`) is the max-lp draw of the credible region, the model the points are de-trended
   with and the residuals are computed against (it was the pointwise median of the draws, which is no model); phase 0
-  is its conjunction. The 1/2/3σ band is the family of Keplerians of 20000 credible draws (it was 2500, and the
+  is its conjunction. The 1/2/3σ band is the family of Keplerians of 100000 credible draws, all of them when fewer (it was 2500, and the
   edges showed draw noise): each draw's own single-planet curve on a fixed grid of 1000 phases, laid from the true
   longitude of the reference's apastron, and the percentiles across draws at each phase. Nothing is folded from a
   time grid, binned or interpolated in phase (that drew lumpy envelopes with bulges and kinks). Laid from each draw's

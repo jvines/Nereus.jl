@@ -2,6 +2,7 @@
 
 using Statistics: mean, median, median!, std, quantile, quantile!
 import CodecZlib                  # `_save_png`'s image data
+using Random: Random, randperm, MersenneTwister
 
 """
     _save_plot(filename, fig; save_pdf=false, save_kwargs...)
@@ -1364,8 +1365,14 @@ end
 
 # Posterior draws behind the band of an RV phase fold: enough that the
 # percentiles at each phase are smooth (2500 left visible draw noise in the 2σ
-# and 3σ edges of HD 205577).
-const RV_FOLD_N_DRAWS = 20000
+# and 3σ edges of HD 205577, 20000 in its 3σ edges, which rest on the ~0.13 %
+# tail). All of the pool when it holds fewer. The models matrix is
+# n_draws × grid Float64: 0.8 GB at 100000 draws on the 1000-point grid.
+const RV_FOLD_N_DRAWS = 100_000
+
+# `n` distinct draws of `pool` (all of it, in order, when it holds ≤ `n`).
+_fold_draws(pool, n::Int, rng = Random.default_rng()) =
+    length(pool) <= n ? collect(pool) : pool[sort!(randperm(rng, length(pool))[1:n])]
 
 # The epoch at which an orbit (periastron `Tp`, period `P`, `e`, `ω`) reaches
 # the true longitude `θ` (ν + ω), in the cycle nearest `tguess`.
@@ -1409,9 +1416,9 @@ posterior then sat away from the line and the data (HD 205577: modes near
 2400 and 3800 d, the max-lp draw in the first). The fraction used and the other
 modes go to the run log and to `summary.json` (`fold_band_mode`).
 
-`n_draws` draws are taken at random from `pool` (those with a finite `:lp` in
-which `planet` exists, `_given_band_pool`); a draw with a non-finite value is
-left out.
+`n_draws` distinct draws are taken at random from `pool` (those with a finite
+`:lp` in which `planet` exists, `_given_band_pool`), all of it when it holds
+fewer; a draw with a non-finite value is left out.
 """
 function _fold_band(chains, params, data, theta, planet::Int, pool, ph::AbstractVector;
                     n_draws::Int)
@@ -1426,7 +1433,7 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     θa = π + w0
     ta0 = _time_at_true_longitude(_planet_Tp(theta, data, planet), P, e0, w0, θa, t0)
     φa = mod((ta0 - t0) / P + 0.5, 1.0) - 0.5
-    draw_idx = pool[rand(1:length(pool), min(n_draws, length(pool)))]
+    draw_idx = _fold_draws(pool, n_draws)
     tdc  = _td_cols(chains, params)
     cols = _chain_cols(chains, params)
     models = Matrix{Float64}(undef, length(draw_idx), ng)
@@ -1453,9 +1460,14 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     pm = _period_mode_mask(view(Pdraw, 1:n_ok), P)
     if pm.info["multimodal"]
         @info "RV fold K$planet: period posterior has $(pm.info["n_modes"]) modes; band from the line's mode" fraction_used = round(pm.info["fraction_used"]; digits = 3) P_range_used = round.(pm.info["P_range_used"]; sigdigits = 5) other_modes = [(P_range = round.(o["P_range"]; sigdigits = 5), fraction = round(o["fraction"]; digits = 3)) for o in pm.info["other_modes"]]
-        keep = findall(pm.mask)
-        models = models[keep, :]
-        n_ok = length(keep)
+        # compact the mode's rows to the top in place (no second matrix)
+        n_keep = 0
+        for i in 1:n_ok
+            pm.mask[i] || continue
+            n_keep += 1
+            n_keep == i || (models[n_keep, :] .= view(models, i, :))
+        end
+        n_ok = n_keep
     end
     band = _band_quantiles(models, n_ok)
     return (; t0, P, t, band, line, mode = pm.info)
@@ -2042,7 +2054,7 @@ function _fold_mode_summary(chains, params, data)
         θ, pool = ref
         pool = _given_band_pool(chains, params, k, pool)
         isempty(pool) && continue
-        sample = pool[rand(MersenneTwister(1), 1:length(pool), min(RV_FOLD_N_DRAWS, length(pool)))]
+        sample = _fold_draws(pool, RV_FOLD_N_DRAWS, MersenneTwister(1))
         out["K$k"] = _fold_period_mode(chains, params, k, sample, planet_P(θ, k)).info
     end
     return out

@@ -234,6 +234,14 @@ end
         end
     end
 
+    @testset "band draws: 100000 distinct, all of the pool when fewer" begin
+        @test Nereus.RV_FOLD_N_DRAWS == 100_000
+        pool = collect(11:2:5000)
+        @test Nereus._fold_draws(pool, 10_000) == pool
+        d = Nereus._fold_draws(pool, 1000, Random.MersenneTwister(2))
+        @test length(d) == 1000 && allunique(d) && issubset(d, pool) && issorted(d)
+    end
+
     @testset "band: continuous for an eccentric orbit, the line inside it" begin
         params, data, chains = _fb_eccentric()
         θ, pool = Nereus._fold_reference(chains, params, 1)
@@ -290,6 +298,13 @@ end
         pool2 = Nereus._given_band_pool(chains, params, 1, pool)
         @test isapprox(fb.mode["fraction_used"], mean(Pcol[pool2] .< 3100); atol = 0.03)
         @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        # every draw of the pool when it holds fewer than n_draws: the band of the
+        # whole pool, split in place, is exactly the band of the mode's draws
+        fba = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 10^6)
+        fbm = Nereus._fold_band(chains, params, data, θ, 1, sub, ph; n_draws = 10^6)
+        for k in (:median, :lo1, :hi1, :lo2, :hi2, :lo3, :hi3)
+            @test getfield(fba.band, k) == getfield(fbm.band, k)
+        end
         s = Nereus._fold_mode_summary(chains, params, data)
         @test s["K1"]["multimodal"] && isapprox(s["K1"]["fraction_used"], fb.mode["fraction_used"]; atol = 0.03)
         # a unimodal posterior: every draw, as before
