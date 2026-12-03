@@ -44,9 +44,9 @@ function fetch_2mass_photometry(; gaia_id=nothing, name=nothing, hip_id=nothing,
     get_http = function (url, query)
         offline && error("2MASS cache miss in offline mode")
         http_get !== nothing && return http_get(url, query)
-        remaining = 30.0 - (time() - started)
+        remaining = 120.0 - (time() - started)
         remaining > 0 || error("2MASS lookup timed out")
-        return _tap_get(url, query; timeout=min(10.0, remaining), retries=0)
+        return _tap_get(url, query; timeout=min(60.0, remaining), retries=1)
     end
     sid = if gaia_id !== nothing
         _parse_gaia_id(gaia_id)
