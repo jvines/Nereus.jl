@@ -2803,6 +2803,18 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     # `plot_kwargs.save_pdf` still wins (per-plot override).
     save_pdf_global = Bool(_get(out_cfg, :save_pdf; default = false))
     haskey(plot_kwargs, :save_pdf) || (plot_kwargs[:save_pdf] = save_pdf_global)
+    # Display binning is OFF by default: every plot draws the data it fitted.
+    # `output.bin_plots = true` turns it on for every figure that can bin (RV and
+    # transit phase folds, the astrometry sky plots); `output.bin_target` (points
+    # per phase bin) and `output.bin_gap` (astrometry normal-point gap, days)
+    # size the bins. A per-plot `plot_kwargs` entry still wins.
+    if Bool(_get(out_cfg, :bin_plots; default = false))
+        haskey(plot_kwargs, :bin) || (plot_kwargs[:bin] = true)
+        haskey(plot_kwargs, :normal_point_gap) ||
+            (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap; default = 0.01)))
+        bt = _get(out_cfg, :bin_target; default = nothing)
+        (bt === nothing || haskey(plot_kwargs, :bin_target)) || (plot_kwargs[:bin_target] = Int(bt))
+    end
     # The occupancy plot names the noise models by their labels (else "model i").
     nl_auto = !haskey(plot_kwargs, :noise_labels)
     if !nl_auto
@@ -2889,7 +2901,7 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     # Each figure now takes only the `plot_kwargs` it knows (`_kw_for`), so a
     # misspelt key no longer throws -- say so instead of dropping it silently.
     unused = sort!([String(k) for k in keys(plot_kwargs)
-                    if k !== :save_pdf && !(k === :noise_labels && nl_auto) &&
+                    if k !== :save_pdf && k !== :bin && !(k === :noise_labels && nl_auto) &&
                        !(k in seen_kw)])
     isempty(unused) || @warn "plot_kwargs ignored: no figure rendered in this " *
         "run accepts them (misspelt, or meant for a plot not drawn)" keys = unused

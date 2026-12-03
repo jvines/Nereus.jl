@@ -553,6 +553,8 @@ function plot_rv_phasefold(chains, params, data;
                             ylim_exclude=DEFAULT_YLIM_EXCLUDE,
                             inst_palette=:cool,
                             color_by=:instrument,
+                            bin::Bool=false,
+                            bin_target::Int=12,
                             _into=nothing)
     inst_palette = _inst_palette(inst_palette)
     color_by = Symbol(color_by)   # a job config passes a String
@@ -778,9 +780,9 @@ function plot_rv_phasefold(chains, params, data;
         ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
                                         ylim_instruments, ylim_exclude)
         xb = Float64[]; yb = Float64[]; eb = Float64[]
-        if count(ykeep) > 50
+        if bin && count(ykeep) > 50
             xb, yb, eb = bin_phasefold(phases_data[ykeep], rv_folded[ykeep];
-                                        target = 12, xlo = -0.5, xhi = 0.5,
+                                        target = bin_target, xlo = -0.5, xhi = 0.5,
                                         min_count = 4)
             errorbars!(ax, xb, yb, eb;
                         color=NEREUS_COLORS.rv_bin, linewidth=2.5)
@@ -789,7 +791,7 @@ function plot_rv_phasefold(chains, params, data;
                       strokewidth=2, strokecolor=:black)
 
             xb_r, yb_r, eb_r = bin_phasefold(phases_data[ykeep], residuals[ykeep];
-                                              target = 12, xlo = -0.5,
+                                              target = bin_target, xlo = -0.5,
                                               xhi = 0.5, min_count = 4)
             errorbars!(ax_r, xb_r, yb_r, eb_r;
                         color=NEREUS_COLORS.rv_bin, linewidth=2.5)

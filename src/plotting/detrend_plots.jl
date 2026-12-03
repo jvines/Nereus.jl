@@ -467,6 +467,7 @@ function plot_transit_phasefold(t::AbstractVector{<:Real}, result;
                                 sector_names::Union{Nothing,AbstractVector} = nothing,
                                 n_bins::Union{Nothing,Int} = nothing,
                                 bin_target::Int = 15,
+                                bin::Bool = false,
                                 xwin::Real = 0.025,
                                 min_snr::Union{Nothing,Real} = nothing,
                                 output::Union{Nothing,AbstractString} = nothing,
@@ -549,7 +550,7 @@ function plot_transit_phasefold(t::AbstractVector{<:Real}, result;
             phf = ph[inwin]
             flf = flux[inwin]
             yb = Float64[]; eb = Float64[]
-            if length(phf) >= 24
+            if bin && length(phf) >= 24
                 xb, yb, eb = bin_phasefold(phf, flf; target = bin_target,
                                            nbins = n_bins, xlo = -xwin, xhi = xwin)
                 errorbars!(ax, xb, yb, eb; color = (NEREUS_COLORS.pm_bin, 0.9),
