@@ -1911,6 +1911,17 @@ function sample_pt_emcee(
         end
     end
     end   # _sigint_deferred
+    # Started walkers that sit on a circular seam (transit_init puts every walker
+    # at one transit phase, and a phase at ±π is where a reference epoch half a
+    # period from a transit puts it) are re-charted before the first step: the
+    # first pruning pass otherwise measures that cluster as spanning the window
+    # and seeds walkers between its two halves, off the transit, 750 in ln p
+    # below it on the test light curve. A no-op for prior starts, whose
+    # angles fill the circle (circular_cut keeps a seam unless an arc is
+    # clearly emptier).
+    if ck === nothing && tinit_plan !== nothing && !isempty(seam)
+        _pt_ensemble_recut!(state, params, seam, (target.transform,), recut_moved)
+    end
 
     # --- Sample storage (β=1, post-burnin, thinned; bounded space) ---
     n_keep_per_walker = max(0, cld(n_steps - n_burnin, thin))

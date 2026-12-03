@@ -1731,6 +1731,12 @@ function sample_transdim_pt_emcee(
             end
         end
     end
+    # Transit-informed starts sit at one transit phase, which can be on the
+    # circular seam: re-chart before the first step, as pt_emcee does.
+    if ck === nothing && tinit_plan !== nothing && !isempty(circ_groups)
+        _td_ensemble_recut!(state, td_states, params, circ_groups, strategy,
+                            (target.transform,), recut_moved)
+    end
 
     # Prior-seeded CovarianceNoise hyperparams.
     # `_draw_from_prior` samples from broad priors (LogUniform spans
