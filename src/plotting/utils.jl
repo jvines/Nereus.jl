@@ -1771,9 +1771,9 @@ end
 # Legend name of an RV instrument. Data keys carry survey and bookkeeping tags
 # (FEROS_EXPRESS, MINERVA_AUSTRALIS_POST, CORALIE_14__RELATIVE); legends name the
 # instrument: "FEROS", "UCLES", "MINERVA post", "CORALIE-14 relative",
-# "Gaia RVS". `output.instrument_names` (key => name) overrides any of them.
+# "Gaia". `output.instrument_names` (key => name) overrides any of them.
 const INSTRUMENT_NAMES = Ref(Dict{String,String}())
-const _INST_BASE = Dict("GAIA_RVS" => "Gaia RVS", "MINERVA_AUSTRALIS" => "MINERVA",
+const _INST_BASE = Dict("GAIA_RVS" => "Gaia", "MINERVA_AUSTRALIS" => "MINERVA",
                         "CORALIE_07_TERRA" => "CORALIE-07", "CORALIE_07" => "CORALIE-07",
                         "CORALIE_14" => "CORALIE-14", "AAT_UCLES" => "UCLES")
 const _SURVEY_TAGS = ("_EXPRESS", "_PPPS", "_CHEPS")
