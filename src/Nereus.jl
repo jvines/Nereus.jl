@@ -395,7 +395,7 @@ export
     plot_trace, plot_posteriors, plot_histograms, plot_corner, plot_corners,
     plot_ladder_rates, plot_beta_ladder,
     plot_detrending, plot_transit_phasefold, plot_posteriors_lp,
-    plot_orbit_skyplane, plot_pm_residuals, plot_rv_astrom_phasefold,
+    plot_orbit_skyplane, plot_pm_residuals,
     plot_iad_residuals, plot_epoch_astrometry_orbit, plot_astrometry_model,
     plot_rv_phasefold_astrom_sky,
     plot_relastrom_timeseries, plot_relastrom_residuals,

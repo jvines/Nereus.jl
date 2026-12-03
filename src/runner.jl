@@ -368,10 +368,15 @@ const _SAMPLERS_REQUIRE_TD  = Set(("transdim_pt_emcee", "rjmcmc", "moms",
 const _KNOWN_BIRTH_STRATEGIES = ("PriorBirth", "InformedBirth",
                                   "JointInformedBirth", "DonorBirth",
                                   "MoMSBirth")
+# Plot names that no longer exist, with what replaces them: a config asking for
+# one fails validation with this message rather than as an unknown name.
+const _REMOVED_PLOTS = Dict(
+    "rv_astrom_phasefold" => "use rv_phasefold (RV_phasefold_K*), astrometry_model " *
+        "(astrometry_model_K*) and rv_phasefold_astrom_sky (rv_phasefold_astrom_sky_K*)")
 const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
                                 "rv_activity_corr",
                                 "pm_timeseries", "pm_phasefold",
-                                "rv_astrom_phasefold", "orbit_skyplane",
+                                "orbit_skyplane",
                                 "iad_residuals", "epoch_astrometry_orbit",
                                 "astrometry_model", "rv_phasefold_astrom_sky",
                                 "hgca_pm_residuals",
@@ -643,6 +648,10 @@ function _validate_config(cfg::AbstractDict)
         out = _get(cfg, :output)
         if _has(out, :plots)
             for p in _get(out, :plots)
+                if String(p) in keys(_REMOVED_PLOTS)
+                    push!(errs, "output.plot=`$p` was removed: " * _REMOVED_PLOTS[String(p)])
+                    continue
+                end
                 String(p) in _KNOWN_PLOTS || push!(errs,
                     "unknown output.plot=`$p` (known: $(join(_KNOWN_PLOTS, ", ")))")
             end
@@ -2730,7 +2739,6 @@ function _auto_plot_kinds(chains, params, data; result = nothing)
     data.hgca     !== nothing && push!(kinds, "hgca_pm_residuals")
     data.g23h     !== nothing && push!(kinds, "g23h_residuals")
     data.gost     !== nothing && push!(kinds, "pm_anomaly")
-    (n_rv(data) > 0 && has_astrometry(data)) && push!(kinds, "rv_astrom_phasefold")
     (n_rv(data) > 0 && data.iad !== nothing) && push!(kinds, "rv_phasefold_astrom_sky")
     n_phot(data) > 0 && append!(kinds, ["ttv_oc", "transit_overlay"])
     isempty(data.transit_times) || push!(kinds, "ttv_oc")
@@ -3041,13 +3049,6 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             plot_pm_phasefold(chains, params, data; planet = k, output = out_dir,
                 _kw_for(plot_pm_phasefold, kw; except = (:output, :filename, :planet))...)
         end
-    elseif name == "rv_astrom_phasefold"
-        (n_rv(data) > 0 && has_astrometry(data)) || return nothing
-        return _per_planet("rv_astrom_phasefold", "models/rv_astrom_phasefold_K*.png", out_dir,
-                           params.config.max_kplanet) do k
-            plot_rv_astrom_phasefold(chains, params, data; planet_idx = k, output = out_dir,
-                _kw_for(plot_rv_astrom_phasefold, kw; except = (:output, :filename, :planet_idx))...)
-        end
     elseif name == "orbit_skyplane"
         # The orbit is traced from the CHAINS -- _theta_from_chain_row ->
         # _planet_orbit -> _trace_orbit. `data.relastrom` is touched in exactly
@@ -3273,6 +3274,8 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             end
         end
         return produced
+    elseif name in keys(_REMOVED_PLOTS)
+        throw(ArgumentError("plot `$name` was removed: " * _REMOVED_PLOTS[name]))
     else
         @warn "Unknown plot kind: $name"
         return nothing

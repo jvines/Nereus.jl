@@ -631,7 +631,7 @@ function plot_rv_phasefold(chains, params, data;
         # glue the residual panel to the main one: they share the x axis
         rowgap!(ga, 0)
 
-        # Reference model and band draws, shared with plot_rv_astrom_phasefold
+        # Reference model and band draws (`_fold_reference`)
         # (`_fold_reference`): the draws of the winning model and noise
         # configuration of a trans-dim chain (every draw otherwise), cut to the
         # joint credible region of this planet's orbit -- not an lp window, which

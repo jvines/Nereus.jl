@@ -1,15 +1,12 @@
-# The RV phase folds draw the model the data are fitted with, and the
-# posterior spread where the data are; plot_rv_phasefold and the RV panel of
-# plot_rv_astrom_phasefold draw the same fold.
+# The RV phase fold draws the model the data are fitted with and, as its band,
+# the family of the posterior's Keplerians.
 #
-# Each band draw used to be re-folded on its own conjunction and period. With
-# a broad period (a long-period companion, HD 205577), draws that agree at the
-# observed epochs disagree at a common phase, so the band was many times the
-# models' spread at the data and its median, then the line, missed the points.
-# The astrometric fold took an lp window instead (fake-tight) and put phase 0 at
-# periastron, half a cycle from plot_rv_phasefold's conjunction. Now both
-# evaluate the credible draws at the real times of the cycle centred on the
-# data, draw the max-lp model as the line and fold on its conjunction.
+# The band was once each draw re-folded from a time grid, then the spread of the
+# draws' predictions at the data carried to the phase grid by a kernel; both
+# drew lumpy envelopes with bulges and kinks. Now each draw's own single-planet
+# Keplerian is evaluated at its own conjunction + φ·P on a fixed phase grid and
+# the band is the percentiles across draws: smooth by construction. The line
+# is the max-lp model, folded on its conjunction.
 #
 # RV error bars are drawn as plot_rv_timeseries draws them: opaque, in the
 # point's colour, for every instrument.
@@ -95,48 +92,15 @@ function _fb_broad_period()
 end
 
 @testset "RV fold bands and line" begin
-    @testset "both folds: same phases, band and line" begin
+    @testset "plot_rv_phasefold: the line is the max-lp model, phase 0 at its conjunction" begin
         target, chains, nm, arr = _fb_joint_target()
         params, data = target.params, target.data
         fA = plot_rv_phasefold(chains, params, data; n_draws = 2000)
-        fB = plot_rv_astrom_phasefold(chains, params, data; n_draws = 2000)
         axA = first(_fb_axes(fA))
-        axB = first(a for a in _fb_axes(fB) if occursin("Phase", _fb_xlab(a)))
-
-        # the same data point at the same phase and height in both
-        sA = [p for p in axA.scene.plots if p isa _FMk.Scatter]
-        sB = [p for p in axB.scene.plots if p isa _FMk.Scatter]
-        ptsA = sort(reduce(vcat, [Tuple.(p[1][]) for p in sA]))
-        ptsB = sort(reduce(vcat, [Tuple.(p[1][]) for p in sB]))
-        @test length(ptsA) == length(ptsB) == length(data.t_rv)
-        @test all(isapprox(a[1], b[1]; atol = 1e-9) && isapprox(a[2], b[2]; atol = 1e-6)
-                  for (a, b) in zip(ptsA, ptsB))
-
-        # the line: the max-lp model of the band draws, on the same phases
         lineA = only(p for p in axA.scene.plots if p isa _FMk.Lines && length(p[1][]) == 1000)
-        lineB = only(p for p in axB.scene.plots if p isa _FMk.Lines && length(p[1][]) == 800)
         xA, yA = _fb_xs(lineA), _fb_ys(lineA, 1)
-        xB, yB = _fb_xs(lineB), _fb_ys(lineB, 1)
-        interp(x, y, xq) = [let j = clamp(searchsortedlast(x, q), 1, length(x) - 1)
-                                y[j] + (y[j+1] - y[j]) * (q - x[j]) / (x[j+1] - x[j]) end for q in xq]
-        @test maximum(abs.(interp(xA, yA, xB) .- yB)) < 1e-3 * (maximum(yB) - minimum(yB))
-
-        # the bands: the same draws (`_fold_band_pool`), so the same up to Monte Carlo
-        bA = [p for p in axA.scene.plots if p isa _FMk.Band]
-        bB = [p for p in axB.scene.plots if p isa _FMk.Band]
-        @test length(bA) == length(bB) == 3
-        for k in 1:3
-            wB = _fb_ys(bB[k], 2) .- _fb_ys(bB[k], 1)
-            for side in 1:2
-                d = interp(xA, _fb_ys(bA[k], side), xB) .- _fb_ys(bB[k], side)
-                @test median(abs.(d)) < 0.15 * median(wB)
-            end
-        end
         @test Nereus._fold_band_pool(chains, params, 1)[1] ==
               Nereus._fold_reference(chains, params, 1)[2]
-
-        # the line is draw 7's curve: the max-lp draw, the one the data are
-        # de-trended with
         θ7 = Theta{Float64}(params)
         for (j, x) in enumerate(nm)
             set_param!(θ7, x, arr[7, j, 1])
@@ -145,39 +109,64 @@ end
         P7 = planet_P(θ7, 1)
         t0 = Nereus._fold_epoch(θ7, data, 1)
         @test yA ≈ Nereus.compute_rv_model_planet(θ7, data, t0 .+ xA .* P7, 1)
-        # phase 0 is conjunction in both: the sky colorbar says so
-        cb = only(c for c in fB.content if c isa _FMk.Colorbar)
-        @test cb.label[] == "Orbital phase (0 = conjunction)"
+        # the points sit at their phase from that conjunction
+        sA = [p for p in axA.scene.plots if p isa _FMk.Scatter]
+        xs = sort(reduce(vcat, [_fb_xs(p) for p in sA]))
+        @test xs ≈ sort(Nereus.phase_fold(data.t_rv, P7, t0))
     end
 
-    @testset "broad period: the band is the spread of the predictions at the data" begin
+    @testset "band: each draw's own Keplerian on a fixed phase grid, smooth" begin
         params, data, chains = _fb_broad_period()
-        ref = Nereus._fold_reference(chains, params, 1; credmass = 0.85)
-        θ, pool = ref
-        P, Tc = planet_P(θ, 1), Nereus._planet_Tc(θ, data, 1)
-        φ = Nereus.phase_fold(data.t_rv, P, Tc)
+        θ, pool = Nereus._fold_reference(chains, params, 1; credmass = 0.85)
+        ph = collect(range(-0.5, 0.5; length = 1000))
+        # one draw: the band is that draw's curve at its own Tc + φ·P
+        fb1 = Nereus._fold_band(chains, params, data, θ, 1, pool[1:1], ph; n_draws = 10)
+        θ1 = Nereus._theta_from_chain_row(chains, params, pool[1])
+        c1 = Nereus.compute_rv_model_planet(θ1, data, Nereus._planet_Tc(θ1, data, 1) .+ ph .* planet_P(θ1, 1), 1)
+        @test fb1.band.median ≈ c1 && fb1.band.lo3 ≈ c1 && fb1.band.hi3 ≈ c1
+        # the line is the reference model; the band is centred on the family
         Random.seed!(1)
-        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, φ; n_draws = 3000)
-        # every datum lies in the cycle centred on the data: the band is
-        # evaluated at the observed epochs themselves
-        @test fb.t ≈ data.t_rv
-        # the spread of the draws' predictions of the points as plotted (RV
-        # minus the reference's γ): planet curve plus the draw's own γ shift
-        nuis = rv_predictions(θ, data)[1] .- Nereus.compute_rv_model_planet(θ, data, data.t_rv, 1)
-        Mt = reduce(hcat, [rv_predictions(Nereus._theta_from_chain_row(chains, params, i), data)[1] .- nuis
-                           for i in pool])'
-        wt = [quantile(Mt[:, j], 0.8413) - quantile(Mt[:, j], 0.1587) for j in axes(Mt, 2)]
-        wb = fb.band.hi1 .- fb.band.lo1
-        @test all(abs.(wb .- wt) .<= 0.15 .* wt .+ 0.5)
-        # the old per-draw fold compared the draws at a common phase of their
-        # own orbits, not at the data: its band is no measure of that spread
-        Random.seed!(1)
-        old = Nereus.compute_ci_bands(chains, params, data, Tc .+ φ .* P; planet = 1,
-                                      n_draws = 3000, pool = pool, fold_phase = φ)
-        @test median(abs.((old.hi1 .- old.lo1) .- wt) ./ wt) > 0.5
-        # and the line is the reference model at the data, the band's centre
-        @test fb.line ≈ Nereus.compute_rv_model_planet(θ, data, data.t_rv, 1)
-        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 3000)
+        P, t0 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
+        @test fb.line ≈ Nereus.compute_rv_model_planet(θ, data, t0 .+ ph .* P, 1)
+        @test all(fb.band.lo3 .<= fb.band.median .<= fb.band.hi3)
+        # roughness: no bulges or kinks beyond the curvature of the median curve
+        d2(y) = maximum(abs.(diff(diff(y))))
+        rmed = d2(fb.band.median)
+        for k in (:lo1, :hi1, :lo2, :hi2)
+            @test d2(getfield(fb.band, k)) <= 3 * rmed
+        end
+        # the same on the joint fixture, through the plot
+        target, jchains, _, _ = _fb_joint_target()
+        fig = plot_rv_phasefold(jchains, target.params, target.data; n_draws = 2000)
+        ax = first(_fb_axes(fig))
+        bands = [p for p in ax.scene.plots if p isa _FMk.Band]
+        @test length(bands) == 3
+        line = only(p for p in ax.scene.plots if p isa _FMk.Lines && length(p[1][]) == 1000)
+        rl = d2(_fb_ys(line, 1))
+        for b in bands, side in 1:2
+            @test d2(_fb_ys(b, side)) <= 3 * rl
+        end
+    end
+
+    @testset "default plot set: no rv_astrom_phasefold" begin
+        target, jchains, _, _ = _fb_joint_target()
+        kinds = Nereus._auto_plot_kinds(jchains, target.params, target.data)
+        @test "rv_phasefold" in kinds
+        @test !("rv_astrom_phasefold" in kinds)
+        @test !("rv_astrom_phasefold" in Nereus._KNOWN_PLOTS)
+        @test !isdefined(Nereus, :plot_rv_astrom_phasefold)
+        # a config that asks for it fails, naming the plots that replace it
+        err = try
+            Nereus._validate_config(Dict{String, Any}("output" => Dict{String, Any}("plots" => ["rv_astrom_phasefold"])))
+            nothing
+        catch e
+            sprint(showerror, e)
+        end
+        @test err !== nothing && occursin("rv_astrom_phasefold` was removed", err)
+        @test all(occursin(r, err) for r in ("rv_phasefold", "astrometry_model", "rv_phasefold_astrom_sky"))
+        @test_throws ArgumentError Nereus._dispatch_plot("rv_astrom_phasefold", jchains, target.params,
+                                                         target.data, mktempdir(), Dict{Symbol, Any}())
     end
 
     @testset "RV error bars: opaque, every instrument" begin
@@ -220,12 +209,6 @@ end
                 @test all(opaque, eb)
             end
         end
-        target, jchains, _, _ = _fb_joint_target()
-        fig = plot_rv_astrom_phasefold(jchains, target.params, target.data; n_draws = 50)
-        ax = first(a for a in _fb_axes(fig) if occursin("Phase", _fb_xlab(a)))
-        eb = [p for p in ax.scene.plots if p isa _FMk.Errorbars]
-        @test length(eb) == 1 && length(eb[1][1][]) == length(target.data.t_rv)
-        @test all(opaque, eb)
     end
 
     @testset "rv_timeseries: translucent model, y-frame from the precise data" begin

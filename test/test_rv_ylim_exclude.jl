@@ -82,7 +82,7 @@ end
         @test _n_edge_markers(ax) == 0
         # the same on request through the job's plot_kwargs
         kw = Dict{Symbol, Any}(:ylim_instruments => ["HARPS"])
-        for f in (plot_rv_timeseries, plot_rv_phasefold, plot_rv_astrom_phasefold)
+        for f in (plot_rv_timeseries, plot_rv_phasefold)
             @test Nereus._kw_for(f, kw) == (; ylim_instruments = ["HARPS"])
         end
     end

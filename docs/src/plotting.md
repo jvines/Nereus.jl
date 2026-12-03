@@ -27,7 +27,7 @@ produced.
     "rm_anomaly", "ttv_oc",
     "orbit_skyplane", "relastrom_timeseries", "relastrom_residuals",
     "hgca_pm_residuals", "g23h_residuals", "iad_residuals",
-    "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly", "rv_astrom_phasefold",
+    "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly",
     "rv_phasefold_astrom_sky",
     "activity_gp_latent", "activity_gp_decomposition",
     "corner", "trace", "histograms", "posteriors",
@@ -60,7 +60,6 @@ produced.
 | `hgca_pm_residuals`        | `data.hgca`                     | `plot_pm_residuals` (per planet)| `models/hgca_pm_residuals_K*.png` |
 | `g23h_residuals`           | `data.g23h`                     | `plot_g23h_residuals`           | `models/g23h_residuals.png` |
 | `pm_anomaly`               | `data.gost`                     | `plot_pm_anomaly` (per planet)  | `models/pm_anomaly_K*.png` |
-| `rv_astrom_phasefold`      | RV **and** astrometry           | `plot_rv_astrom_phasefold` (per planet)| `models/rv_astrom_phasefold_K*.png` |
 | `rv_phasefold_astrom_sky`  | RV **and** `data.iad`           | `plot_rv_phasefold_astrom_sky` (per planet)| `models/rv_phasefold_astrom_sky_K*.png` (+ `_<mission>` zoom) |
 | `activity_gp_latent`       | an `ActivityGP` noise model     | `plot_activity_gp_latent`       | `activity_gp_latent.png` |
 | `activity_gp_decomposition`| an `ActivityGP` noise model     | `plot_activity_gp_decomposition`| `activity_gp_decomposition.png` |
@@ -139,7 +138,6 @@ The selection logic (`_dispatch_plot(..., "auto", ...)`):
 - `data.iad` → `iad_residuals`, `epoch_astrometry_orbit`, `astrometry_model`;
   `data.hgca` → `hgca_pm_residuals`;
   `data.g23h` → `g23h_residuals`; `data.gost` → `pm_anomaly`.
-- RV **and** astrometry → `rv_astrom_phasefold`.
 - RV **and** IAD → `rv_phasefold_astrom_sky`.
 - any `*_RM` planet mode → `rm_anomaly`.
 - any `ActivityGP` noise model → `activity_gp_latent`,
@@ -219,8 +217,13 @@ subtracted. Points are colour-coded by observation time (`:cool`
 colormap) with a colorbar; matches EMPEROR's `paint_fold_rv`
 (default `n_draws=60000` model/CI draws). `credmass` (default `0.85`)
 sets the credible-band mass; `subtract_gp=true` removes the GP/activity
-contribution. The y-range holds every point with its error bar, the
-model median and the binned points, never the CI bands;
+contribution. Phase 0 is the conjunction of the max-lp draw of the
+credible region, and the black line is that draw's Keplerian, the model the
+points are de-trended with and the residuals are computed against. The
+1/2/3σ bands are the family of Keplerians of the credible draws: each draw's
+own curve at its own conjunction + φ·P on a fixed grid of 1000 phases, and
+the percentiles across draws at each phase. The y-range holds every point
+with its error bar, the model line and the binned points, never the CI bands;
 `robust_ylim=true` zooms on the signal instead (see the start of this
 section).
 
@@ -324,8 +327,7 @@ annotated; the x-axis is reversed (north up, east left). `bf_cutoff`
 default `5.0`. No-ops if `data.relastrom` is `nothing`.
 A companion with no relAST rows (e.g. an RV + IAD planet) is drawn as the
 **stellar reflex orbit** about the barycentre, the quantity the epoch astrometry
-measures, read in μas when it is under 1 mas; `plot_rv_astrom_phasefold` does
-the same in its sky panel.
+measures, read in μas when it is under 1 mas.
 
 ### `plot_relastrom_timeseries(chains, params, data; n_draws, planet_idx, output, fmt, save_pdf, figsize, bf_cutoff)`
 
@@ -471,17 +473,6 @@ best-fit draw with the 16-84% of the posterior draws as the bar. Each
 release's window is shaded in its colour, and every planned scan is rugged
 along the bottom of both panels.
 Requires `data.gost`.
-
-### `plot_rv_astrom_phasefold(chains, params, data; n_draws, planet_idx, output, fmt, save_pdf, bf_cutoff, subtract_gp, figsize)`
-
-Joint **RV + astrometry** diagnostic for an RVAS/RVPMAS planet.
-Top: RV phase-folded on `planet_idx` (other planets and per-instrument
-γ subtracted) with the best-fit Keplerian and an `n_draws=100` fan.
-Bottom: sky-plane companion track over one orbital period, colour-coded
-by phase (`NEREUS_CMAP`), each RV epoch overplotted at its phase
-position, with relAST data as black errorbar points. Requires RV and
-(relAST or HGCA) astrometry. `run_job` loops planets →
-`models/rv_astrom_phasefold_K<k>.png`.
 
 ### `plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx, color_by, n_draws, output, fmt, save_pdf, figsize, ...)`
 

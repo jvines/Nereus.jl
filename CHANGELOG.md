@@ -5,29 +5,31 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Removed
+
+- **`plot_rv_astrom_phasefold` and the `rv_astrom_phasefold` plot** (an RV fold over a model-only sky panel with the RV
+  epochs on it and no astrometric data). A config whose `output.plots` asks for it fails validation with a message
+  naming its replacements: `rv_phasefold` (`RV_phasefold_K*`), `astrometry_model` (`astrometry_model_K*` and its
+  variants) and `rv_phasefold_astrom_sky` (`rv_phasefold_astrom_sky_K*`).
+
 ### Fixed (plots)
 
-- **The RV phase folds draw the model the data are fitted with, and the spread of the posterior's predictions of the
-  points as plotted.** `plot_rv_phasefold` and the RV panel of `plot_rv_astrom_phasefold` (and so
-  `rv_phasefold_astrom_sky`) draw as the line the max-lp model the points are de-trended with and the residuals are
-  computed against (it was the pointwise median of the draws, which is no model). The band evaluates every draw at the
-  real times of the orbital cycle centred on the data (it re-folded each draw on its own conjunction and period), and
-  shifts each draw's planet curve by its own γ, trend and other-signal differences from the reference at the points
-  near each phase: those are what the plotted points are relative to. The planet curve alone traded against the
-  instrument offsets: for a long-period eccentric companion (HD 205577) it spread by ~200 m/s at the data while the
-  predictions of the points spread by 5-20 m/s. The astrometric fold took its band from an lp window instead
-  (fake-tight). Both folds now use the same reference draw and band draws (the credible region of the winning model).
-- **`plot_rv_astrom_phasefold` puts phase 0 at inferior conjunction**, as `plot_rv_phasefold` does, not at periastron:
-  the RV panels of the two are the same in phase, band and line. Periastron is a dotted line on the RV panel; the sky
-  panel's colours and colorbar are the phase from conjunction (`Orbital phase (0 = conjunction)`).
-- **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD or
-  phase colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase
-  folds (data and residuals), the astrometric RV fold, the activity-GP decomposition (both panels; the top one had
-  none), the posterior-predictive residuals and the RV-activity correlations. They were 15-30% grey and invisible.
+- **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
+  (and so of `rv_phasefold_astrom_sky`) is the max-lp draw of the credible region, the model the points are de-trended
+  with and the residuals are computed against (it was the pointwise median of the draws, which is no model); phase 0
+  is its conjunction. The 1/2/3σ band is the family of Keplerians of the credible draws: each draw's own single-planet
+  curve at its own conjunction + φ·P on a fixed grid of 1000 phases, and the percentiles across draws at each phase,
+  smooth by construction. Nothing is folded from a time grid, binned or interpolated in phase (that drew lumpy
+  envelopes with bulges and kinks).
+- **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD
+  colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase folds
+  (data and residuals), the activity-GP decomposition (both panels; the top one had none), the posterior-predictive
+  residuals and the RV-activity correlations. They were 15-30% grey and invisible.
 - **`rv_timeseries` is readable for a short-period planet over a long baseline**: the model curves are thin and
   translucent, under the points (a 0.79 d Keplerian over ten years was a solid grey block), and both panels' y-limits
-  come from the points of the instruments that set them (not Gaia by default) with their error bars, less any point
-  whose error is over 3x its instrument's median, and the model. Points outside are clipped, unmarked.
+  come from the points of the instruments that set them (not Gaia by default, under `Gaia` or `GAIA_RVS`), of
+  instruments within 10x the best median error (whatever their name), less any point whose error is over 3x its
+  instrument's median, and the model. Points outside are clipped, unmarked.
 - **The log-posterior density figures (`plot_posteriors`, full and `inference_`, and `plot_posteriors_lp`) carry a
   colourbar**, `Draws per bin` on the log10 `cool` scale of the hexbins; a parameter drawn as points has none.
 
