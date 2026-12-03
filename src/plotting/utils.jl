@@ -1767,3 +1767,7 @@ function _angle_units!(axes::AbstractVector; dims = :y, label)
     end
     return _angle_units!(entries...)
 end
+
+# Legend name of an RV instrument: the Gaia RVS epoch RVs are keyed `GAIA_RVS`
+# in the data; legends call them "Gaia RVS". Other instrument keys are shown as given.
+_inst_display(ins) = String(ins) == "GAIA_RVS" ? "Gaia RVS" : String(ins)

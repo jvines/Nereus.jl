@@ -215,17 +215,20 @@ lines bury neither a sub-mas orbit nor Gaia's abscissae nor the sense of motion.
 EVERY sky panel of both figures comes through here. That is the point: an
 abscissa looks the same wherever it is drawn.
 """
-# Legend entry for a mission's sky points: the points are transit means formed
-# for the plot; say so, with how many records the fit used, so an unbinned fit
-# is not read as a binned one.
+# Legend entry for a mission's sky points: "Hipparcos IAD", "Gaia epoch astrometry".
 function _am_iad_label(S, m)
-    n_pt = count(==(m), S.np.inst)
-    "$(S.names[m]) IAD ($(n_pt))"
+    nm = S.names[m]
+    startswith(nm, "Gaia") ? replace(nm, "Gaia" => "Gaia epoch astrometry"; count = 1) : "$(nm) IAD"
 end
 
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                        linewidth::Real = 2.5)
     order = sort(collect(insts); by = m -> S.med_σ[m], rev = true)
+    # Error bars longer than a fifth of the orbit (Hipparcos on a mas-scale orbit)
+    # are clipped to that length so they do not swamp the orbit; the fit used the
+    # full errors.
+    span = max(maximum(S.x_t) - minimum(S.x_t), maximum(S.y_t) - minimum(S.y_t))
+    h_max = 0.2 * span
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
@@ -233,7 +236,8 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         bar = Point2f[]
         for g in sel
             push!(con, Point2f(S.xm[g], S.ym[g]), Point2f(S.xn[g], S.yn[g]))
-            dx, dy = S.np.σ[g] * S.np.ux[g], S.np.σ[g] * S.np.uy[g]
+            h = min(S.np.σ[g], h_max)
+            dx, dy = h * S.np.ux[g], h * S.np.uy[g]
             push!(bar, Point2f(S.xn[g] - dx, S.yn[g] - dy),
                        Point2f(S.xn[g] + dx, S.yn[g] + dy))
         end

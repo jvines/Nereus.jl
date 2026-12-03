@@ -474,7 +474,7 @@ function plot_orbit_skyplane(chains, params, data;
                               marker = sky_inst_marker(i),
                               markersize = 11,
                               strokewidth = 1.0, strokecolor = :black,
-                              label = ins)
+                              label = _inst_display(ins))
                 end
                 Colorbar(ga[1, 2]; colormap = NEREUS_CMAP,
                           limits = (0, t_max - t_min),
@@ -1100,7 +1100,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
                       marker = inst_marker(i), markersize = 12,
                       strokewidth = 0.8,
                       strokecolor = (:black, 0.4),
-                      label = ins)
+                      label = _inst_display(ins))
         end
 
         # Best-fit Keplerian curve (smooth, on-ridge by construction)

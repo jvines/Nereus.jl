@@ -120,14 +120,15 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         @test loose.σ[g] ≈ 0.08 / sqrt(9)
     end
 
-    @testset "default draws every IAD record, legend gives the count" begin
+    @testset "default draws every IAD record; legend names the data" begin
         target, _, chains = _two_mission_target()
         S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
         for m in 1:2
             @test count(==(m), S.np.inst) == count(==(m), S.iad.inst)
             lab = Nereus._am_iad_label(S, m)
             @test !occursin("binned", lab)
-            @test occursin("($(count(==(m), S.iad.inst)))", lab)
+            @test !occursin("(", lab)
+            @test lab in ("Hipparcos IAD", "Gaia epoch astrometry")
         end
     end
 
@@ -136,8 +137,7 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1;
                                            normal_point_gap = 0.01, psi_tol = 0.02)
         n_rec = count(==(1), S.iad.inst)
-         count(==(1), S.np.inst) < n_rec
-         occursin("($(count(==(1), S.np.inst)))", Nereus._am_iad_label(S, 1))
+        @test count(==(1), S.np.inst) < n_rec
         # the phase folds bin only on request
         for f in (Nereus.plot_rv_phasefold, Nereus.plot_pm_phasefold,
                   Nereus.plot_transit_phasefold, Nereus.plot_rv_phasefold_astrom_sky)
