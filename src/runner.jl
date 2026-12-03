@@ -2850,15 +2850,16 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     # Gaia RVS markers translucent (error bars at half) only when asked for
     (!haskey(plot_kwargs, :gaia_rv_alpha) && _has(out_cfg, :gaia_rv_alpha)) &&
         (plot_kwargs[:gaia_rv_alpha] = _get(out_cfg, :gaia_rv_alpha))
-    # Display binning is OFF by default: every plot draws the data it fitted.
-    # `output.bin_plots = true` turns it on for every figure that can bin (RV and
-    # transit phase folds, the astrometry sky plots); `output.bin_target` (points
-    # per phase bin) and `output.bin_gap` (astrometry normal-point gap, days)
-    # size the bins. A per-plot `plot_kwargs` entry still wins.
+    # Display binning of the phase folds is OFF by default: every plot draws the
+    # data it fitted. `output.bin_plots = true` turns it on for the RV and transit
+    # phase folds; `output.bin_target` (points per phase bin) sizes the bins. The
+    # epoch-astrometry figures always draw one line per Gaia FoV transit and per
+    # Hipparcos orbit (`IAD_NORMAL_POINT_GAP`); `output.bin_gap` (days) sets that
+    # gap, 0 draws every abscissa. A per-plot `plot_kwargs` entry still wins.
+    (!haskey(plot_kwargs, :normal_point_gap) && _has(out_cfg, :bin_gap)) &&
+        (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap)))
     if Bool(_get(out_cfg, :bin_plots; default = false))
         haskey(plot_kwargs, :bin) || (plot_kwargs[:bin] = true)
-        haskey(plot_kwargs, :normal_point_gap) ||
-            (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap; default = 0.01)))
         bt = _get(out_cfg, :bin_target; default = nothing)
         (bt === nothing || haskey(plot_kwargs, :bin_target)) || (plot_kwargs[:bin_target] = Int(bt))
     end

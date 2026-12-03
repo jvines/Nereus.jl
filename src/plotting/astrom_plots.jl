@@ -1655,6 +1655,12 @@ end
 # 9. Epoch astrometry on the sky — abscissae along their scan axes
 # =====================================================================
 
+# Default normal-point gap (days) of the epoch-astrometry figures: one line per
+# Gaia field-of-view transit (its 8-9 CCDs within ~40 s; the next transit is
+# 106.5 min later) and per Hipparcos satellite orbit. `normal_point_gap = 0`
+# draws every abscissa.
+const IAD_NORMAL_POINT_GAP = 0.01
+
 """
     _iad_normal_points(iad, e, gap; psi_tol=1e-3) -> NamedTuple
 

@@ -18,6 +18,19 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (plots)
 
+- **The epoch-astrometry figures draw one line per Gaia field-of-view transit by default, as documented.**
+  `plot_astrometry_model`, `plot_epoch_astrometry_orbit` and `rv_phasefold_astrom_sky` defaulted to
+  `normal_point_gap = 0`, which merges nothing: every Gaia CCD was its own line (584 for HIP 107122, framed on
+  ±0.5 mas of CCD scatter around a 21 µas orbit). The default is now `IAD_NORMAL_POINT_GAP` = 0.01 d with
+  `psi_tol` = 0.02 rad: Gaia's 8-9 CCDs of a transit become one line, Hipparcos keeps one per satellite orbit, and
+  the O−C panels still show every abscissa in grey under the binned ones. `normal_point_gap = 0` (or
+  `output.bin_gap = 0`) draws every CCD. `output.bin_gap` now sets the gap whether or not `bin_plots` is on.
+  With Gaia as the zoom mission, panel (b) and the `_gaia` variant of `rv_phasefold_astrom_sky` are framed on
+  the orbit like panel (a), not on Gaia's CCD scatter.
+- **With Gaia epoch astrometry in the fit, the sky panel never cuts the model orbit.** The frame follows the orbit as
+  in a Gaia-only fit (the orbit square, or the frame of the Gaia centres when that is tighter); a Gaia frame that
+  would cut part of the orbit is widened so the whole orbit and the barycentre are in view with 5 % of its extent to
+  spare.
 - **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
   (and so of `rv_phasefold_astrom_sky`) is the max-lp draw of the credible region, the model the points are de-trended
   with and the residuals are computed against (it was the pointwise median of the draws, which is no model); phase 0
