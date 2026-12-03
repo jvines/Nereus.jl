@@ -102,6 +102,17 @@ end
         curves = filter(p -> p isa Nereus.Makie.Lines, ax.scene.plots)
         @test length(curves) == 2
         @test all(p -> any(q -> isnan(q[2]), p[1][]), curves)
+        # Each conditional quantile spans its WHOLE period bin, including an
+        # isolated bin beside a missing bin. Centre-only lines lose that bin.
+        for curve in curves
+            xy = curve[1][]
+            limits = curve.label[] == "99.7% upper limit" ? res.M_limit_997 : res.M_limit_95
+            @test [xy[1][1], xy[2][1]] ≈ res.P_edges[1:2] rtol = 1e-6
+            @test [xy[1][2], xy[2][2]] ≈ fill(limits[1], 2) rtol = 1e-6
+            @test isnan(xy[3][2])
+            @test all(q -> isnan(q[2]), xy[4:6])
+            @test [xy[7][1], xy[8][1]] ≈ res.P_edges[3:4] rtol = 1e-6
+        end
         path = joinpath(dir, "limits.nc")
         save_detection_limits(path, res)
         NCDataset(path) do ds

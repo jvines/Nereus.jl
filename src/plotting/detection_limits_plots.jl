@@ -115,19 +115,29 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
             alpha = 0.22, markersize = 3, strokewidth = 0,
             label = "Posterior samples")
     end
-    curve95 = [valid95[i] ? res.M_limit_95[i] : NaN for i in eachindex(valid95)]
-    curve997 = [valid997[i] ? res.M_limit_997[i] : NaN for i in eachindex(valid997)]
+    # A conditional quantile applies throughout its period bin. Give each
+    # bin both edges and a NaN separator so isolated bins remain visible and
+    # missing bins never acquire an interpolated boundary or excluded region.
+    P_steps, curve95, curve997 = Float64[], Float64[], Float64[]
+    for i in eachindex(valid95)
+        append!(P_steps, (res.P_edges[i], res.P_edges[i+1], NaN))
+        v95 = valid95[i] ? res.M_limit_95[i] : NaN
+        v997 = valid997[i] ? res.M_limit_997[i] : NaN
+        append!(curve95, (v95, v95, NaN))
+        append!(curve997, (v997, v997, NaN))
+    end
     if shade && any(valid997)
-        band!(ax, res.P_centers, curve997, fill(hi, length(curve997));
+        band!(ax, P_steps, curve997, fill(hi, length(curve997));
               color = (colors[end], 0.12), label = "Excluded (99.7% credible)")
     end
-    lines!(ax, res.P_centers, curve997; color = colors[end], linewidth = 2.5,
+    lines!(ax, P_steps, curve997; color = colors[end], linewidth = 2.5,
            label = "99.7% upper limit")
-    lines!(ax, res.P_centers, curve95; color = colors[2], linewidth = 2.0,
+    lines!(ax, P_steps, curve95; color = colors[2], linewidth = 2.0,
            linestyle = :dash, label = "95% upper limit")
     ylims!(ax, lo, hi)
     xlims!(ax, first(res.P_edges), last(res.P_edges))
-    axislegend(ax; position = :lt, labelsize = 15)
+    Legend(fig[0, 1], ax; orientation = :horizontal, nbanks = 2,
+           framevisible = false, labelsize = 13, tellwidth = false)
     filename === nothing || _save_plot(filename, fig; save_pdf)
     return fig
 end
