@@ -11,6 +11,12 @@ git history (`git log --first-parent develop`).
   (`GAIA_RV_INSTRUMENT`), which fetches them; it was `GAIA_RVS`. A `gaia_dr4` block's `rv_instrument` still
   renames it. The RV plots leave `Gaia` out of their y-limits by default.
 
+### Changed (plots)
+
+- RV plots draw no edge triangles for off-scale points: points outside the y-limits are not drawn.
+- With Gaia astrometry in the fit, the sky frame follows the orbit and is bounded by the Gaia data only, as in a
+  Gaia-only fit.
+
 ### Added (plots)
 
 - **`rv_phasefold_astrom_sky`**: per astrometric companion, the RV phase fold (`plot_rv_phasefold`: other signals
