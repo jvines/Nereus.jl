@@ -843,12 +843,12 @@ k1quad_v3, k2_v3, k1_ast_v5 of the same star):
 - `evidence_se_max = 1.0` nat — the largest error of a quotable evidence
   estimate (bridge, nested, the tempered stack). Trapped: bridge ±4.3, ±4.7,
   ±23; healthy ≤ ±0.7.
-- `evidence_disagree_min = 3.0` nats and `evidence_disagree_nsigma = 3.0` — two
+- `evidence_disagree_min = 3.0` (Δln Z) and `evidence_disagree_nsigma = 3.0` — two
   independent estimators (bridge, nested, any tempered one; the four tempered
   variants share one ⟨ln L⟩(β) and are not compared with each other) disagree
   when they differ by more than the larger of the two.
-- `laplace_bridge_max = 20.0` nats — |mode-Laplace − bridge|. Mode-Laplace is a
-  Gaussian at the mode, so some offset is normal (healthy 3-11.5 nats);
+- `laplace_bridge_max = 20.0` (Δln Z) — |mode-Laplace − bridge|. Mode-Laplace is a
+  Gaussian at the mode, so some offset is normal (healthy Δln Z = 3-11.5);
   trapped: 30, 72, 160.
 - `jitter_err_ratio_max = 30.0` — an instrument's median added jitter over its
   median formal error. Trapped: HIRES 109/1.1 ≈ 100, 279/1.1 ≈ 250; right
@@ -1011,7 +1011,7 @@ function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
     details = Pair{String, Float64}[]
     for (k, (_, se)) in est
         if isfinite(se) && se > evidence_se_max
-            push!(problems, "$k ln Z error ±$(_r3(se)) nats (> $(evidence_se_max))")
+            push!(problems, "$k ln Z error ±$(_r3(se)) (> $(evidence_se_max))")
             push!(details, "$(k)_se" => se)
         end
     end
@@ -1022,7 +1022,7 @@ function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
         tol = max(evidence_disagree_min, evidence_disagree_nsigma * s)
         d = za - zb
         if abs(d) > tol
-            push!(problems, "$ka and $kb disagree by $(_r3(abs(d))) nats " *
+            push!(problems, "$ka and $kb disagree by Δln Z = $(_r3(abs(d))) " *
                   "(tolerance $(_r3(tol)))")
             push!(details, "$(ka)_minus_$(kb)" => d)
         end
@@ -1032,7 +1032,7 @@ function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
     if ml isa Real && isfinite(ml) && br !== nothing
         d = Float64(ml) - br[1]
         if abs(d) > laplace_bridge_max
-            push!(problems, "mode-Laplace sits $(_r3(d)) nats from bridge " *
+            push!(problems, "mode-Laplace sits Δln Z = $(_r3(d)) from bridge " *
                   "(|Δ| > $(laplace_bridge_max))")
             push!(details, "laplace_minus_bridge" => d)
         end
