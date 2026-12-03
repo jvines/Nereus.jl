@@ -361,7 +361,7 @@ end
 
 # Schema-known string sets. Kept inline (no dependency on later constants)
 # so the validator can run before the rest of the module is fully built.
-const _KNOWN_PLANET_MODES   = ("RV_ONLY", "PM_ONLY", "RVPM", "RVAS",
+const _KNOWN_PLANET_MODES   = ("RV_ONLY", "PM_ONLY", "RVPM", "RVAS", "AS_ONLY",
                                 "RVPMAS", "RVPM_RM", "RVPMAS_RM",
                                 "RVPM_TTV", "RVPMAS_TTV",
                                 "RVPM_RM_TTV", "PM_TTV",
@@ -1806,7 +1806,7 @@ const _GEOM_PARAM = Dict("b_rr" => :b_rr, "b_r" => :b_r)
 const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman)
 const _PLANET_MODES = Dict(
     "RV_ONLY" => RV_ONLY, "PM_ONLY" => PM_ONLY,
-    "RVPM" => RVPM, "RVAS" => RVAS, "RVPMAS" => RVPMAS,
+    "RVPM" => RVPM, "RVAS" => RVAS, "AS_ONLY" => AS_ONLY, "RVPMAS" => RVPMAS,
     "RVPM_RM" => RVPM_RM, "RVPMAS_RM" => RVPMAS_RM,
     "RVPM_TTV" => RVPM_TTV, "RVPMAS_TTV" => RVPMAS_TTV,
     "RVPM_RM_TTV" => RVPM_RM_TTV, "PM_TTV" => PM_TTV,
@@ -1831,6 +1831,7 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
     modes_str = String.(_get(mdl, :planet_modes;
                               default = fill("RV_ONLY", max_k)))
     pm = PlanetDataSources[_PLANET_MODES[m] for m in modes_str]
+    require_as_only_data(pm, data)
 
     par = _get(mdl, :parametrization; default = Dict())
     # `time`, when absent, is ParametrizationConfig's default `:auto`, as in
@@ -3110,6 +3111,7 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
         n_rv(data) > 0 || return nothing
         return _per_planet("rv_phasefold", "models/RV_phasefold_K*.png", out_dir,
                            params.config.max_kplanet) do k
+            has_rv(params.config.planet_modes[k]) || return nothing
             plot_rv_phasefold(chains, params, data; planet = k, output = out_dir,
                 _kw_for(plot_rv_phasefold, kw; except = (:output, :filename, :planet))...)
         end
@@ -3180,6 +3182,7 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
         (n_rv(data) > 0 && data.iad !== nothing) || return nothing
         return _per_planet(name, "models/rv_phasefold_astrom_sky_K*.png", out_dir,
                            params.config.max_kplanet) do k
+            has_rv(params.config.planet_modes[k]) || return nothing
             plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx = k,
                 output = out_dir,
                 _kw_for(plot_rv_phasefold_astrom_sky, kw; except = (:output, :filename, :planet_idx))...)

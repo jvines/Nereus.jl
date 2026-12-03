@@ -41,7 +41,7 @@ function plot_trace(chains, params;
             samp_arr = _iter_chain_view(chains, sym)   # (n_iter, n_chain), in place
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1];
-                        xlabel="Iteration", ylabel=name)
+                        xlabel="Iteration", ylabel=_param_display_name(name, params))
             # Multi-chain: separate thin lines so the eye can spot stuck
             # walkers / mode-hopping, in ONE plot object. CairoMakie's vector
             # exporter allocates an axis-sized raster per rasterized object;
@@ -115,7 +115,7 @@ function plot_histograms(chains, params;
                 continue
             end
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=name, ylabel="Density")
+            ax = Axis(fig[1, 1]; xlabel=_param_display_name(name, params), ylabel="Density")
 
             hist!(ax, samp; bins=n_bins, normalization=:pdf,
                    color=(NEREUS_COLORS.hist_face, HIST_ALPHA),
@@ -229,7 +229,7 @@ function plot_posteriors(chains, params;
 
             # Full posterior
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=name, ylabel="Posterior")
+            ax = Axis(fig[1, 1]; xlabel=_param_display_name(name, params), ylabel="Posterior")
             _lnp_density!(ax, samp, lp; cbar = fig[1, 2])
             _keep_fig!(figs, name, fig)
             if output !== nothing
@@ -242,7 +242,7 @@ function plot_posteriors(chains, params;
             cherry_mask = (lp_max .- lp) .< 2 * log(150)
             if count(cherry_mask) > 10
                 fig2 = Figure(; size=figsize)
-                ax2 = Axis(fig2[1, 1]; xlabel=name, ylabel="Posterior")
+                ax2 = Axis(fig2[1, 1]; xlabel=_param_display_name(name, params), ylabel="Posterior")
                 _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask]; cbar = fig2[1, 2])
                 if output !== nothing
                     _save_plot(joinpath(output, "posteriors",

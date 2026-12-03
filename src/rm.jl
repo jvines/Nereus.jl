@@ -293,7 +293,7 @@ function _decode_rm_state(theta::Theta{T}, p_idx,
     j = 0
     for k in p_idx
         block = layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(modes[k]) || continue
         j += 1
         has_any_rm(modes[k]) && (n_rm += 1)
     end
@@ -317,7 +317,7 @@ function _decode_rm_state(theta::Theta{T}, p_idx,
     j = 0
     for k in p_idx
         block = layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(modes[k]) || continue
         j += 1
         has_any_rm(modes[k]) || continue
         r += 1

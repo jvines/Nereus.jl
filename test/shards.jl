@@ -67,6 +67,8 @@ const TEST_UNITS = [
     # reflex vs relative sky orbit and its unit. Estimated (2026-12-02).
     (name = "astrometry/test_skyplane_reflex_units.jl", seconds = 40, files = ["astrometry/test_skyplane_reflex_units.jl"]),
     (name = "astrometry/test_companion_light.jl", seconds = 40, files = ["astrometry/test_companion_light.jl"]),
+    # Exact mode parity plus a small epoch-only MAP recovery; estimated.
+    (name = "astrometry/test_as_only.jl", seconds = 40, files = ["astrometry/test_as_only.jl"]),
     (name = "astrometry/test_hgca_residual_plot.jl", seconds = 52, files = ["astrometry/test_hgca_residual_plot.jl"]),
     (name = "astrometry/test_pm_anomaly_gaia_releases.jl", seconds = 48, files = ["astrometry/test_pm_anomaly_gaia_releases.jl"]),
     (name = "astrometry/test_astrometry_model_plot.jl", seconds = 51, files = ["astrometry/test_astrometry_model_plot.jl"]),

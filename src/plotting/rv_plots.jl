@@ -604,6 +604,7 @@ function plot_rv_phasefold(chains, params, data;
                             bin_target::Int=12,
                             gaia_rv_alpha=nothing,
                             _into=nothing)
+    has_rv(params.config.planet_modes[planet]) || return nothing
     inst_palette = _inst_palette(inst_palette)
     color_by = Symbol(color_by)   # a job config passes a String
     color_by in (:instrument, :bjd) || throw(ArgumentError(

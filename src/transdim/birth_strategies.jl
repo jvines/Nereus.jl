@@ -240,7 +240,7 @@ function _compute_rv_residuals(theta::Theta, data::Data; exclude = ())
     for k in planet_indices(theta)
         k in exclude && continue
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         P = Float64(planet_P(theta, k))
         # SB2 binary: subtract BOTH channels (K_A on comp 1, −K_B on comp 2)
         # via _comp_rv so the informed-birth residual is whitened of the

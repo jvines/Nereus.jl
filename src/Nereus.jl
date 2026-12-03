@@ -237,7 +237,7 @@ export
     CompanionLight, resolve_companion_light, companion_beta, companion_dG,
     ms_abs_G, light_fraction, photocentre_mass,
     PlanetDataSources, has_rv, has_pm, has_as, has_rm, has_ttv,
-    RV_ONLY, PM_ONLY, RVPM, RVAS, RVPMAS, RVPM_RM, RVPMAS_RM,
+    RV_ONLY, PM_ONLY, RVPM, RVAS, AS_ONLY, RVPMAS, RVPM_RM, RVPMAS_RM,
     RVPM_TTV, RVPMAS_TTV, RVPM_RM_TTV, PM_TTV,
     RVPM_TTV_NB, RVPMAS_TTV_NB,
     RVPM_RM_R, RVPMAS_RM_R,

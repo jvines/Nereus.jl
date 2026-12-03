@@ -222,7 +222,7 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
             K_knee  = min(100.0, K_upper / 2)
             dic["K_A_k$k"] = ModJeffreysPrior(K_knee, K_upper)
             dic["K_B_k$k"] = ModJeffreysPrior(K_knee, K_upper)
-        elseif RV_SOURCE in modes
+        elseif RV_SOURCE in modes || modes == AS_ONLY
             if parametrization.mass === :K_driven
                 K_upper = max(3 * rv_scatter, 200.0)
                 dic["K_k$k"] = ModJeffreysPrior(min(100.0, K_upper / 2), K_upper)

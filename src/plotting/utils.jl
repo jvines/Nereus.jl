@@ -797,14 +797,14 @@ function compute_rv_model_on_grid(theta, data, t_grid;
     p_idx = planet_indices(theta)
     n_rv = 0
     for k in p_idx
-        has_K(theta.params.layout.planet_blocks[k]) && (n_rv += 1)
+        has_rv(theta.params.config.planet_modes[k]) && (n_rv += 1)
     end
 
     Ps = Float64[]; Ks = Float64[]; cBs = Float64[]; es = Float64[]
     ws = Float64[]; Tps = Float64[]
     for k in p_idx
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         P = planet_P(theta, k)
         if block isa SB2Block
             K = planet_K_A(theta, k); cB = -planet_K_B(theta, k)
@@ -875,7 +875,7 @@ function _rv_planet_elements(theta, data, planet_k::Int)
     parametrization = theta.params.config.parametrization
     t_ref = data.t_ref
     block = theta.params.layout.planet_blocks[planet_k]
-    has_K(block) || return nothing
+    has_rv(theta.params.config.planet_modes[planet_k]) || return nothing
 
     P = planet_P(theta, planet_k)
     KA, cB = block isa SB2Block ?

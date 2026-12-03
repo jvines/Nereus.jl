@@ -170,6 +170,7 @@ function Params(;
         "ttv_backend must be :ttvfaster or :nbody; got :$ttv_backend"))
 
     modes_vec = Vector{PlanetDataSources}(planet_modes)
+    data === nothing || require_as_only_data(modes_vec, data)
     # N-body TTVs come from the planets' masses, and a planet's mass comes from
     # its RV semi-amplitude: a :TTV_NB planet without :RV (PM_TTV_NB) has mass
     # ratio 0 in the integration, pulls on nothing, and with no RV planet
@@ -289,6 +290,24 @@ function Params(;
                           phot_trend_orders, comp_light)
     layout = _build_layout(config; data=data)
     return Params(config, layout)
+end
+
+# GOST and hip_scans supply scan geometry, not measured absolute astrometry.
+# Relative astrometry alone cannot satisfy an absolute-astrometry-only job.
+# A Gaia catalogue solution is used only jointly with IAD and GOST; without
+# measured IAD it supplies no likelihood term by itself.
+function require_as_only_data(modes, data::Data)
+    ks = findall(==(AS_ONLY), modes)
+    isempty(ks) && return nothing
+    measured = (data.iad !== nothing && n_iad(data.iad) > 0) ||
+               data.hgca !== nothing || data.g23h !== nothing
+    measured || throw(ArgumentError(
+        "AS_ONLY planet(s) $(join(ks, ", ")) require absolute astrometry " *
+        "measurements: Gaia DR4 epoch astrometry, Hipparcos IAD, HGCA, " *
+        "or G23H / DR2–DR3 proper motions. " *
+        "Relative astrometry, a standalone Gaia catalogue, and scan " *
+        "geometry alone are insufficient."))
+    return nothing
 end
 
 """
