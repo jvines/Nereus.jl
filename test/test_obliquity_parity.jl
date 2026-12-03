@@ -14,6 +14,8 @@
 # prior on the per-night offsets (improper), where the paper states U(μ ± s).
 # The target carries the paper's prior, so C there includes -log(2s) per night
 # and the target rejects offsets outside it.
+# These reference models use log-uniform jitters. Select those explicitly;
+# the framework's half-Cauchy defaults are tested in test_halfcauchy.jl.
 using Test
 using Nereus
 using Nereus: Theta, log_prior, rv_log_likelihood, tomogram_log_likelihood,
@@ -30,10 +32,15 @@ const OP_TOL = 1e-9
 op_params(rm, tomo; vel = false, shared = false) = begin
     d, names = obliquity_data(rm; tomo_nights = tomo)
     b, a = vel ? (OS_ARS[1] * cos(OS_INC), OS_ARS[1]) : (OS_B, OS_ARS)
+    priors = Dict{String,PriorSpec}(
+        "sigma_$name" => LogUniformPrior(0.1, 10^3.5) for name in names)
+    for night in tomo
+        priors["tomo_jit_$(night.tag)"] = LogUniformPrior(1e-6, 1.0)
+    end
     p = obliquity_params(d, names; P = OS_P, Tc = OS_TC0, b = b, a_Rs = a,
         rr = OS_RR, vsini = OS_VSINI_MS, K = isempty(rm) ? nothing : OS_K,
         sigma0 = isempty(rm) ? nothing : rm, beta_p_floor = 2000.0,
-        occultation = :point, ld = (OS_U1, OS_U2), shared_alpha = shared)
+        occultation = :point, ld = (OS_U1, OS_U2), shared_alpha = shared, priors = priors)
     return d, names, p
 end
 
