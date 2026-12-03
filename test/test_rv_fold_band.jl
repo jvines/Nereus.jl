@@ -233,17 +233,17 @@ end
         rng = MersenneTwister(21)
         n = 80
         t = sort(2_457_000.0 .+ 3000 .* rand(rng, n))
-        inst = [i <= 20 ? 3 : (isodd(i) ? 1 : 2) for i in 1:n]          # 3 = Gaia
+        inst = [i <= 20 ? 3 : (isodd(i) ? 1 : 2) for i in 1:n]          # 3 = Gaia, under a name the default exclusion does not know
         err = [i == 3 ? 60.0 : 1.5 for i in inst]
         err[25] = 40.0                                                   # one wild HARPS point
         data = Data(; t_rv = t, rv = zeros(n), rv_err = err, rv_inst = inst)
         params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
                         planet_modes = [RV_ONLY],
-                        instruments = InstrumentConfig(rv = ["HARPS", "ESPRESSO", "Gaia"]),
+                        instruments = InstrumentConfig(rv = ["HARPS", "ESPRESSO", "GaiaDR4"]),
                         data = data, M_s = 1.0)
         v = Dict("P_k1" => 0.79, "K_k1" => 20.0, "sesinw_k1" => 0.0, "secosw_k1" => 0.0,
-                 "Mo_k1" => 0.3, "gamma_HARPS" => 0.0, "gamma_ESPRESSO" => 0.0, "gamma_Gaia" => 0.0,
-                 "sigma_HARPS" => 0.5, "sigma_ESPRESSO" => 0.5, "sigma_Gaia" => 0.5)
+                 "Mo_k1" => 0.3, "gamma_HARPS" => 0.0, "gamma_ESPRESSO" => 0.0, "gamma_GaiaDR4" => 0.0,
+                 "sigma_HARPS" => 0.5, "sigma_ESPRESSO" => 0.5, "sigma_GaiaDR4" => 0.5)
         θ = Theta{Float64}(params)
         for (k, x) in v
             set_param!(θ, k, x)
@@ -274,6 +274,6 @@ end
         @test rhi <= 20
         # every point is drawn as itself; nothing stands in at the edges
         @test sum(length(p[1][]) for p in ax.scene.plots if p isa _FMk.Scatter) == n
-        @test Nereus._precise_points(err, inst) == [j != 25 for j in 1:n]
+        @test Nereus._precise_points(err, inst) == precise
     end
 end

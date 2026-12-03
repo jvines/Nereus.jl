@@ -275,7 +275,8 @@ function plot_rv_timeseries(chains, params, data;
 
         # Y-frame from the data: the points of the instruments that set the
         # limits (not the Gaia RVS epoch RVs by default) with their error bars,
-        # less any point whose error is over 3x its instrument's median (one
+        # and only instruments within 10x the best median error, less any point
+        # whose error is over 3x its instrument's median (one
         # wild point must not flatten the series), and the model curves drawn;
         # the residual panel likewise. Points outside are clipped, unmarked.
         # `robust_ylim` keeps the zoom that keeps single-instrument outliers
@@ -316,24 +317,28 @@ function _ts_model_line!(ax, x, y, col; linewidth = RV_TS_MODEL_LW, kw...)
 end
 
 """
-    _precise_points(err, inst; factor = 3) -> Vector{Bool}
+    _precise_points(err, inst; factor = 3, inst_factor = 10) -> Vector{Bool}
 
-The points whose error is at most `factor` times the median error of their own
-instrument: the ones that set an RV time series' y-limits. A single point with
-a huge error bar (a bad night, a low-S/N spectrum) left out; a whole imprecise
-instrument kept.
+The points that set an RV time series' y-limits: those of an instrument whose
+median error is at most `inst_factor` times that of the most precise
+instrument (the Gaia RVS epochs, ~100x HARPS, whatever their name in the
+config), less any point whose error is over `factor` times its own
+instrument's median (a bad night, a low-S/N spectrum).
 """
 function _precise_points(err::AbstractVector{<:Real}, inst::AbstractVector{<:Integer};
-                         factor::Real = 3)
-    out = trues(length(err))
+                         factor::Real = 3, inst_factor::Real = 10)
+    out = falses(length(err))
+    med = Dict{Int, Float64}()
     for i in unique(inst)
-        m = findall(==(i), inst)
-        e = [abs(err[j]) for j in m if isfinite(err[j])]
-        isempty(e) && continue
-        lim = factor * median(e)
-        for j in m
-            out[j] = isfinite(err[j]) && abs(err[j]) <= lim
-        end
+        e = [abs(err[j]) for j in eachindex(err) if inst[j] == i && isfinite(err[j])]
+        isempty(e) || (med[i] = median(e))
+    end
+    isempty(med) && return out
+    best = minimum(values(med))
+    for (j, i) in enumerate(inst)
+        haskey(med, i) || continue
+        med[i] <= inst_factor * max(best, eps()) || continue
+        out[j] = isfinite(err[j]) && abs(err[j]) <= factor * med[i]
     end
     return out
 end

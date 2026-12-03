@@ -359,7 +359,7 @@ end
 """RV instruments left out of the y-limits of the RV plots unless asked for:
 the Gaia DR4 epoch RVs (errors ~150 m/s, scatter of hundreds) would set the
 scale of a fit whose planets are tens of m/s."""
-const DEFAULT_YLIM_EXCLUDE = (GAIA_RV_INSTRUMENT,)
+const DEFAULT_YLIM_EXCLUDE = (GAIA_RV_INSTRUMENT, "GAIA_RVS")
 
 # Instrument index for a name (case-insensitive) or an index; 0 when unknown.
 function _rv_inst_index(names, x)
