@@ -46,6 +46,8 @@ const _SCI_UNITS = Dict{String, Tuple{String, Bool}}(
     "inc" => ("deg", true),       "i" => ("deg", true),
     "plx" => ("mas", false),      # parallax, sampled directly in astrometry
     "M_sec" => ("M_sun", false),  # companion mass, sampled in astrometry
+    # light of a single-lined companion when sampled (`CompanionLight`)
+    "beta_G" => ("", false),      "dG" => ("mag", false),
     # The fitted stellar density is SAMPLED IN SOLAR UNITS, ρ★/ρ☉ = (M/M☉)/(R/R☉)³
     # (`rho_s_to_a_Rs`), and was labelled g/cm3: a 0.532 ρ☉ star (0.750 g/cm³)
     # was published as 0.532 g/cm³, 29% low. No conversion here, because the
@@ -450,6 +452,8 @@ const _DERIVED_UNITS = Dict{String, String}(
     "P_days" => "d",        "K" => "m/s",
     "a_mas" => "mas",       "alpha_star_uas" => "μas",
     "alpha_rel" => "mas",   "alpha_star" => "mas",
+    # luminous single-lined companion: light fraction and ΔG in G, photocentre orbit
+    "beta_G" => "",         "dG" => "mag",        "alpha_phot" => "mas",
     "a_star_sini" => "AU",  "alpha_star_sini" => "mas",
     # transit-geometry observables (see compute_derived)
     "T14" => "hr",          "T23" => "hr",
@@ -733,6 +737,7 @@ function _texsym(name::AbstractString)
                    "S_earth"=>"S", "S_Wm2"=>"S", "P_yr"=>"P", "P_days"=>"P",
                    "a_mas"=>"a", "alpha_star_uas"=>"\\alpha_\\star",
                    "alpha_rel"=>"\\alpha_{\\rm rel}", "alpha_star"=>"\\alpha_\\star",
+                   "beta_G"=>"\\beta_G", "dG"=>"\\Delta G", "alpha_phot"=>"\\alpha_{\\rm phot}",
                    "a_star_sini"=>"a_\\star\\sin i", "alpha_star_sini"=>"\\alpha_\\star\\sin i",
                    "rho_circ"=>"\\rho_{\\rm circ}", "eta"=>"\\eta",
                    "Tsec"=>"T_{\\rm sec}", "g_p"=>"g_p", "mass_ratio"=>"M_p/M_\\star",

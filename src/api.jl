@@ -223,6 +223,9 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                       sharing = nothing, transdim_noise = false,
                       ttv_n_transits = nothing, ttv_epochs = nothing,
                       ttv_backend = nothing,
+                      # Light of each single-lined astrometric companion in the
+                      # photocentre (`CompanionLight`); `nothing`: `:ms`.
+                      companion_light = nothing,
                       # Per-planet data-source modes (a job config's
                       # `model.planet_modes`), the noise menu block and the
                       # collector for the menu it builds (see `build_target`).
@@ -525,6 +528,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
     ttv_epochs === nothing || (kw[:ttv_epochs] =
         Dict{Int,Vector{Int}}(_ttv_planet_key(k) => Int.(collect(v)) for (k, v) in pairs(ttv_epochs)))
     ttv_backend === nothing || (kw[:ttv_backend] = Symbol(ttv_backend))
+    companion_light === nothing || (kw[:companion_light] = companion_light)
     M_pri === nothing || (kw[:M_pri] = M_pri)
     isnan(M_s) || (kw[:M_s] = M_s)
     return build_target(; kw...)
@@ -1417,7 +1421,8 @@ const _CFG_STAR_KW  = (:M_s, :R_s, :T_eff, :J_mag, :K_mag, :Ab,
                        :sigma_M_s, :sigma_R_s, :sigma_T_eff,
                        :distance_pc, :trend_sep_arcsec, :separation_epoch,
                        :gaia_id, :name, :hip_id, :ra_deg, :dec_deg, :photometry_offline)
-const _CFG_MODEL_KW = (:stability, :phot_trend_order, :sharing, :ttv_backend)
+const _CFG_MODEL_KW = (:stability, :phot_trend_order, :sharing, :ttv_backend,
+                       :companion_light)
 
 # The noise, planet-mode and indicator options of a job config, given as
 # keywords. `noise_models` is the config's `noise_models` list (dicts), which is
@@ -1640,7 +1645,7 @@ end
 # keyword of the same meaning; a block this route has no place for is an error.
 const _OVR_MODEL_KEYS = (:stability, :trend_order, :phot_trend_order, :sharing,
                          :ttv_backend, :ttv_n_transits, :ttv_epochs,
-                         :planet_modes, :transdim_noise, :external_priors)
+                         :planet_modes, :transdim_noise, :external_priors, :companion_light)
 function _apply_target_overrides(co, kwargs, f::AbstractString)
     co === nothing && return (; pairs(kwargs)...)
     co isa AbstractDict || throw(ArgumentError(

@@ -55,6 +55,17 @@ its signal is present only in the primary's lines. `BINARY` adds
 SB2 example in [Worked examples](examples.md) and the derived masses in
 [Diagnostics](diagnostics.md).
 
+A **single-lined** astrometric companion (`RVAS`, `RVPMAS`, …) that is a star
+shifts the photocentre: absolute astrometry sees an orbit `a_rel (B − β)`, with
+`B = M_sec/(M_pri+M_sec)` and `β = L_sec/(L_pri+L_sec)` in Gaia G, while the RV
+follows the primary on `a_rel B`. `companion_light` (`Params`, `build_target`,
+`model.companion_light` in a job) sets β per companion: `:ms` (default; main-
+sequence light in G from the sampled masses via the Pecaut & Mamajek dwarf
+sequence, β = 0 below 0.08 M☉ so planets and brown dwarfs are unchanged),
+`:dark` (β = 0), a fixed β or ΔG, or a sampled `beta_G_k<k>` / `dG_k<k>`. The RV
+and the relative astrometry of the companion are never scaled; Hipparcos Hp is
+taken equal to G. See `CompanionLight` and docs/JOB_CONFIG.md.
+
 You can also build custom combinations directly:
 
 ```julia

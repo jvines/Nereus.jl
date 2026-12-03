@@ -590,6 +590,22 @@ function _validate_config(cfg::AbstractDict)
         end
     end
 
+    # ---- model.companion_light ----
+    if _has(cfg, :model) && _has(_get(cfg, :model), :companion_light) &&
+       _has(_get(cfg, :model), :planet_modes)
+        mdl_cl = _get(cfg, :model)
+        modes_cl = [get(_PLANET_MODES, String(m), nothing)
+                    for m in _get(mdl_cl, :planet_modes)]
+        if all(!isnothing, modes_cl)
+            try
+                resolve_companion_light(_get(mdl_cl, :companion_light), modes_cl)
+            catch err
+                err isa Union{ArgumentError, KeyError, MethodError} || rethrow()
+                push!(errs, "model.companion_light: " * sprint(showerror, err))
+            end
+        end
+    end
+
     # ---- noise_models ----
     if _has(cfg, :noise_models)
         for (i, nm) in enumerate(_get(cfg, :noise_models))
@@ -1923,6 +1939,12 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
     end
 
     (menu !== nothing || td_noise) && (p_kw[:transdim_noise] = true)
+
+    # Light of a single-lined astrometric companion in the photocentre
+    # (`CompanionLight`): "ms" (default), "dark", a per-planet list, or
+    # {"k1": "dark" | {"beta": 0.02} | {"dG": 4.3} | {"beta": "free"} | ...}.
+    cl_cfg = _get(mdl, :companion_light; default = nothing)
+    cl_cfg === nothing || (p_kw[:companion_light] = cl_cfg)
 
     params = Params(; p_kw...)
     require_a_Rs_source(params, data)

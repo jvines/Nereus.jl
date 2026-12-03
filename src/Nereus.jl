@@ -69,6 +69,7 @@ include("noise/noise_menu.jl")        # default_noise_menu (needs all noise stru
 include("chain_draws.jl")    # _draws: a parameter's draws in one copy
 include("derived.jl")        # stability + derived quantities (needs constants, transit, model)
 include("astrometry/projection.jl")  # PlanetOrbits-backed sky projection (needs Theta + parameters.jl)
+include("astrometry/companion_light.jl")  # photocentre of a luminous single-lined companion (needs Theta)
 include("astrometry/likelihood.jl")  # rel + HGCA log-likelihoods (needs projection + Theta)
 include("astrometry/loaders.jl")     # FITS / orvara-format loaders for catalogs
 include("astrometry/fetchers.jl")    # ESA bundle + GOST scraper (cached)
@@ -233,6 +234,8 @@ export
     PHYSICAL_BOUNDS, extract_base_name, physical_bounds, validate_physical,
     # Model configuration
     ExternalPrior,
+    CompanionLight, resolve_companion_light, companion_beta, companion_dG,
+    ms_abs_G, light_fraction, photocentre_mass,
     PlanetDataSources, has_rv, has_pm, has_as, has_rm, has_ttv,
     RV_ONLY, PM_ONLY, RVPM, RVAS, RVPMAS, RVPM_RM, RVPMAS_RM,
     RVPM_TTV, RVPMAS_TTV, RVPM_RM_TTV, PM_TTV,

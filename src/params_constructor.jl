@@ -75,6 +75,12 @@ fallback bounds are used.
   `ttv_k<p>_t<I>` holds transit `epochs[I]`, and every unlisted transit has no
   offset. For sparse transit times. `ttv_n_transits = N` is
   `ttv_epochs = 0:N-1`; naming a planet in both is an error.
+- `companion_light` — the light a single-lined astrometric companion adds to the
+  absolute-astrometry photocentre (`CompanionLight`). `nothing` (default):
+  `:ms`, main-sequence light in G derived from the sampled masses above
+  0.08 M☉, dark below, so planets and brown dwarfs are unchanged. Also a mode
+  for every astrometric slot (`:dark`, `"ms"`, …), a vector with one entry per
+  slot, or a dictionary `k => spec`; see `resolve_companion_light`.
 
 # Examples
 
@@ -113,6 +119,7 @@ function Params(;
     obliquity::ObliquityConfig = ObliquityConfig(),
     gaia_plx = nothing,
     tt_jitter::Union{Nothing, AbstractVector{<:Integer}} = nothing,
+    companion_light = nothing,
 )
     # `time = :auto` (no anchor given): the anchor the priors name, else the
     # default. Resolved first, so everything below -- and the Params, its
@@ -217,12 +224,15 @@ function Params(;
         parametrization = _with_t_ref_c(parametrization, phic_reference_epoch(data))
     end
 
+    comp_light = resolve_companion_light(companion_light, modes_vec)
+
     # Build config with placeholder priors for default generation
     config = ParamsConfig(max_kplanet, parametrization, modes_vec,
                           instruments, Dict{String, PriorSpec}(),
                           trend_order, phot_trend_order, nm_vec, stability, M_s, R_s,
                           external_priors, sharing, ttv_n_transits,
-                          ttv_backend, obliquity, tt_jit, ttv_ep, phot_trend_orders)
+                          ttv_backend, obliquity, tt_jit, ttv_ep, phot_trend_orders,
+                          comp_light)
 
     # Generate defaults from data (or use generic fallbacks)
     data_for_priors = data !== nothing ? data :
@@ -276,7 +286,7 @@ function Params(;
                           instruments, defaults, trend_order, phot_trend_order, nm_vec,
                           stability, M_s, R_s, external_priors, sharing,
                           ttv_n_transits, ttv_backend, obliquity, tt_jit, ttv_ep,
-                          phot_trend_orders)
+                          phot_trend_orders, comp_light)
     layout = _build_layout(config; data=data)
     return Params(config, layout)
 end
@@ -369,4 +379,81 @@ function _check_time_priors(priors, max_kplanet::Int, t_ref::Real, t_ref_c::Real
             "are on different time bases; give t_ref_c in full BJD_TDB."))
     end
     return nothing
+end
+
+"""
+    resolve_companion_light(spec, planet_modes) -> Vector{CompanionLight}
+
+The per-slot light model (`CompanionLight`) from what a caller gave:
+
+- `nothing` — `default_companion_light(planet_modes)` (`:ms` for every
+  single-lined astrometric slot).
+- one entry — applied to every single-lined astrometric slot.
+- a vector — one entry per slot (length `max_kplanet`).
+- a dictionary `k => entry` (`k` an integer or `"k<k>"`) — the slots listed;
+  the others keep the default.
+
+An entry is a `CompanionLight`, a mode (`:ms`, `"dark"`, `"free_beta"`,
+`"free_dG"`, …), a number (a fixed β), or a dictionary with one of
+`"beta"` (a number, or `"free"`), `"dG"` / `"delta_G"` (a number, or `"free"`),
+`"mode"`, and optionally `"min_mass"` (M☉, for `:ms`). Slots without
+single-lined astrometry are always `:dark`; a non-dark entry for one is an
+error.
+"""
+function resolve_companion_light(spec, planet_modes)
+    modes = collect(planet_modes)
+    out = default_companion_light(modes)
+    eligible(k) = has_as(modes[k]) && !has_sb(modes[k])
+    spec === nothing && return out
+    function setslot!(k, entry)
+        (1 <= k <= length(modes)) || throw(ArgumentError(
+            "companion_light names planet $k, but the model has $(length(modes))"))
+        cl = _companion_light_entry(entry)
+        if !eligible(k)
+            cl.mode === :dark && return
+            throw(ArgumentError(
+                "companion_light for planet $k ($(modes[k])): only a single-lined " *
+                "companion with absolute astrometry has a photocentre to correct " *
+                "(an SB2 BINARY uses f_light)"))
+        end
+        out[k] = cl
+    end
+    if spec isa AbstractDict
+        for (k0, entry) in spec
+            ks = string(k0)
+            k = startswith(ks, "k") ? parse(Int, ks[2:end]) : parse(Int, ks)
+            setslot!(k, entry)
+        end
+    elseif spec isa AbstractVector
+        length(spec) == length(modes) || throw(ArgumentError(
+            "companion_light has $(length(spec)) entries for $(length(modes)) planet(s)"))
+        for (k, entry) in enumerate(spec)
+            entry === nothing || setslot!(k, entry)     # nothing: the default
+        end
+    else
+        for k in eachindex(modes)
+            eligible(k) && setslot!(k, spec)
+        end
+    end
+    return out
+end
+
+_companion_light_entry(c::CompanionLight) = c
+_companion_light_entry(::Nothing) = COMPANION_MS
+_companion_light_entry(s::Symbol) = CompanionLight(s)
+_companion_light_entry(s::AbstractString) = CompanionLight(Symbol(s))
+_companion_light_entry(x::Real) = CompanionLight(:beta; value = x)
+function _companion_light_entry(d::AbstractDict)
+    g(key) = haskey(d, key) ? d[key] : haskey(d, Symbol(key)) ? d[Symbol(key)] : nothing
+    min_mass = something(g("min_mass"), COMPANION_LIGHT_MIN_MASS)
+    beta, dG, mode = g("beta"), something(g("dG"), g("delta_G"), Some(nothing)), g("mode")
+    count(!isnothing, (beta, dG, mode)) == 1 || throw(ArgumentError(
+        "a companion_light entry gives exactly one of \"mode\", \"beta\", \"dG\"; got $(d)"))
+    mode !== nothing && return CompanionLight(Symbol(string(mode)); min_mass)
+    if beta !== nothing
+        string(beta) == "free" && return CompanionLight(:free_beta; min_mass)
+        return CompanionLight(:beta; value = Float64(beta), min_mass)
+    end
+    string(dG) == "free" && return CompanionLight(:free_dG; min_mass)
+    return CompanionLight(:dG; value = Float64(dG), min_mass)
 end
