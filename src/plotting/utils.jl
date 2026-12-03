@@ -393,34 +393,6 @@ function _ylim_keep_inst(inst::AbstractVector{<:Integer}, params;
 end
 
 """
-    _mark_clipped!(ax, x, y, inst, n_inst; palette=:cool)
-
-After the limits of `ax` are set: every point of `y` outside them is drawn as
-a triangle on the axis edge (up for above, down for below) in its
-instrument's colour, so a point the frame excludes is not silently lost.
-Returns the number of points marked.
-"""
-function _mark_clipped!(ax, x::AbstractVector{<:Real}, y::AbstractVector{<:Real},
-                        inst::AbstractVector{<:Integer}, n_inst::Int;
-                        palette = :cool)
-    yl = ax.limits[][2]
-    (yl isa Tuple && all(v -> v isa Real && isfinite(v), yl)) || return 0
-    lo, hi = Float64(yl[1]), Float64(yl[2])
-    edge = 0.025 * (hi - lo)
-    n = 0
-    for (sel, ypos, mk) in ((y .> hi, hi - edge, :utriangle),
-                             (y .< lo, lo + edge, :dtriangle))
-        any(sel) || continue
-        cols = [inst_color(i, n_inst; palette = palette) for i in inst[sel]]
-        scatter!(ax, x[sel], fill(ypos, count(sel)); color = cols, marker = mk,
-                 markersize = 12, strokewidth = 1.5, strokecolor = :black,
-                 inspectable = false)
-        n += count(sel)
-    end
-    return n
-end
-
-"""
     _frame_all_ylims!(ax, ax_r, vals, residuals, errs;
                         extra=Float64[], pad_frac=0.10, resid_pad=1.15,
                         keep=nothing)

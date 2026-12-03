@@ -953,7 +953,7 @@ relative one (barycentre at the origin, RV epochs on the reflex track), as in
 
 The y-limits of the RV panel ignore the instruments in `ylim_exclude` (default
 the Gaia RVS epoch RVs); `ylim_instruments` names the ones that set them. Points
-outside are drawn as triangles on the axis edge.
+outside are not drawn.
 
 Returns the `Figure`. Requires both RV and (relAST or HGCA)
 astrometry.
@@ -1119,7 +1119,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
         # Y-frame: the points of the instruments that set the limits (not the
         # Gaia RVS epoch RVs by default, whose scatter flattens the fold), their
         # error bars, the model and, when it fits, the band. Points outside are
-        # triangles on the edge.
+        # not drawn.
         let ni = length(inst_names)
             yk = _ylim_keep_inst(data.rv_inst, params; ylim_instruments, ylim_exclude) .&
                  (_is_sb2_data(data) ? (data.rv_comp .== 1) : trues(length(data.t_rv)))
@@ -1132,8 +1132,6 @@ function plot_rv_astrom_phasefold(chains, params, data;
                 vlo, vhi = minimum(lo), maximum(hi)
                 ylims!(ax_rv, vlo - 0.1 * (vhi - vlo), vhi + 0.1 * (vhi - vlo))
             end
-            allk = findall(_is_sb2_data(data) ? (data.rv_comp .== 1) : trues(length(data.t_rv)))
-            _mark_clipped!(ax_rv, phases_rv[allk], rv_folded[allk], data.rv_inst[allk], ni)
         end
         # Per-instrument legend for the RV panel (marker shapes are the only
         # way to tell instruments apart; the figure-level legend below only

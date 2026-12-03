@@ -4,7 +4,7 @@
 # scale of every RV plot of a fit whose planet has K ~ 30 m/s and flattened its
 # phase fold. By default the instrument Gaia does not set the limits;
 # `ylim_instruments` picks the ones that do. A Gaia point outside the limits is
-# drawn as a triangle on the axis edge instead of vanishing.
+# outside the frame and no marker stands in for it.
 
 using Nereus, Test, Random, MCMCChains
 using CairoMakie: Axis
@@ -43,7 +43,7 @@ function _gaia_rv_fixture()
 end
 
 _axes(fig) = filter(c -> c isa Axis, fig.content)
-# markers sitting on the edge of the frame (where `_mark_clipped!` puts them)
+# markers sitting on the edge of the frame (the old off-scale markers; none are drawn now)
 function _n_edge_markers(ax)
     lo, hi = ax.limits[][2]
     e = 0.025 * (hi - lo)
@@ -73,8 +73,7 @@ end
             ax, ax_r = _axes(mk())
             lo, hi = ax.limits[][2]
             @test hi - lo < 400                       # Gaia (±900) is out of the frame
-            @test _n_edge_markers(ax) >= 1
-            # ... and with Gaia choosing the limits, it is framed and not marked
+            @test _n_edge_markers(ax) == 0            # no edge markers stand in for it
         end
         fig = plot_rv_timeseries(chains, params, data; ylim_instruments = ["Gaia"])
         ax = first(_axes(fig))

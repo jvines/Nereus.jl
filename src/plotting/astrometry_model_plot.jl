@@ -169,10 +169,14 @@ always contains the frame of the zoom panel, so the box drawn for the zoom lies
 inside it even when the orbit is smaller than the zoom mission's error bars.
 """
 function _am_wide_frame(S, orbit_frame::Real)
-    # With Gaia epoch astrometry in the fit the axes follow Gaia and the orbit,
-    # never Hipparcos: the Hipparcos lines run off the edge, drawn in full.
+    # With Gaia epoch astrometry in the fit the axes follow the orbit, bounded by
+    # the Gaia abscissae only, exactly as in a Gaia-only fit: Hipparcos never sets
+    # them (its lines run off the edge, drawn in full), and neither do the few
+    # Gaia CCDs that scatter far beyond a µas-level orbit.
     if S.zoom != 0 && startswith(S.names[S.zoom], "Gaia")
-        return _am_sky_frame(S, [S.zoom]; bars = true)
+        g = _am_sky_frame(S, [S.zoom]; bars = false)
+        f = _orbit_square(S.x_t, S.y_t, orbit_frame)
+        return f[2] - f[1] >= g[2] - g[1] ? g : f
     end
     full = _am_sky_frame(S, 1:S.n_inst; bars = false)
     f = _orbit_square(S.x_t, S.y_t, orbit_frame)
