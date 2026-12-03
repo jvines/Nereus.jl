@@ -523,6 +523,9 @@ rather than a single number trusted.
     "save_chains":  true,                  // chains.nc
     "save_summary": true,                  // summary.json
     "save_pdf":     false,                 // emit a .pdf next to every .png (global toggle)
+    "bin_plots":    false,                 // display binning for every figure that can bin (RV/transit phase folds, astrometry sky plots); default OFF = every point drawn
+    "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
+    "bin_gap":      0.01,                  // astrometry normal-point gap (days) when bin_plots is true
 
     // VALID plot names (src/runner.jl:321-336, _KNOWN_PLOTS). Each no-ops when
     // its required data/model is absent.

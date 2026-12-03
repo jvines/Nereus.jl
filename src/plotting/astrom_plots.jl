@@ -1992,6 +1992,8 @@ Group along-scan residuals `e` into normal points: consecutive transits of
 the SAME instrument, at the SAME scan angle (within `psi_tol` radians of the
 previous one), no more than `gap` days apart.
 
+`gap <= 0` groups nothing: every record is its own point (no display binning).
+
 For Gaia that is one field-of-view transit — the 8-9 CCD abscissae read
 within ~40 s at an identical ψ; the next FoV transit is 106.5 min later, so
 any `gap` between ~1 and ~60 min gives the same grouping. A Hipparcos IAD
@@ -2021,7 +2023,7 @@ function _iad_normal_points(iad, e::AbstractVector, gap::Real; psi_tol::Real = 1
     for j in ord
         if !isempty(groups)
             k = groups[end][end]
-            if iad.inst[j] == iad.inst[k] && iad.t[j] - iad.t[k] <= gap &&
+            if gap > 0 && iad.inst[j] == iad.inst[k] && iad.t[j] - iad.t[k] <= gap &&
                abs(rem2pi(iad.psi[j] - iad.psi[k], RoundNearest)) < psi_tol
                 push!(groups[end], j)
                 continue
