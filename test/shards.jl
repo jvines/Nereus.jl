@@ -160,6 +160,7 @@ const TEST_UNITS = [
     (name = "test_transdim_pt_emcee_defaults.jl", seconds = 666, files = ["test_transdim_pt_emcee_defaults.jl"]),
     (name = "test_circular.jl", seconds = 69, files = ["test_circular.jl"]),
     (name = "test_node_flip.jl", seconds = 27, files = ["test_node_flip.jl"]),
+    (name = "test_circular_wrap.jl", seconds = 60, files = ["test_circular_wrap.jl"]),
     (name = "test_de_move.jl", seconds = 4, files = ["test_de_move.jl"]),
     (name = "test_cyclic_inclination.jl", seconds = 9, files = ["test_cyclic_inclination.jl"]),
     # measured: 49 s, one process, 8 threads (2026-11-11)

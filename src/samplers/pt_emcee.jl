@@ -1385,6 +1385,16 @@ in place.
   solutions, and swaps alone left Gaia-4 at 61/39 where the symmetry demands
   50/50, with R-hat 1.003. Costs one likelihood evaluation per proposal; never
   offered to a planet with RV, transit or any other data. `0` disables it.
+- `circular_wrap::Real=0.1` — per walker and step, the probability of
+  proposing x_d → x_d + δ (mod 2π) for one full-circle angle d (Mo, φ_c, Ω, λ,
+  ω under :ew), chosen uniformly, accepted with the tempered Metropolis ratio
+  (src/samplers/circular_wrap.jl). The burn-in re-cuts fix each angle's chart
+  for the recorded run, and the stretch and DE moves cannot cross its seam; a
+  mode that reaches the seam later burned in as two lobes that only swaps
+  connected (LTT 9779: phic_k2 with 7.3% of its draws at the seam). Costs one
+  likelihood evaluation per proposal; `0` disables it.
+- `circular_wrap_sigma::Real=0.3` — the scale (rad) of the local half of the
+  wrap's δ; the other half is uniform over the circle.
 - `informed_init::Bool=false` — opt-in. Each walker of every rung places each
   planet from its residual periodogram instead of the prior, as an informed
   trans-dim birth proposes one (src/samplers/period_jump.jl): the residual
@@ -1515,6 +1525,8 @@ function sample_pt_emcee(
     max_burnin::Union{Nothing,Real} = nothing,
     trim_burnin::Bool = false,
     node_flip::Real = 0.1,
+    circular_wrap::Real = 0.1,
+    circular_wrap_sigma::Real = 0.3,
     informed_init::Bool = false,
     period_jump_prob::Real = 0.0,
     burnin_hold = nothing,
@@ -1532,6 +1544,13 @@ function sample_pt_emcee(
     node_flip       = Float64(node_flip)
     0 <= node_flip <= 1 || throw(ArgumentError(
         "node_flip is a probability; got $node_flip"))
+    # The circular wrap (src/samplers/circular_wrap.jl).
+    circular_wrap       = Float64(circular_wrap)
+    0 <= circular_wrap <= 1 || throw(ArgumentError(
+        "circular_wrap is a probability; got $circular_wrap"))
+    circular_wrap_sigma = Float64(circular_wrap_sigma)
+    circular_wrap_sigma > 0 || throw(ArgumentError(
+        "circular_wrap_sigma must be positive; got $circular_wrap_sigma"))
     # Informed starts and the period jump (src/samplers/period_jump.jl).
     p_pj = _period_jump_check(period_jump_prob)
     informed_init && (init !== nothing || init_strategy !== :prior) && throw(ArgumentError(
@@ -1617,6 +1636,10 @@ function sample_pt_emcee(
     # Astrometry-only planets get the (Ω, ω) → (Ω + π, ω + π) move
     # (src/samplers/node_flip.jl); empty, and never drawn for, anything else.
     flips = node_flip > 0 ? node_flips(params, data; flat_shift) : NodeFlip[]
+    # Full-circle angles get the wrap around the circle, which crosses the seam
+    # the burn-in re-cuts leave fixed for the recorded run
+    # (src/samplers/circular_wrap.jl); empty when off or when there are none.
+    cw_dims = circular_wrap > 0 ? circular_wraps(params; flat_shift) : Int[]
     # The period jump's planets (src/samplers/period_jump.jl); `nothing` when off.
     pj_plan = p_pj > 0 ? period_jump_plan(params, data) : nothing
     if pj_plan !== nothing && isempty(pj_plan.planets)
@@ -1631,7 +1654,7 @@ function sample_pt_emcee(
     # held at 0 must take the unjittered path. Emptied at the release.
     hold = _burnin_hold(params, burnin_hold, burnin_hold_frac, n_burnin;
                         forbid = vcat(reduce(vcat, (vcat(f.shift, f.negate) for f in flips);
-                                             init = Int[]),
+                                             init = Int[]), cw_dims,
                                       pj_plan === nothing ? Int[] : _period_jump_dims(pj_plan)))
     held_x = Tuple{Int,Float64}[(unfrozen_idx[j], v) for (j, v) in zip(hold.dims, hold.values)]
     held_y = Float64[flat_shift[j] === nothing ? v : log(v + flat_shift[j])
@@ -1678,7 +1701,8 @@ function sample_pt_emcee(
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
         ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
         prune_stranded, node_flip, _burnin_hold_fp(hold, params)...,
-        _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...)
+        _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...,
+        _circular_wrap_fp(cw_dims, circular_wrap, circular_wrap_sigma)...)
     ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
@@ -1982,6 +2006,14 @@ function sample_pt_emcee(
     flip_proposed  = zeros(Int, n_temps)
     flip_accepted  = zeros(Int, n_temps)
     flip_eval(buf, t, w, slot) = eval_bounded!(buf, slot)
+    # Circular wrap: one stream per (rung, walker), built only when on, so a fit
+    # without full-circle angles draws exactly what it did.
+    rngs_cw = isempty(cw_dims) ? MersenneTwister[] :
+        [MersenneTwister(_walker_seed(seed, 7, i)) for i in 1:(n_temps * n_walkers_eff)]
+    cw_prop_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
+    cw_acc_temp  = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
+    cw_proposed  = zeros(Int, n_temps)
+    cw_accepted  = zeros(Int, n_temps)
     # Period jump (`period_jump_prob`): one stream per (rung, walker), a scratch
     # Theta per chunk slot for the proposal, and the setups' reference state.
     # Built only when on, so every other fit draws exactly what it did.
@@ -2169,6 +2201,10 @@ function sample_pt_emcee(
         copy!(rng_master, ck.rng_master)
         foreach(copy!, rngs_h1, ck.rngs_h1); foreach(copy!, rngs_h2, ck.rngs_h2)
         foreach(copy!, rngs_flip, ck.rngs_flip)
+        if !isempty(cw_dims)
+            foreach(copy!, rngs_cw, ck.rngs_cw)
+            cw_proposed .= ck.cw_proposed; cw_accepted .= ck.cw_accepted
+        end
         if pj_plan !== nothing
             foreach(copy!, rngs_pj, ck.rngs_pj)
             pj_plan.setups .= ck.pj_setups
@@ -2248,6 +2284,18 @@ function sample_pt_emcee(
             @inbounds for t in 1:n_temps
                 flip_proposed[t] += Threads.atomic_xchg!(flip_prop_temp[t], 0)
                 flip_accepted[t] += Threads.atomic_xchg!(flip_acc_temp[t],  0)
+            end
+        end
+
+        # ---- Circular wrap (threaded; full-circle angles) -------------
+        if !isempty(cw_dims)
+            Threads.atomic_add!(n_evals_atomic,
+                _circular_wrap_sweep!(flip_eval, state, logπ_arr, logL_arr, βs, cw_dims,
+                                      params, circular_wrap, circular_wrap_sigma,
+                                      rngs_cw, thread_proposal, cw_prop_temp, cw_acc_temp))
+            @inbounds for t in 1:n_temps
+                cw_proposed[t] += Threads.atomic_xchg!(cw_prop_temp[t], 0)
+                cw_accepted[t] += Threads.atomic_xchg!(cw_acc_temp[t],  0)
             end
         end
 
@@ -2573,7 +2621,8 @@ function sample_pt_emcee(
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, hold_on = !isempty(held_x), hold_med = hold_med[],
                 burnin_ext = (b_end, b_last, b_passes), evidence_blocks = ev_blocks,
-                _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...))
+                _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
+                _circular_wrap_ck(cw_dims, rngs_cw, cw_proposed, cw_accepted)...))
             last_ck = time()
         end
 
@@ -2605,6 +2654,8 @@ function sample_pt_emcee(
     show_progress && _pt_recut_info("pt_emcee", recut_moved)
     show_progress && _node_flip_info("pt_emcee", flips, params, flip_proposed,
                                      flip_accepted)
+    show_progress && _circular_wrap_info("pt_emcee", cw_dims, params, cw_proposed,
+                                         cw_accepted)
     show_progress && pj_plan !== nothing &&
         _period_jump_info("pt_emcee", pj_plan, params, pj_proposed, pj_accepted)
     show_progress && sum(pruned) > 0 && @info "pt_emcee: burn-in moved " *
