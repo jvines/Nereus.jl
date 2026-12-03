@@ -612,7 +612,10 @@ function _prior_widths(layout::ParamsLayout)
         hi = packed.uppers[i]
         tid = packed.type_ids[i]
         w = hi - lo
-        if !isfinite(w) || w ≤ 0
+        if tid == PACKED_HALFCAUCHY
+            # The central mass sets proposal scales even with a very wide cap.
+            widths[i] = min(w, packed.params[i, 1])
+        elseif !isfinite(w) || w ≤ 0
             widths[i] = 1.0
         elseif tid == PACKED_LOGUNIFORM || tid == PACKED_MODJEFFREYS
             s = something(log_scale_shift(layout.unfrozen_priors[i]), 0.0)

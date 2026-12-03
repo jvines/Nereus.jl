@@ -272,7 +272,7 @@ end
                                                     tc = tc[keep], tc_err = σ[keep])])
         @test transit_times_log_likelihood(th, du) ≈ transit_times_log_likelihood(th, dk)
         # The jitter: off by default, on through the block or tt_jitter, a
-        # LogUniform prior, added in quadrature.
+        # HalfCauchy prior, added in quadrature.
         @test !any(startswith("sigma_tt"), p.layout.unfrozen_names)
         dj = Data(; transit_times = [TransitTimeSet(; planet = 1, epoch = ep, tc,
                                                     tc_err = σ, jitter = true)])
@@ -281,7 +281,8 @@ end
                     parametrization = ParametrizationConfig(time = :Tc))
         @test "sigma_tt_k1" in pj.layout.unfrozen_names
         pr = pj.config.priors["sigma_tt_k1"]
-        @test pr.dist isa Nereus.Distributions.LogUniform
+        @test pr.dist isa Nereus.HalfCauchy
+        @test pr.dist.scale ≈ median(σ)
         @test pr.lo < 0.01 * σ[1] && pr.hi >= 10 * σ[1]
         thj = Theta{Float64}(pj)
         for (nm, v) in ("P_k1" => TT_P, "Tc_k1" => TT_T0 + 450 * TT_P + 2TT_MIN,

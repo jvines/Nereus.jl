@@ -79,6 +79,64 @@ it needs internally and implements the interface methods: `logpdf`,
 abstract type AbstractPrior end
 
 # =====================================================================
+# HalfCauchy — zero-centred positive scale with a heavy tail
+# =====================================================================
+
+"""
+    HalfCauchy(scale, upper=Inf)
+
+Half-Cauchy distribution on `[0, upper]`. The density is
+`1 / (scale * atan(upper / scale) * (1 + (x / scale)^2))`.
+`scale` must be finite and positive; `upper` must be positive.
+"""
+struct HalfCauchy{T<:Real} <: ContinuousUnivariateDistribution
+    scale::T
+    upper::T
+    function HalfCauchy{T}(scale::T, upper::T) where {T<:Real}
+        isfinite(scale) && scale > 0 || throw(ArgumentError("HalfCauchy requires finite scale > 0"))
+        upper > 0 || throw(ArgumentError("HalfCauchy requires upper > 0"))
+        new{T}(scale, upper)
+    end
+end
+
+function HalfCauchy(scale::Real, upper::Real=Inf)
+    s, u = promote(float(scale), float(upper))
+    return HalfCauchy{typeof(s)}(s, u)
+end
+
+Distributions.minimum(d::HalfCauchy{T}) where {T} = zero(T)
+Distributions.maximum(d::HalfCauchy) = d.upper
+Distributions.params(d::HalfCauchy) = (d.scale, d.upper)
+Base.eltype(::Type{HalfCauchy{T}}) where {T} = T
+Distributions.insupport(d::HalfCauchy, x::Real) = 0 <= x <= d.upper
+
+# Both branches avoid squaring a large ratio, including in the packed AD path.
+@inline function _halfcauchy_logpdf(x::Real, scale::Real, upper::Real)
+    0 <= x <= upper || return oftype(float(x), -Inf)
+    shape = x <= scale ? -log(scale) - log1p((x / scale)^2) :
+                        log(scale) - 2log(x) - log1p((scale / x)^2)
+    return shape - log(atan(upper, scale))
+end
+
+Distributions.logpdf(d::HalfCauchy, x::Real) = _halfcauchy_logpdf(x, d.scale, d.upper)
+function Distributions.gradlogpdf(d::HalfCauchy, x::Real)
+    insupport(d, x) || return oftype(float(x), NaN)
+    return x <= d.scale ? -2(x / d.scale) / (d.scale * (1 + (x / d.scale)^2)) :
+                         -2 / (x * (1 + (d.scale / x)^2))
+end
+function Distributions.cdf(d::HalfCauchy, x::Real)
+    x <= 0 && return zero(float(x))
+    x >= d.upper && return one(float(x))
+    return atan(x, d.scale) / atan(d.upper, d.scale)
+end
+function Distributions.quantile(d::HalfCauchy, u::Real)
+    u <= 0 && return zero(float(u))
+    u >= 1 && return oftype(float(u), d.upper)
+    return min(d.upper, d.scale * tan(u * atan(d.upper, d.scale)))
+end
+Base.rand(rng::AbstractRNG, d::HalfCauchy) = quantile(d, rand(rng))
+
+# =====================================================================
 # ModJeffreys — Gregory 2005 modified Jeffreys (proper Distribution)
 # =====================================================================
 
@@ -911,6 +969,15 @@ function ModJeffreysPrior(knee::Real, upper::Real)
 end
 
 """
+    HalfCauchyPrior(scale, upper=Inf)
+
+Half-Cauchy prior on `[0, upper]`, normalised for the truncation. Its mode
+is zero and its untruncated median is `scale`. Jitter defaults use the
+median formal uncertainty as `scale` and retain the data set's upper bound.
+"""
+HalfCauchyPrior(scale::Real, upper::Real=Inf) = PriorSpec(HalfCauchy(scale, upper), 0.0, upper)
+
+"""
     FixedPrior(value)
 
 Parameter held fixed at `value`. Not sampled — contributes 0 to the
@@ -946,6 +1013,7 @@ const PRIOR_ALIASES = (
                       "reciprocal"),
     modjeffreys    = ("modjeffreys", "modjeffrey", "modifiedjeffreys",
                       "modifiedjeffrey"),
+    halfcauchy     = ("halfcauchy",),
     fixed          = ("fixed", "fix", "pinned", "delta", "deltafunction",
                       "dirac", "constant"),
     sine           = ("sine", "sin", "sini", "isotropic"),
@@ -1454,6 +1522,10 @@ function prior_to_dict(ps::PriorSpec)
         out["type"] = "Beta"
         out["a"] = d.α
         out["b"] = d.β
+    elseif d isa HalfCauchy
+        out["type"] = "HalfCauchy"
+        out["scale"] = d.scale
+        out["upper"] = isfinite(d.upper) ? d.upper : nothing
     elseif d isa ModJeffreys
         out["type"] = "ModJeffreys"
         out["knee"] = d.knee
@@ -1510,6 +1582,9 @@ function prior_from_dict(d::AbstractDict)
         lo = get(d, "lo", 0.0)
         hi = get(d, "hi", 1.0)
         return BetaPrior(d["a"], d["b"]; lo=lo, hi=hi)
+    elseif t == "HalfCauchy"
+        upper = get(d, "upper", nothing)
+        return HalfCauchyPrior(d["scale"], upper === nothing ? Inf : upper)
     elseif t == "ModJeffreys"
         return ModJeffreysPrior(d["knee"], d["upper"])
     else

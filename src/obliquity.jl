@@ -200,14 +200,14 @@ framework default.
 # The Doppler shadow
 - `shared_alpha = true` fits one shadow amplitude for all maps.
 - Per-map priors (standard): α U(0, 20), σ_line U(2, 25) km/s, ℓ_v logU(1, 60)
-  km/s, σ_n logU(1e-6, 1), Kronecker amplitude A logU(1e-6, 1), ℓ_t logU(0.05,
+  km/s, σ_n half-Cauchy(1e-3, 1), Kronecker amplitude A logU(1e-6, 1), ℓ_t logU(0.05,
   12) h -- `matern_rho_tomo_<tag>` is in days.
 
 # Noise
 `noise_models = nothing` (default) builds the standard per-night noise
 (`obliquity_noise_models`; `rv_noise`, `tomo_noise` select it). RM-night
 priors (standard): S0 logU(1e-2, 1e12), Q logU(0.2, 100), ω0 logU(0.2, 60)
-rad/d, jitter logU(0.1, 3162) m/s; each night's offset is uniform on its mean
+rad/d, jitter half-Cauchy(median formal RV error, 3162) m/s; each night's offset is uniform on its mean
 ± the Nereus γ rule (`_gamma_default_bounds`). Pass `noise_models` explicitly
 (with `transdim_noise = true` for a menu from `obliquity_noise_menu`) to
 choose otherwise.
@@ -305,10 +305,11 @@ function obliquity_params(data::Data, inst_names::Vector{String};
             pr["rho_s"] = NormalPrior(ρ, σρ, max(ρ - 5σρ, 1e-4), ρ + 5σρ)
         end
     end
-    for tag in inst_names
+    for (idx, tag) in enumerate(inst_names)
         # RM nights: the paper-standard oscillator and jitter boxes, only for
         # the parameters that exist (a caller's own noise models may differ).
-        pr["sigma_$tag"] = LogUniformPrior(0.1, 10^3.5)
+        scale = _jitter_scale(_inst_rv_errors(data, [idx]), 5.0)
+        pr["sigma_$tag"] = HalfCauchyPrior(scale, 10^3.5)
     end
     for m in nms
         (m isa CeleriteSHO && m.channel === :rv) || continue

@@ -386,9 +386,10 @@ rather than a single number trusted.
   //   Systemic:    plx, M_pri, trend_1, trend_2
   //   Per-instrument: gamma_<inst>, jitter_<inst>, offset_<inst>, … (suffix = instrument name)
   // VALID prior types (src/priors.jl:458-474, src/runner.jl:1230-1240): the constructor
-  //   names UniformPrior, LogUniformPrior, ModJeffreysPrior, NormalPrior, FixedPrior,
+  //   names UniformPrior, LogUniformPrior, ModJeffreysPrior, HalfCauchyPrior, NormalPrior, FixedPrior,
   //   SinePrior, BetaPrior, WrappedUniformPrior, or any alias, case- and separator-
   //   insensitive: "normal" | "gaussian" | "norm", "uniform" | "flat", "log_uniform" |
+  //   "halfcauchy" / "half_cauchy" (args [scale] or [scale, upper]),
   //   "jeffreys", "truncnorm" (args [mu, sigma, lo, hi]), "fixed" | "dirac", ...
   //   Full table: docs/src/priors.md, "Prior names".
   "priors": {
@@ -672,7 +673,7 @@ fit (a linear or TTV ephemeris from published mid-times).
   Two keys per block. `"jitter"` (default `true`) gives each IAD instrument
   its own `sigma_iad_<name>` along-scan jitter (mas, added in
   quadrature to that instrument's abscissa errors; default prior
-  ModJeffreys with the knee at the median reported error, capped at 10×);
+  half-Cauchy with scale equal to the median reported error, capped at 10×);
   `"jitter": false` opts that instrument out. `"clip_outliers"` (opt-in,
   off by default): `true` (or a number of σ, default 5) drops the CCD abscissae
   that disagree with the other CCDs of their own field-of-view transit
@@ -797,11 +798,9 @@ out of the likelihood. Excluded points are still reported in `summary.json`,
 with their model time and residual.
 
 **Jitter.** `"jitter": true` adds `sigma_tt_k<planet>` (days) in quadrature to
-`tc_err`. Off by default. Default prior LogUniform from 10⁻³ × the median
-`tc_err` up to 10 × the larger of the median `tc_err` and the RMS of the points
-about their least-squares ephemeris: the lower edge is negligible next to every
-error bar, so a jitter of zero is reachable, and the upper edge covers any
-scatter the data show. Override it in `priors` like any parameter.
+`tc_err`. Off by default. The default is a half-Cauchy with scale equal to
+the median used `tc_err`, from zero up to 10 × the larger of that median and
+the RMS about the least-squares ephemeris. Override it in `priors` like any parameter.
 
 **Defaults it informs.** With transit times, the default period prior of that
 planet is LogUniform over the least-squares period ± max(P/span, 10 σ_P)
@@ -929,6 +928,35 @@ absolute-astrometry reflex by `(B − β)/B`. The RV is the primary's and the
   `alpha_star_k<k>` stays the primary's orbit.
 - A checkpoint written before this option resumes only if every slot is
   `"dark"` or has no single-lined astrometry: `"ms"` changes the model.
+
+### Default jitter priors
+
+Every additive jitter uses `HalfCauchyPrior(scale, upper)`, with its mode at
+zero and a heavy `1/x²` tail. `scale` is the data set's median formal error;
+shared parameters pool the errors of their instruments. Explicit `priors`
+entries override defaults. The current caps are retained:
+
+| Jitter | Scale | Upper |
+|---|---|---|
+| RV `sigma_<inst>` | median `rv_err` (m/s) | `max(50, 3·scale)`; Gaia RVS: `2e4` |
+| Relative astrometry `sigma_as_<inst>` | median RA/Dec error (mas) | `10·max(scale, 1e-3)` |
+| Hipparcos / Gaia DR4 `sigma_iad_<inst>` | median abscissa error (mas) | `10·max(scale, 1e-3)` |
+| Photometry `jitter_<inst>` | median `flux_err` | `0.1` |
+| Transit timing `sigma_tt_k<k>` | median used `tc_err` (days) | `10·max(scale, ephemeris RMS)` |
+| CCF `ccf_jit_<tag>[_<epoch>]` | median normalized pixel error, per epoch or pooled when shared | existing cap: max(1, 10·scatter) when normalized, else 10·scatter |
+| Tomography `tomo_jit_<tag>` | upper / 1000 (no formal-error field) | 1 for map scatter below 1, otherwise 10·scatter |
+| Activity jitter `jit_base_<ind>_<inst>` | median `rv_err` | `3·rv_max` |
+| Activity GP `gp_act_jit_<ch>` | median indicator error | `30·scale` |
+| Indicator floor `ind_floor_<ch>` / `ind_floor_<ch>_jit` | median indicator error | `20·spread` / `5·spread` |
+
+CCF without formal errors uses upper / 1000. The obliquity wrapper keeps
+its RV cap of `10^3.5` m/s and uses the median formal error as its scale.
+Without formal errors, nominal scales are 5 m/s (RV), 1 mas (astrometry),
+`1e-4` (flux), `1e-3` d (transit timing, capped at 1 d), or one tenth of the
+indicator's robust spread. A half-Cauchy configured with only `[scale]`
+is unbounded. Prior-drawn walkers use the same normalised quantile transform,
+with median near `scale` for a wide cap; informed initialization preserves
+these jitter draws. The IAD burn-in hold described above still applies.
 
 ### `model.sharing` — shared jitter, offset, limb darkening
 

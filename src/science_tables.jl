@@ -1000,6 +1000,10 @@ function _prior_block(params::Params)
         d = Dict{String, Any}(
             "type" => string(nameof(typeof(pr))),
             "lower" => lo, "upper" => hi)
+        if pr.dist isa HalfCauchy
+            d["type"] = "HalfCauchyPrior"
+            d["scale"] = pr.dist.scale
+        end
         # ρ_circ / η: the box the sampler moves in; their prior is the one on ρ★
         # and the e-coordinates, carried through the change of variables.
         is_density_reparam_name(name) && (d["carried"] = true)

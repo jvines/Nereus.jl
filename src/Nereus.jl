@@ -222,9 +222,9 @@ export
     transit_flux, transit_flux_uniform,
     kipping_q_to_u, kipping_u_to_q,
     # Priors
-    AbstractPrior, PriorSpec, Fixed, ModJeffreys,
+    AbstractPrior, PriorSpec, Fixed, ModJeffreys, HalfCauchy,
     UniformPrior, NormalPrior, LogUniformPrior,
-    BetaPrior, ModJeffreysPrior, FixedPrior, SinePrior,
+    BetaPrior, ModJeffreysPrior, HalfCauchyPrior, FixedPrior, SinePrior,
     WrappedUniformPrior, is_wrapped,
     WrappedSinePrior, is_cyclic_inclination, fold_inclination,
     bounds, is_fixed, fixed_value, in_support,

@@ -1536,6 +1536,7 @@ function _as_prior(d::AbstractDict)
     t === :uniform        && return UniformPrior(float(g("lo")), float(g("hi")))
     t === :loguniform     && return LogUniformPrior(float(g("lo")), float(g("hi")))
     t === :modjeffreys    && return ModJeffreysPrior(float(g("knee")), float(g("upper")))
+    t === :halfcauchy     && return HalfCauchyPrior(float(g("scale")), float(g("upper", Inf)))
     t === :fixed          && return FixedPrior(float(g("value")))
     t === :sine           && return SinePrior()
     t === :beta           && return BetaPrior(float(g("a")), float(g("b"));
