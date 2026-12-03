@@ -1775,7 +1775,7 @@ end
 const INSTRUMENT_NAMES = Ref(Dict{String,String}())
 const _INST_BASE = Dict("GAIA_RVS" => "Gaia RVS", "MINERVA_AUSTRALIS" => "MINERVA",
                         "CORALIE_07_TERRA" => "CORALIE-07", "CORALIE_07" => "CORALIE-07",
-                        "CORALIE_14" => "CORALIE-14", "AAT_UCLES" => "UCLES (AAT)")
+                        "CORALIE_14" => "CORALIE-14", "AAT_UCLES" => "UCLES")
 const _SURVEY_TAGS = ("_EXPRESS", "_PPPS", "_CHEPS")
 function _inst_display(ins)
     key = String(ins)
