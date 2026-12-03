@@ -185,7 +185,7 @@ function plot_rv_timeseries(chains, params, data;
                 mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
                 errorbars!(ax, t_i, raw_i, err_i; color=mc, linewidth=ERRBAR_LW)
                 scatter!(ax, t_i, raw_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black, label=ins)
+                         strokewidth=2.0, strokecolor=:black, label=_inst_display(ins))
                 errorbars!(ax_r, t_i, res_i, err_i; color=mc, linewidth=ERRBAR_LW)
                 scatter!(ax_r, t_i, res_i; color=mc, marker=mk, markersize=12,
                          strokewidth=2.0, strokecolor=:black)
@@ -239,7 +239,7 @@ function plot_rv_timeseries(chains, params, data;
                 errorbars!(ax, t_i, dec_i, err_i; color=mc, linewidth=ERRBAR_LW)
                 scatter!(ax, t_i, dec_i; color=mc, marker=mk, markersize=12,
                          strokewidth=2.0, strokecolor=:black,
-                         label = has_activity ? "$ins (decorr.)" : ins)
+                         label = has_activity ? "$(_inst_display(ins)) (decorr.)" : _inst_display(ins))
 
                 errorbars!(ax_r, t_i, res_i, err_i; color=mc, linewidth=ERRBAR_LW)
                 scatter!(ax_r, t_i, res_i; color=mc, marker=mk, markersize=12,
@@ -756,7 +756,7 @@ function plot_rv_phasefold(chains, params, data;
                               inst_color(i, length(inst_names); palette=inst_palette),
                       marker = inst_marker(i), markersize = 13,
                       strokewidth = 1.5, strokecolor = :black))
-            push!(leg_names, ins)
+            push!(leg_names, _inst_display(ins))
 
             errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
