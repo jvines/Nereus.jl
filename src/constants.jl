@@ -82,3 +82,7 @@ const SIGMA_SB_CGS = 5.670374419e-5       # erg cm^-2 s^-1 K^-4
 # --- Convenience math ---
 const TWO_PI = 2π
 const HALF_PI = π / 2
+
+"""Instrument name of the Gaia DR4 epoch RVs that Nereus fetches (`gamma_Gaia`,
+`sigma_Gaia`); a `gaia_dr4` block's `rv_instrument` renames it."""
+const GAIA_RV_INSTRUMENT = "Gaia"

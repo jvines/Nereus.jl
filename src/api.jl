@@ -338,7 +338,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
         end
     end
     # Gaia DR4 epoch data, through the job route's own reader: the RVs become the
-    # RV instrument `GAIA_RVS` (or `rv_instrument`), the astrometry one more IAD
+    # RV instrument `Gaia` (or `rv_instrument`), the astrometry one more IAD
     # instrument `GaiaDR4_<id>` (or `instrument`).
     if gaia_dr4 !== nothing
         gd = Dict{String,Any}(String(k) => v for (k, v) in pairs(gaia_dr4))
@@ -347,7 +347,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
         g = _fetch_gaia_dr4_block(gd)
         gaia_dr4_report === nothing || push!(gaia_dr4_report, g.provenance)
         if g.rv !== nothing
-            rname = String(get(gd, "rv_instrument", "GAIA_RVS"))
+            rname = String(get(gd, "rv_instrument", GAIA_RV_INSTRUMENT))
             Symbol(rname) in keys(rv) && throw(ArgumentError(
                 "RV instrument $(repr(rname)) is in the RV channel and comes from " *
                 "`gaia_dr4` too; the same velocities would be counted twice. Drop it " *

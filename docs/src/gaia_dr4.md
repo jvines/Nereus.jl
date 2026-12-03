@@ -7,8 +7,8 @@ fits them with the likelihoods it already has:
 - the epoch astrometry becomes one more intermediate-astrometry instrument:
   the same `IADData` container and `iad_log_likelihood` as the Hipparcos IAD,
   with the five astrometric parameters marginalised per instrument;
-- the epoch RVs become one more RV instrument, `GAIA_RVS`, with its own offset
-  `gamma_GAIA_RVS` and jitter `sigma_GAIA_RVS`.
+- the epoch RVs become one more RV instrument, `Gaia`, with its own offset
+  `gamma_Gaia` and jitter `sigma_Gaia`.
 
 Because this happens when the data are built, every sampler and every model
 mode that reads the IAD or the RVs sees the Gaia data.
@@ -33,7 +33,7 @@ mode that reads the IAD or the RVs sees the Gaia data.
 | `epoch_astrometry` | `true` | Fit the epoch astrometry. |
 | `epoch_rv` | `true` | Fit the epoch RVs. |
 | `instrument` | `"GaiaDR4_<source_id>"` | Name of the astrometry instrument (and of its jitter `sigma_iad_<name>`). |
-| `rv_instrument` | `"GAIA_RVS"` | Name of the RV instrument. |
+| `rv_instrument` | `"Gaia"` | Name of the RV instrument. |
 | `jitter` | `true` | Along-scan jitter for the astrometry, as for an `iad` block. |
 | `clip_outliers` | `false` | Per-transit CCD outlier clipping, as for an `iad` block. |
 | `exclude_transits` | `[]` | List of Gaia `transit_id`s whose CCDs are all dropped before anything else (`exclude_transits`). An id not in the data is an error. Each dropped transit (id, epoch, CCDs) is logged and in `summary.json` `iad_outliers` with `step` `"exclude"`. |
@@ -51,7 +51,7 @@ to `true` explicitly is an error. A star with neither is an error.
 
 The Gaia RVs and an `rv` block are one RV series: indicator columns of the `rv`
 block are `NaN` (masked) on the Gaia epochs. An `rv` instrument already called
-`GAIA_RVS`, or an `iad` block with the astrometry instrument's name, is
+`Gaia`, or an `iad` block with the astrometry instrument's name, is
 refused: the same measurements would be counted twice.
 
 `summary.json` records what was fitted under `"gaia_dr4"`: the DR4 and DR3 ids,
@@ -70,7 +70,7 @@ ep.rv.bjd, ep.rv.rv, ep.rv.rv_err   # BJD_TDB, m/s, m/s
 
 `fit_joint(...; gaia_dr4 = Dict(...))` (and `fit_rv`, `fit_astrometry`, with the other
 product switched off) takes the same dictionary as `data.gaia_dr4` above and reads it through
-the same code. The Gaia RVs become the RV instrument `GAIA_RVS`, the epoch astrometry the IAD
+the same code. The Gaia RVs become the RV instrument `Gaia`, the epoch astrometry the IAD
 instrument `GaiaDR4_<id>`, and `summary["gaia_dr4"]` carries the provenance. `fit_joint` accepts
 `gaia_dr4` with fewer than two channels.
 

@@ -816,7 +816,7 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
             inst_names_rv = _append_rv_series!(kw, inst_names_rv,
                 require_bjd(collect(Float64, gaia_dr4.rv.bjd); what = "Gaia DR4 epoch RVs"),
                 gaia_dr4.rv.rv, gaia_dr4.rv.rv_err,
-                String(_get(gblock, :rv_instrument; default = "GAIA_RVS")))
+                String(_get(gblock, :rv_instrument; default = GAIA_RV_INSTRUMENT)))
         end
     end
 
