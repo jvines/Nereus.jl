@@ -23,7 +23,7 @@ _fb_ys(p, k) = [pt[2] for pt in p[k][]]
 _fb_xs(p) = [pt[1] for pt in p[1][]]
 
 # A relative orbit with RVs, HGCA and relAST: the companion of a joint fit.
-function _fb_joint_target(; seed = 4, a = 4.0, M_sec = 0.001, σ = 0.05, plx = 20.0)
+function _fb_joint_target(; seed = 4, a = 4.0, M_sec = 0.001, σ = 0.05, plx = 20.0, nd = 400)
     rng = MersenneTwister(seed)
     pl = (a = LogUniformPrior(0.005, 40.0), M_sec = LogUniformPrior(0.0005, 0.5),
           sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
@@ -54,7 +54,6 @@ function _fb_joint_target(; seed = 4, a = 4.0, M_sec = 0.001, σ = 0.05, plx = 2
                               dec_off = [o[2] + σ * randn(rng) for o in off],
                               ra_err = fill(σ, 12), dec_err = fill(σ, 12)))
     nm = target.params.layout.unfrozen_names
-    nd = 400
     arr = zeros(nd, length(nm) + 1, 1)
     for i in 1:nd
         arr[i, 1:end-1, 1] = [get(truth, x, 1.0) * (1 + 0.01 * randn(rng)) for x in nm]
@@ -97,7 +96,7 @@ end
 # An eccentric companion like HD 205577: e ≈ 0.85 with its conjunction on the
 # periastron plunge (ω ≈ 1.86 rad) and a period the data leave broad. The max-lp
 # draw is the central one.
-function _fb_eccentric()
+function _fb_eccentric(; nd = 6000)
     rng = MersenneTwister(5)
     P0, Tc0, e0, w0, K0 = 1000.0, 2_455_000.0, 0.85, 1.86, 300.0
     t = sort(Tc0 .+ (rand(rng, 40) .- 0.5) .* P0)
@@ -106,7 +105,6 @@ function _fb_eccentric()
                     planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
                     data = data, M_s = 1.0)
     nm = params.layout.unfrozen_names
-    nd = 6000
     arr = zeros(nd, length(nm) + 1, 1)
     for i in 1:nd
         z = i == 1 ? zeros(5) : randn(rng, 5)
@@ -221,9 +219,10 @@ end
         for k in (:lo1, :hi1, :lo2, :hi2)
             @test d2(getfield(fb.band, k)) <= 3 * rmed
         end
-        # the same on the joint fixture, through the plot
-        target, jchains, _, _ = _fb_joint_target()
-        fig = plot_rv_phasefold(jchains, target.params, target.data; n_draws = 2000)
+        # the same on the joint fixture, through the plot, with every draw
+        # (6000; on 400 the percentile noise alone reached 4x the line's curvature)
+        target, jchains, _, _ = _fb_joint_target(; nd = 6000)
+        fig = plot_rv_phasefold(jchains, target.params, target.data)
         ax = first(_fb_axes(fig))
         bands = [p for p in ax.scene.plots if p isa _FMk.Band]
         @test length(bands) == 3
@@ -246,13 +245,15 @@ end
         params, data, chains = _fb_eccentric()
         θ, pool = Nereus._fold_reference(chains, params, 1)
         ph = collect(range(-0.5, 0.5; length = 1000))
-        Random.seed!(3)
-        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 6000)
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = Nereus.RV_FOLD_N_DRAWS)
         jump(y) = maximum(abs.(diff(y)))
         jl = jump(fb.line)
-        # no bound steps more between adjacent phases than the curve itself does
+        # no bound steps between adjacent phases more than twice what the curve
+        # does. A smooth family can be steeper than the line where its more
+        # eccentric draws plunge (up to 1.8x here, at 5100 to 42500 draws); the
+        # wall was steeper still (2.4x here, 14x on HD 205577).
         for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
-            @test jump(getfield(fb.band, k)) <= jl
+            @test jump(getfield(fb.band, k)) <= 2 * jl
         end
         @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
         # the criterion catches the wall: every draw laid from its own conjunction
@@ -263,7 +264,7 @@ end
                     Nereus._planet_Tc(θd, data, 1) .+ ph .* planet_P(θd, 1), 1)'
             end for i in sel[1:3:end]])
         lo2c = [quantile(view(M, :, j), 0.0228) for j in axes(M, 2)]
-        @test jump(lo2c) > 3 * jl
+        @test jump(lo2c) > 2 * jl
     end
 
     @testset "band: a multimodal period posterior gives the band of the line's mode" begin
@@ -307,6 +308,9 @@ end
         end
         s = Nereus._fold_mode_summary(chains, params, data)
         @test s["K1"]["multimodal"] && isapprox(s["K1"]["fraction_used"], fb.mode["fraction_used"]; atol = 0.03)
+        # the plot's split is the one summary.json reports (same seeded draws)
+        fbd = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = Nereus.RV_FOLD_N_DRAWS)
+        @test fbd.mode == s["K1"]
         # a unimodal posterior: every draw, as before
         params1, data1, chains1, arr1, _ = _fb_bimodal(; bimodal = false)
         pm1 = Nereus._fold_period_mode(chains1, params1, 1, collect(1:size(arr1, 1)), 2400.0)

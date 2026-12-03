@@ -1418,7 +1418,9 @@ modes go to the run log and to `summary.json` (`fold_band_mode`).
 
 `n_draws` distinct draws are taken at random from `pool` (those with a finite
 `:lp` in which `planet` exists, `_given_band_pool`), all of it when it holds
-fewer; a draw with a non-finite value is left out.
+fewer, with a fixed seed: the plot is reproducible and its mode split is the
+one `summary.json` reports (`_fold_mode_summary`). A draw with a non-finite
+value is left out.
 """
 function _fold_band(chains, params, data, theta, planet::Int, pool, ph::AbstractVector;
                     n_draws::Int)
@@ -1433,7 +1435,7 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     θa = π + w0
     ta0 = _time_at_true_longitude(_planet_Tp(theta, data, planet), P, e0, w0, θa, t0)
     φa = mod((ta0 - t0) / P + 0.5, 1.0) - 0.5
-    draw_idx = _fold_draws(pool, n_draws)
+    draw_idx = _fold_draws(pool, n_draws, MersenneTwister(1))   # the draws summary.json's fold_band_mode reports
     tdc  = _td_cols(chains, params)
     cols = _chain_cols(chains, params)
     models = Matrix{Float64}(undef, length(draw_idx), ng)

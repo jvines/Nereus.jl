@@ -297,7 +297,9 @@ _plotmem_stage(chains, params, data) = Nereus._make_plots(
     end
 
     @testset "the plotting stage allocates little per draw" begin
-        n1, n2 = 100_000, 300_000                    # both above the 60,000-draw band
+        # both above the 60,000-draw band and the RV fold's 100,000 draws (taken
+        # from the 85 % credible pool: 150,000 draws give 127,500)
+        n1, n2 = 150_000, 350_000
         c1 = _plotmem_chain(params, vals, n1, 8)
         c2 = _plotmem_chain(params, vals, n2, 8)
         # Compile on the larger chain: above `max_draws` the corners are thinned
