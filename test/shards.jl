@@ -44,6 +44,7 @@ const TEST_UNITS = [
     (name = "astrometry/test_data.jl", seconds = 2, files = ["astrometry/test_data.jl"]),
     (name = "astrometry/test_projection.jl", seconds = 2, files = ["astrometry/test_projection.jl"]),
     (name = "astrometry/test_reflex_kernel.jl", seconds = 3, files = ["astrometry/test_reflex_kernel.jl"]),
+    (name = "astrometry/test_angle_convention.jl", seconds = 1, files = ["astrometry/test_angle_convention.jl"]),
     (name = "astrometry/test_likelihood.jl", seconds = 1, files = ["astrometry/test_likelihood.jl"]),
     (name = "astrometry/test_sine_prior.jl", seconds = 1, files = ["astrometry/test_sine_prior.jl"]),
     (name = "astrometry/test_param_modes.jl", seconds = 3, files = ["astrometry/test_param_modes.jl"]),
