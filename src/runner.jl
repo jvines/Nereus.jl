@@ -2823,6 +2823,9 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     ASTROMETRY_NAMES[] = Dict{String,String}(String(k) => String(v) for (k, v) in
                                              _get(out_cfg, :astrometry_names; default = Dict()))
     haskey(plot_kwargs, :save_pdf) || (plot_kwargs[:save_pdf] = save_pdf_global)
+    # Gaia RVS markers translucent (error bars at half) only when asked for
+    (!haskey(plot_kwargs, :gaia_rv_alpha) && _has(out_cfg, :gaia_rv_alpha)) &&
+        (plot_kwargs[:gaia_rv_alpha] = _get(out_cfg, :gaia_rv_alpha))
     # Display binning is OFF by default: every plot draws the data it fitted.
     # `output.bin_plots = true` turns it on for every figure that can bin (RV and
     # transit phase folds, the astrometry sky plots); `output.bin_target` (points

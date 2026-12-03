@@ -299,6 +299,75 @@ end
         @test pm1.idx == collect(1:size(arr1, 1))
     end
 
+    @testset "Gaia RVS in the RV plots: out of the fold's y-limits, named Gaia, translucent on request" begin
+        rng = MersenneTwister(31)
+        n = 60
+        t = sort(2_457_000.0 .+ 400 .* rand(rng, n))
+        inst = [i <= 15 ? 2 : 1 for i in 1:n]                       # 2 = Gaia, unknown name
+        err = [i == 2 ? 80.0 : 1.5 for i in inst]
+        data = Data(; t_rv = t, rv = zeros(n), rv_err = err, rv_inst = inst)
+        params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                        planet_modes = [RV_ONLY],
+                        instruments = InstrumentConfig(rv = ["HARPS", "GaiaDR4"]),
+                        data = data, M_s = 1.0)
+        v = Dict("P_k1" => 17.0, "K_k1" => 20.0, "sesinw_k1" => 0.0, "secosw_k1" => 0.0,
+                 "Mo_k1" => 0.3, "gamma_HARPS" => 0.0, "gamma_GaiaDR4" => 0.0,
+                 "sigma_HARPS" => 0.5, "sigma_GaiaDR4" => 0.5)
+        θ = Theta{Float64}(params)
+        for (k, x) in v
+            set_param!(θ, k, x)
+        end
+        data.rv .= rv_predictions(θ, data)[1] .+ [i == 2 ? 150.0 : 1.5 for i in inst] .* randn(rng, n)
+        nm = params.layout.unfrozen_names
+        arr = zeros(60, length(nm) + 1, 1)
+        for i in 1:60
+            arr[i, 1:end-1, 1] = [v[x] * (1 + 1e-3 * randn(rng)) for x in nm]
+            arr[i, end, 1] = -0.1 * i
+        end
+        chains = Chains(arr, vcat(Symbol.(nm), :lp))
+        fig = plot_rv_phasefold(chains, params, data; n_draws = 200)
+        ax = first(_fb_axes(fig))
+        lo, hi = ax.limits[][2]
+        # the limits come from HARPS and the model, whatever Gaia's name
+        @test lo > -60 && hi < 60
+        @test any(r -> !(lo <= r <= hi), data.rv[inst .== 2])        # Gaia off-scale ...
+        # ... is not marked at the edges: every point is drawn as itself
+        @test sum(length(p[1][]) for p in ax.scene.plots if p isa _FMk.Scatter) == n
+        # default legend name
+        @test Nereus._inst_display("GAIA_RVS") == "Gaia"
+        @test Nereus._inst_display("Gaia RVS") == "Gaia"
+        @test Nereus._is_gaia_rv("GAIA_RVS") && Nereus._is_gaia_rv("Gaia") && !Nereus._is_gaia_rv("HARPS")
+        # opaque by default; translucent (markers 0.5, error bars 0.25) on request
+        @test Nereus._gaia_alphas("Gaia", nothing) == (1.0, 1.0)
+        @test Nereus._gaia_alphas("Gaia", true) == (0.5, 0.25)
+        @test Nereus._gaia_alphas("HARPS", 0.5) == (1.0, 1.0)
+        params2 = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                         planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS", "Gaia"]),
+                         data = data, M_s = 1.0)
+        nm2 = params2.layout.unfrozen_names
+        v2 = Dict(replace(k, "GaiaDR4" => "Gaia") => x for (k, x) in v)
+        arr2 = zeros(60, length(nm2) + 1, 1)
+        for i in 1:60
+            arr2[i, 1:end-1, 1] = [v2[x] for x in nm2]
+            arr2[i, end, 1] = -0.1 * i
+        end
+        chains2 = Chains(arr2, vcat(Symbol.(nm2), :lp))
+        for (f, kw) in ((plot_rv_phasefold, (; n_draws = 100)), (plot_rv_timeseries, (;)))
+            for (ga, want) in ((nothing, (1.0, 1.0)), (0.5, (0.5, 0.25)))
+                fg = f(chains2, params2, data; kw..., gaia_rv_alpha = ga)
+                for axx in _fb_axes(fg)[1:2]
+                    eb = [p for p in axx.scene.plots if p isa _FMk.Errorbars]
+                    sc = [p for p in axx.scene.plots if p isa _FMk.Scatter && length(p[1][]) == 15]
+                    @test length(eb) == 2
+                    ebg = only(p for p in eb if length(p[1][]) == 15)
+                    ebh = only(p for p in eb if length(p[1][]) == n - 15)
+                    @test ebg.alpha[] ≈ want[2] && ebh.alpha[] == 1.0
+                    @test only(sc).alpha[] ≈ min(want[1], f === plot_rv_phasefold ? 0.9 : 1.0)
+                end
+            end
+        end
+    end
+
     @testset "default plot set: no rv_astrom_phasefold" begin
         target, jchains, _, _ = _fb_joint_target()
         kinds = Nereus._auto_plot_kinds(jchains, target.params, target.data)

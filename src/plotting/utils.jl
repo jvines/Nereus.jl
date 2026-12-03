@@ -2002,7 +2002,30 @@ end
 # legend name, missions "Hipparcos"/"Gaia"). Without an entry the key is shown as is.
 const INSTRUMENT_NAMES = Ref(Dict{String,String}())
 const ASTROMETRY_NAMES = Ref(Dict{String,String}())
-_inst_display(ins) = get(INSTRUMENT_NAMES[], String(ins), String(ins))
+# Legend names of instruments that `output.instrument_names` does not name:
+# the Gaia RVS epoch RVs read "Gaia" under any of their names.
+const DEFAULT_INSTRUMENT_DISPLAY = Dict("GAIA_RVS" => "Gaia", "Gaia RVS" => "Gaia",
+                                        "GAIA RVS" => "Gaia", "Gaia_RVS" => "Gaia")
+_inst_display(ins) = get(INSTRUMENT_NAMES[], String(ins),
+                         get(DEFAULT_INSTRUMENT_DISPLAY, String(ins), String(ins)))
+
+# The Gaia RVS epoch RVs, under the name Nereus gives them or a legacy one.
+_is_gaia_rv(ins) = uppercase(String(ins)) in ("GAIA", "GAIA_RVS", "GAIA RVS") ||
+                   uppercase(_inst_display(ins)) in ("GAIA", "GAIA RVS")
+
+"""Opacity of the Gaia RVS epoch RVs' markers when `output.gaia_rv_alpha` (or the
+plots' `gaia_rv_alpha` keyword) asks for translucent Gaia points without a value
+(`true`); their error bars are drawn at half of it. Unset (the default), Gaia is
+opaque like every other instrument."""
+const GAIA_RV_ALPHA = 0.5
+
+# Marker and error-bar opacity of instrument `ins`: opaque unless `gaia_rv_alpha`
+# is set and `ins` is the Gaia RVS epoch RVs.
+function _gaia_alphas(ins, gaia_rv_alpha)
+    (gaia_rv_alpha === nothing || gaia_rv_alpha === false || !_is_gaia_rv(ins)) && return (1.0, 1.0)
+    a = gaia_rv_alpha === true ? GAIA_RV_ALPHA : Float64(gaia_rv_alpha)
+    return (a, a / 2)
+end
 
 """
     _fold_mode_summary(chains, params, data) -> Dict{String, Any}

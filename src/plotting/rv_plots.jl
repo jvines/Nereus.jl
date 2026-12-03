@@ -32,7 +32,8 @@ function plot_rv_timeseries(chains, params, data;
                              robust_ylim::Bool=false,
                              ylim_instruments=nothing,
                              ylim_exclude=DEFAULT_YLIM_EXCLUDE,
-                             inst_palette=:cool)
+                             inst_palette=:cool,
+                             gaia_rv_alpha=nothing)
     inst_palette = _inst_palette(inst_palette)
     with_theme(nereus_theme()) do
         fig = Figure(; size=figsize)
@@ -183,12 +184,13 @@ function plot_rv_timeseries(chains, params, data;
                 append!(frame_y, raw_i); append!(frame_e, err_i); append!(frame_r, res_i)
                 append!(frame_t, t_i); append!(frame_i, fill(i, length(t_i)))
                 mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
-                errorbars!(ax, t_i, raw_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax, t_i, raw_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black, label=_inst_display(ins))
-                errorbars!(ax_r, t_i, res_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax_r, t_i, res_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black)
+                ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
+                errorbars!(ax, t_i, raw_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax, t_i, raw_i; color=mc, alpha=ma, marker=mk, markersize=12,
+                         strokewidth=2.0, strokecolor=(:black, ma), label=_inst_display(ins))
+                errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=12,
+                         strokewidth=2.0, strokecolor=(:black, ma))
             end
 
             # Component curves: each planet (gray when single, else along :cool),
@@ -238,13 +240,14 @@ function plot_rv_timeseries(chains, params, data;
                              label = raw_labeled ? nothing : "raw RV")
                     raw_labeled = true
                 end
-                errorbars!(ax, t_i, dec_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax, t_i, dec_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black,
+                ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
+                errorbars!(ax, t_i, dec_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax, t_i, dec_i; color=mc, alpha=ma, marker=mk, markersize=12,
+                         strokewidth=2.0, strokecolor=(:black, ma),
                          label = has_activity ? "$(_inst_display(ins)) (decorr.)" : _inst_display(ins))
 
-                errorbars!(ax_r, t_i, res_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax_r, t_i, res_i; color=mc, marker=mk, markersize=12,
+                errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=12,
                          strokewidth=2.0, strokecolor=:black)
             end
             if show_keplerian
@@ -599,6 +602,7 @@ function plot_rv_phasefold(chains, params, data;
                             color_by=:instrument,
                             bin::Bool=false,
                             bin_target::Int=12,
+                            gaia_rv_alpha=nothing,
                             _into=nothing)
     inst_palette = _inst_palette(inst_palette)
     color_by = Symbol(color_by)   # a job config passes a String
@@ -747,17 +751,18 @@ function plot_rv_phasefold(chains, params, data;
         leg_elems = Any[]; leg_names = String[]
         for (i, ins) in enumerate(inst_names)
             mask = (data.rv_inst .== i) .& keep
+            ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
 
             # Error bars as plot_rv_timeseries draws them: opaque, in the
-            # point's own colour, under the marker.
+            # point's own colour, under the marker (Gaia RVS translucent).
             errorbars!(ax, phases_data[mask], rv_folded[mask],
                         data.rv_err[mask];
-                        pt_color(i, mask)..., linewidth=ERRBAR_LW)
+                        pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
             scatter!(ax, phases_data[mask], rv_folded[mask];
                       pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
-                      strokewidth=1.5, strokecolor=:black,
-                      alpha=data_alpha)
+                      strokewidth=1.5, strokecolor=(:black, ma),
+                      alpha=min(data_alpha, ma))
             push!(leg_elems, MarkerElement(;
                       color = color_by === :bjd ? (:white, 0.9) :
                               inst_color(i, length(inst_names); palette=inst_palette),
@@ -767,12 +772,12 @@ function plot_rv_phasefold(chains, params, data;
 
             errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
-                        pt_color(i, mask)..., linewidth=ERRBAR_LW)
+                        pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
             scatter!(ax_r, phases_data[mask], residuals[mask];
                       pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
-                      strokewidth=1.5, strokecolor=:black,
-                      alpha=data_alpha)
+                      strokewidth=1.5, strokecolor=(:black, ma),
+                      alpha=min(data_alpha, ma))
         end
         color_by === :bjd && Colorbar(ga[1:2, 2]; colormap = NEREUS_CMAP,
                                       limits = tlim, label = "BJD",
@@ -784,8 +789,12 @@ function plot_rv_phasefold(chains, params, data;
         # mean, which matters exactly when the fold is hard to read.
         # The bins are made of the points that set the y-limits: a Gaia RVS
         # epoch RV (150 m/s) would give a bin an error bar that spans the figure.
+        # Whatever their name, an instrument 10x less precise than the best of
+        # those that set the limits does not set them either (every point of
+        # the others does, a lone one the model misses included).
         ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
                                         ylim_instruments, ylim_exclude)
+        ykeep = ykeep .& _precise_points(data.rv_err, data.rv_inst; factor = Inf, among = ykeep)
         xb = Float64[]; yb = Float64[]; eb = Float64[]
         if bin && count(ykeep) > 50
             xb, yb, eb = bin_phasefold(phases_data[ykeep], rv_folded[ykeep];

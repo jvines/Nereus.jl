@@ -509,6 +509,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                                       psi_tol::Real = 0.02,
                                       n_track::Int = 1200,
                                       bin::Bool = false,
+                                      gaia_rv_alpha = nothing,
                                       mission_names = nothing)
     color_by = Symbol(color_by)   # a job config passes a String
     color_by in (:instrument, :bjd) || throw(ArgumentError(
@@ -534,7 +535,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         plot_rv_phasefold(chains, params, data; planet = planet_idx,
                           n_draws, credmass, subtract_gp, robust_ylim,
                           ylim_instruments, ylim_exclude, inst_palette, color_by,
-                          bin, _into = (fig, fig[1, 1]))
+                          bin, gaia_rv_alpha, _into = (fig, fig[1, 1]))
         ax = _am_sky_axis(fig[2, 1])
         _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                       linewidth = _am_wide_linewidth(S))
@@ -548,7 +549,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
             plot_rv_phasefold(chains, params, data; planet = planet_idx,
                               n_draws, credmass, subtract_gp, robust_ylim,
                               ylim_instruments, ylim_exclude, inst_palette, color_by,
-                              bin, _into = (fz, fz[1, 1]))
+                              bin, gaia_rv_alpha, _into = (fz, fz[1, 1]))
             axz = _am_sky_axis(fz[2, 1])
             _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
             _am_legend!(fz[3, 1], axz; nbanks = 2)

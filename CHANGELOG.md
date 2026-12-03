@@ -37,6 +37,17 @@ git history (`git log --first-parent develop`).
   come from the points of the instruments that set them (not Gaia by default, under `Gaia` or `GAIA_RVS`), of
   instruments within 10x the best median error (whatever their name), less any point whose error is over 3x its
   instrument's median, and the model. Points outside are clipped, unmarked.
+- **The Gaia RVS epoch RVs never set the y-limits of `RV_phasefold` and of the RV panel of `rv_phasefold_astrom_sky`**
+  (and its mission variants) by default, whatever their name: the limits come from the other instruments, within 10x
+  the best median error, with the model line and band. Off-scale Gaia points are not drawn and not marked.
+- **The Gaia RVS epoch RVs are named `Gaia` in the legends** (`GAIA_RVS`, `Gaia RVS`) unless `output.instrument_names`
+  names them.
+
+### Added (plots)
+
+- **`output.gaia_rv_alpha`** (unset by default: opaque): the opacity of the Gaia RVS markers in `rv_timeseries`,
+  `RV_phasefold` and the RV panel of `rv_phasefold_astrom_sky`, data and residual panels, their error bars at half of
+  it (0.5 gives 0.25), so they do not dominate. Every other instrument keeps opaque error bars in the point colour.
 - **The log-posterior density figures (`plot_posteriors`, full and `inference_`, and `plot_posteriors_lp`) carry a
   colourbar**, `Draws per bin` on the log10 `cool` scale of the hexbins; a parameter drawn as points has none.
 
