@@ -1081,7 +1081,10 @@ Index block for an RV + astrometry planet (no transit). Same as
 `RVOnlyBlock` plus two astrometry slots:
 
 - `inc::Int`   : orbit inclination slot (rad)
-- `Omega::Int` : longitude of ascending node slot (rad)
+- `Omega::Int` : longitude of the node slot (rad), orvara's convention (see
+  [`build_orbit`](@ref)): paired with the star's ω★ it is the position angle of
+  the node where the COMPANION moves toward the observer. The receding-node Ω
+  of orbitize!, Octofitter and Exo-Striker's default is this Ω + 180°.
 
 Inclination is sampled with a `Sine(0, π)` prior (isotropic in
 cos i) by default, matching EMPEROR II. Omega is uniform on [0, 2π).
@@ -1150,7 +1153,8 @@ Keplerian carrying *two* RV semi-amplitudes: `K_A` (primary, applied to
 - `e2::Int`    : second eccentricity slot (`√e cos ω`, `e cos ω`, or `ω`)
 - `t::Int`     : time anchor slot (`M₀`, `Tp`, or `Tc`)
 - `inc::Int`   : binary inclination slot (rad); `0` when RV-only (no astrometry)
-- `Omega::Int` : longitude of ascending node slot (rad); `0` when RV-only
+- `Omega::Int` : longitude of the node slot (rad), orvara's convention as in
+  `RVASBlock`; `0` when RV-only
 
 For the RV-only binary (`BINARY_RV = (:RV, :SB)`) `inc` and `Omega` are
 `0` sentinels — no astrometry geometry is allocated. For the full

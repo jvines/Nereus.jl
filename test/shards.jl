@@ -44,6 +44,7 @@ const TEST_UNITS = [
     (name = "astrometry/test_data.jl", seconds = 2, files = ["astrometry/test_data.jl"]),
     (name = "astrometry/test_projection.jl", seconds = 2, files = ["astrometry/test_projection.jl"]),
     (name = "astrometry/test_reflex_kernel.jl", seconds = 3, files = ["astrometry/test_reflex_kernel.jl"]),
+    (name = "astrometry/test_angle_convention.jl", seconds = 1, files = ["astrometry/test_angle_convention.jl"]),
     (name = "astrometry/test_likelihood.jl", seconds = 1, files = ["astrometry/test_likelihood.jl"]),
     (name = "astrometry/test_sine_prior.jl", seconds = 1, files = ["astrometry/test_sine_prior.jl"]),
     (name = "astrometry/test_param_modes.jl", seconds = 3, files = ["astrometry/test_param_modes.jl"]),
@@ -124,6 +125,7 @@ const TEST_UNITS = [
     (name = "test_hgca_gost_channel.jl", seconds = 8, files = ["test_hgca_gost_channel.jl"]),
     (name = "test_gaia_parallax.jl", seconds = 3, files = ["test_gaia_parallax.jl"]),
     (name = "test_gaia_plx_prior.jl", seconds = 2, files = ["test_gaia_plx_prior.jl"]),
+    (name = "test_rv_jitter_default.jl", seconds = 8, files = ["test_rv_jitter_default.jl"]),
     (name = "test_gaia_plx_wiring.jl", seconds = 4, files = ["test_gaia_plx_wiring.jl"]),
     (name = "test_fetch_resume.jl", seconds = 14, files = ["test_fetch_resume.jl"]),
     (name = "test_fit_summary_transdim.jl", seconds = 138, files = ["test_fit_summary_transdim.jl"]),
@@ -160,6 +162,7 @@ const TEST_UNITS = [
     (name = "test_transdim_pt_emcee_defaults.jl", seconds = 666, files = ["test_transdim_pt_emcee_defaults.jl"]),
     (name = "test_circular.jl", seconds = 69, files = ["test_circular.jl"]),
     (name = "test_node_flip.jl", seconds = 27, files = ["test_node_flip.jl"]),
+    (name = "test_circular_wrap.jl", seconds = 60, files = ["test_circular_wrap.jl"]),
     (name = "test_de_move.jl", seconds = 4, files = ["test_de_move.jl"]),
     (name = "test_cyclic_inclination.jl", seconds = 9, files = ["test_cyclic_inclination.jl"]),
     # measured: 49 s, one process, 8 threads (2026-11-11)
@@ -257,6 +260,7 @@ const TEST_UNITS = [
     (name = "test_phot_supersampling.jl", seconds = 0, files = ["test_phot_supersampling.jl"]),
     (name = "test_sampler_determinism.jl", seconds = 92, files = ["test_sampler_determinism.jl"]),
     (name = "test_bls_informed_phot.jl", seconds = 4, files = ["test_bls_informed_phot.jl"]),
+    (name = "test_transit_init.jl", seconds = 30, files = ["test_transit_init.jl"]),
     (name = "test_evidence_curved.jl", seconds = 4, files = ["test_evidence_curved.jl"]),
     (name = "test_evidence_gaussian.jl", seconds = 0, files = ["test_evidence_gaussian.jl"]),
     (name = "test_evidence_settling.jl", seconds = 20, files = ["test_evidence_settling.jl"]),
@@ -289,9 +293,10 @@ const TEST_UNITS = [
     (name = "test_activity_phase.jl", seconds = 40, files = ["test_activity_phase.jl"]),
     (name = "test_plot_trace_thinning.jl", seconds = 2, files = ["test_plot_trace_thinning.jl"]),
     (name = "test_plot_posteriors_thinning.jl", seconds = 3, files = ["test_plot_posteriors_thinning.jl"]),
-    # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws.
-    # Measured locally (arm64), on its own in a fresh process.
-    (name = "test_plot_memory.jl", seconds = 111, files = ["test_plot_memory.jl"]),
+    # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws,
+    # plus 200-walker PNG + PDF traces at 2.1M draws. The original 111 s was
+    # measured locally (arm64); allow 30 s for the added trace regression.
+    (name = "test_plot_memory.jl", seconds = 141, files = ["test_plot_memory.jl"]),
     (name = "test_plot_precompile_workload.jl", seconds = 26, files = ["test_plot_precompile_workload.jl"]),
     (name = "test_fit_precompile_workload.jl", seconds = 15, files = ["test_fit_precompile_workload.jl"]),
     (name = "test_nonfinite_draws.jl", seconds = 25, files = ["test_nonfinite_draws.jl"]),

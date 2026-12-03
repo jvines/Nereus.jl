@@ -597,6 +597,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
     jit = _sym_set(jitter)
     seam_msgs = String[]
     at_zero = String[]                    # jitters consistent with zero
+    jit_hi = String[]                     # jitters piled at their upper bound
     # Angles whose prior covers only part of their range (`angle_range`:
     # name => the full range, "[0, 2π)" or "[0, π]"). A rail there is the
     # user's own restriction, and the message says so.
@@ -640,6 +641,9 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
             frac_lo = 0.0
         end
 
+        (p in jit && !is_circ && (med_rail_hi || frac_hi > edge_mass_frac)) &&
+            push!(jit_hi, string(p))
+
         if is_circ && (med_rail_lo || med_rail_hi ||
                        frac_lo > edge_mass_frac || frac_hi > edge_mass_frac)
             f = max(frac_lo, frac_hi)
@@ -668,6 +672,11 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
             haskey(arange, p) && push!(restricted, "$(p) (full range $(arange[p]))")
         end
     end
+
+    isempty(jit_hi) || @warn "jitter posterior piled against its prior's upper bound: " *
+        join(jit_hi, ", ") * ". The prior cap is truncating the noise this instrument " *
+        "needs, and the other parameters (the orbit, the other jitters) absorb the " *
+        "excess. Widen the prior (e.g. sigma_<inst> ~ LogUniform(0.1, 2e4) m/s)."
 
     if isempty(offenders)
         return FitHealthCheck(:prior_rail, :ok,

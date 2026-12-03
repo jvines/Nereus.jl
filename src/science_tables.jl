@@ -456,7 +456,7 @@ const _DERIVED_UNITS = Dict{String, String}(
     "depth_ppm" => "ppm",   "rho_star_transit" => "g/cm3",
     "grazing_frac" => "",
     # companion argument of periastron, sky separation and position angle
-    "omega_p_deg" => "deg", "sep_mas" => "mas", "pa_deg" => "deg",
+    "sep_mas" => "mas", "pa_deg" => "deg",
     # system rows (no planet suffix): RV-trend bounds, stellar M and log g
     "trend_P_min" => "d",   "trend_K_min" => "m/s",
     "trend_Msini_min" => "M_jup", "trend_Mc_min_torres" => "M_jup",
@@ -697,7 +697,7 @@ function _texsym(name::AbstractString)
     m = match(r"^(.*)_k(\d+)$", s)
     if m !== nothing
         base, k = m.captures[1], m.captures[2]
-        sym = Dict("P"=>"P", "K"=>"K", "ecc"=>"e", "omega_deg"=>"\\omega", "omega_p_deg"=>"\\omega_p",
+        sym = Dict("P"=>"P", "K"=>"K", "ecc"=>"e", "omega_deg"=>"\\omega",
                    "sep_mas"=>"\\rho", "pa_deg"=>"\\mathrm{PA}",
                    "Mo"=>"M_0", "phic"=>"\\phi_c", "Tp"=>"T_p", "Tc"=>"T_c", "sesinw"=>"\\sqrt{e}\\sin\\omega",
                    "secosw"=>"\\sqrt{e}\\cos\\omega", "msini_earth"=>"M\\sin i",

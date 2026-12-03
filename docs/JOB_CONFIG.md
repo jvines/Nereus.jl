@@ -1035,6 +1035,13 @@ prior when that degeneracy is present.
   peak's least-squares sinusoid. Needs no `init` and `init_strategy` `"prior"`.
   Use it with `period_jump_prob`: walkers spread over several peaks leave the
   ensemble multimodal, where its local moves stall.
+- **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default `false`) — `true` starts every walker's
+  transiting planets (transit geometry slots, a sampled period, time anchor `phic` or `Tc`) at the box
+  least-squares solution of the photometry within their period prior: P, the time anchor and Rp/R★ = √depth
+  (`geom = "b_rr"`), scattered by the search's resolution; the rest from the prior. Use it when the period prior is
+  wide against what the light curve measures (a joint fit that widens a published ephemeris so the transits in the
+  fit set it): prior draws then start outside the transit basin and settle in local modes. Only where the walkers
+  start changes. A planet whose best peak has BLS SNR < 7 keeps its prior draws, with a warning.
 - **`period_jump_prob`** (same samplers; default `0.0`) — per walker, step and
   planet, the probability of a period jump: an independence draw of the
   planet's (P, K, time anchor) from that mixture, or its period times a harmonic
@@ -1186,7 +1193,7 @@ numbers live under `fitted` / `derived`
       "msini_earth_k1": { /*…*/ }, "a_au_k1": { /*…*/ }, "Teq_k1": { /*…*/ },
       // not-sampled quantities: P_days_k1 / P_yr_k1 (:a_driven), K_k1 (m/s; :a_driven and
       // :M_sec_driven), and for astrometric planets a_mas_k1 (mas) and alpha_star_uas_k1 (μas)
-      // omega_p_deg_k1 (deg): the companion's argument of periastron, omega_star + 180, in [0, 360).
+      // omega_deg_k1 (deg) is the star's argument of periastron; the companion's is omega + 180 (not reported).
       // sep_mas_k1 (mas) / pa_deg_k1 (deg, east of north): companion sky separation and position
       //   angle at star.separation_epoch (default data.t_ref), astrometric planets only.
       // System and stellar rows carry no _k suffix:

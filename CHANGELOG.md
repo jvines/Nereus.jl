@@ -12,6 +12,10 @@ git history (`git log --first-parent develop`).
   naming its replacements: `rv_phasefold` (`RV_phasefold_K*`), `astrometry_model` (`astrometry_model_K*` and its
   variants) and `rv_phasefold_astrom_sky` (`rv_phasefold_astrom_sky_K*`).
 
+- **`omega_p_deg`** is no longer reported. It was the companion's argument of periastron, `omega_deg` + 180°, so it
+  carried nothing new and was mistaken for a 180° disagreement with orvara and Exo-Striker. `omega_deg` is the
+  star's argument of periastron (the RV convention, as in orvara and Exo-Striker); the companion's is ω + 180°.
+
 ### Fixed (plots)
 
 - **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
@@ -43,6 +47,10 @@ git history (`git log --first-parent develop`).
 - **The Gaia RVS epoch RVs are named `Gaia` in the legends** (`GAIA_RVS`, `Gaia RVS`) unless `output.instrument_names`
   names them.
 
+- **Multi-walker PDF traces use one raster per figure.** With `output.save_pdf = true`, each walker allocated
+  a separate axis-sized bitmap during PDF export, exhausting memory on large ensembles. Every walker is still
+  drawn, thinned to at most 1500 points, with the same opacity and line width; PNG traces are unchanged.
+
 ### Added (plots)
 
 - **`output.gaia_rv_alpha`** (unset by default: opaque): the opacity of the Gaia RVS markers in `rv_timeseries`,
@@ -50,6 +58,14 @@ git history (`git log --first-parent develop`).
   it (0.5 gives 0.25), so they do not dominate. Every other instrument keeps opaque error bars in the point colour.
 - **The log-posterior density figures (`plot_posteriors`, full and `inference_`, and `plot_posteriors_lp`) carry a
   colourbar**, `Draws per bin` on the log10 `cool` scale of the hexbins; a parameter drawn as points has none.
+
+### Added (samplers)
+
+- **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default off): the transiting planets start every walker at
+  the box least-squares solution of the photometry within their period prior (P, time anchor, Rp/R★), the rest from
+  the prior. For joint fits whose period prior is wide against the light curve: on CoRoT-7 (CoRoT LRa01, P prior
+  σ = 1e-3 d, uniform φ_c) prior starts left 70 to 140 of 200 walkers in modes 54 to 350 below the transit mode in
+  ln p after 40000 steps.
 
 ## 0.9.18
 
