@@ -134,6 +134,7 @@ function plot_rv_timeseries(chains, params, data;
         frame_y = Float64[]; frame_e = Float64[]
         frame_r = Float64[]; frame_raw = Float64[]
         frame_t = Float64[]; frame_i = Int[]
+        frame_model = Float64[]     # the model curves drawn
         inst_ok = _ylim_keep_inst(collect(1:length(inst_names)), params;
                                   ylim_instruments, ylim_exclude)
 
@@ -197,9 +198,9 @@ function plot_rv_timeseries(chains, params, data;
                 for (j, k) in enumerate(pidx)
                     col = np_draw <= 1 ? NEREUS_COLORS.kep :
                           cgrad(NEREUS_CMAP)[(j - 0.5) / np_draw]
-                    lines!(ax, t_dense .- tmin, kep_dense[j];
-                           color=col, linewidth=MODEL_LW,
-                           label="planet $(('a' + k))")    # star='a', first planet='b'
+                    _ts_model_line!(ax, t_dense .- tmin, kep_dense[j], col;
+                                    label="planet $(('a' + k))")    # star='a', first planet='b'
+                    append!(frame_model, kep_dense[j])
                 end
             end
             trend_dense !== nothing &&
@@ -210,9 +211,11 @@ function plot_rv_timeseries(chains, params, data;
                 lines!(ax, t_dense .- tmin, act_dense;
                        color=NEREUS_COLORS.gp, linewidth=MODEL_LW, label="activity")
             ncomp = np_draw + (act_dense !== nothing ? 1 : 0) + (trend_dense !== nothing ? 1 : 0)
-            (show_total && ncomp >= 2) &&
-                lines!(ax, t_dense .- tmin, total_dense;
-                       color=NEREUS_COLORS.model, linewidth=MODEL_LW + 0.6, label="total")
+            if show_total && ncomp >= 2
+                _ts_model_line!(ax, t_dense .- tmin, total_dense, NEREUS_COLORS.model;
+                                linewidth = RV_TS_MODEL_LW + 0.5, label = "total")
+                append!(frame_model, total_dense)
+            end
         else
             # === Legacy decorrelation view (raw vs activity-decorrelated) =====
             raw_labeled = false
@@ -252,9 +255,9 @@ function plot_rv_timeseries(chains, params, data;
                 # residuals below are taken about.
                 kep_dense = compute_rv_model_on_grid(theta_med, data, t_dense;
                                                      include_trend = true)
-                lines!(ax, t_dense .- tmin, kep_dense;
-                       color = NEREUS_COLORS.kep, linewidth = MODEL_LW,
-                       label = has_trend ? "Keplerian + trend" : "Keplerian")
+                _ts_model_line!(ax, t_dense .- tmin, kep_dense, NEREUS_COLORS.kep;
+                                label = has_trend ? "Keplerian + trend" : "Keplerian")
+                append!(frame_model, kep_dense)
             end
         end
 
@@ -270,7 +273,11 @@ function plot_rv_timeseries(chains, params, data;
                 tellheight=true, tellwidth=false,
                 nbanks=2)
 
-        # Y-frame: every point drawn, with its error bar (`_frame_all_ylims!`).
+        # Y-frame from the data: the points of the instruments that set the
+        # limits (not the Gaia RVS epoch RVs by default) with their error bars,
+        # less any point whose error is over 3x its instrument's median (one
+        # wild point must not flatten the series), and the model curves drawn;
+        # the residual panel likewise. Points outside are clipped, unmarked.
         # `robust_ylim` keeps the zoom that keeps single-instrument outliers
         # (FEROS at the right edge in HD 18599) out of the frame: quantiles on
         # dense data, every point but 5-robust-sigma outliers on a sparse one
@@ -282,8 +289,9 @@ function plot_rv_timeseries(chains, params, data;
                              keep = _ylim_keep_inst(data.rv_inst, params;
                                                     ylim_instruments, ylim_exclude))
         else
-            _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e; extra = frame_raw,
-                              keep = inst_ok[frame_i])
+            keep = inst_ok[frame_i] .& _precise_points(frame_e, frame_i)
+            _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e;
+                              extra = vcat(frame_raw, frame_model), keep = keep)
         end
 
         if output !== nothing
@@ -295,6 +303,40 @@ function plot_rv_timeseries(chains, params, data;
     end
 end
 
+
+# The model curves of the RV time series: thin and translucent, under the
+# points, so a short-period Keplerian over a long baseline (a solid comb at full
+# opacity) lets the data show through.
+const RV_TS_MODEL_ALPHA = 0.45
+const RV_TS_MODEL_LW = 1.2
+function _ts_model_line!(ax, x, y, col; linewidth = RV_TS_MODEL_LW, kw...)
+    p = lines!(ax, x, y; color = (col, RV_TS_MODEL_ALPHA), linewidth = linewidth, kw...)
+    translate!(p, 0, 0, -1)
+    return p
+end
+
+"""
+    _precise_points(err, inst; factor = 3) -> Vector{Bool}
+
+The points whose error is at most `factor` times the median error of their own
+instrument: the ones that set an RV time series' y-limits. A single point with
+a huge error bar (a bad night, a low-S/N spectrum) left out; a whole imprecise
+instrument kept.
+"""
+function _precise_points(err::AbstractVector{<:Real}, inst::AbstractVector{<:Integer};
+                         factor::Real = 3)
+    out = trues(length(err))
+    for i in unique(inst)
+        m = findall(==(i), inst)
+        e = [abs(err[j]) for j in m if isfinite(err[j])]
+        isempty(e) && continue
+        lim = factor * median(e)
+        for j in m
+            out[j] = isfinite(err[j]) && abs(err[j]) <= lim
+        end
+    end
+    return out
+end
 
 """
     plot_rv_components(chains, params, data; output=nothing, fmt=:png, ...)

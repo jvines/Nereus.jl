@@ -227,4 +227,53 @@ end
         @test length(eb) == 1 && length(eb[1][1][]) == length(target.data.t_rv)
         @test all(opaque, eb)
     end
+
+    @testset "rv_timeseries: translucent model, y-frame from the precise data" begin
+        # a 0.79 d planet over 3000 d: the model is a solid comb at full opacity
+        rng = MersenneTwister(21)
+        n = 80
+        t = sort(2_457_000.0 .+ 3000 .* rand(rng, n))
+        inst = [i <= 20 ? 3 : (isodd(i) ? 1 : 2) for i in 1:n]          # 3 = Gaia
+        err = [i == 3 ? 60.0 : 1.5 for i in inst]
+        err[25] = 40.0                                                   # one wild HARPS point
+        data = Data(; t_rv = t, rv = zeros(n), rv_err = err, rv_inst = inst)
+        params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                        planet_modes = [RV_ONLY],
+                        instruments = InstrumentConfig(rv = ["HARPS", "ESPRESSO", "Gaia"]),
+                        data = data, M_s = 1.0)
+        v = Dict("P_k1" => 0.79, "K_k1" => 20.0, "sesinw_k1" => 0.0, "secosw_k1" => 0.0,
+                 "Mo_k1" => 0.3, "gamma_HARPS" => 0.0, "gamma_ESPRESSO" => 0.0, "gamma_Gaia" => 0.0,
+                 "sigma_HARPS" => 0.5, "sigma_ESPRESSO" => 0.5, "sigma_Gaia" => 0.5)
+        θ = Theta{Float64}(params)
+        for (k, x) in v
+            set_param!(θ, k, x)
+        end
+        data.rv .= rv_predictions(θ, data)[1] .+ [i == 3 ? 70.0 : 1.5 for i in inst] .* randn(rng, n)
+        data.rv[25] -= 120.0
+        nm = params.layout.unfrozen_names
+        arr = zeros(20, length(nm) + 1, 1)
+        for i in 1:20
+            arr[i, 1:end-1, 1] = [v[x] for x in nm]
+            arr[i, end, 1] = -0.1 * i
+        end
+        chains = Chains(arr, vcat(Symbol.(nm), :lp))
+        fig = plot_rv_timeseries(chains, params, data)
+        ax, ax_r = _fb_axes(fig)[1:2]
+        kep = only(p for p in ax.scene.plots if p isa _FMk.Lines)
+        c = _FMk.to_color(kep.color[])
+        @test c.alpha <= 0.5 && kep.linewidth[] <= 1.5
+        lo, hi = ax.limits[][2]
+        precise = [i != 3 && j != 25 for (j, i) in enumerate(inst)]
+        model = rv_predictions(θ, data)[1]
+        @test all(lo .<= data.rv[precise] .- err[precise]) && all(data.rv[precise] .+ err[precise] .<= hi)
+        @test lo >= -40 && hi <= 40                 # neither Gaia nor the wild point sets it
+        @test !(lo <= data.rv[25] <= hi)            # clipped, not framed
+        rlo, rhi = ax_r.limits[][2]
+        res = data.rv .- model
+        @test all(rlo .<= res[precise] .- err[precise]) && all(res[precise] .+ err[precise] .<= rhi)
+        @test rhi <= 20
+        # every point is drawn as itself; nothing stands in at the edges
+        @test sum(length(p[1][]) for p in ax.scene.plots if p isa _FMk.Scatter) == n
+        @test Nereus._precise_points(err, inst) == [j != 25 for j in 1:n]
+    end
 end
