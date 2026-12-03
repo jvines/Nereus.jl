@@ -680,13 +680,13 @@ broken(args...) = error("the network must not be touched here")
             # 5. the job block
             data, irv, _, _, iiad, _, prov = Nereus._build_data(Dict("gaia_dr4" =>
                 Dict("source_id" => SID, "local_dir" => [nas], "cache_dir" => joinpath(top, "c3"))))
-            @test irv == ["GAIA_RVS"] && iiad == ["GaiaDR4_$SID"]
+            @test irv == ["Gaia"] && iiad == ["GaiaDR4_$SID"]
             @test Nereus.n_iad(data.iad) == length(ref_a.t)
             @test haskey(prov["products"]["epoch_rv"], "local_file")
             data, irv, _, _, iiad, _, _ = Nereus._build_data(Dict("gaia_dr4" =>
                 Dict("source_id" => SID, "epoch_rv_path" => rp, "epoch_astrometry" => false,
                      "cache_dir" => joinpath(top, "c3"))))
-            @test irv == ["GAIA_RVS"] && isempty(iiad)
+            @test irv == ["Gaia"] && isempty(iiad)
             errs = Nereus._validate_gaia_dr4!(String[], Dict("source_id" => SID,
                 "local_dir" => [joinpath(top, "missing")], "epoch_rv_path" => 3,
                 "epoch_astrometry_path" => ap, "epoch_astrometry" => false))
@@ -708,7 +708,7 @@ broken(args...) = error("the network must not be touched here")
                                         "bis" => [0.1, 0.2, 0.3]))
             data, irv, ipm, ias, iiad, outl, prov =
                 Nereus._build_data(Dict("rv" => rvb, "gaia_dr4" => blk()))
-            @test irv == ["GAIA_RVS", "HARPS"]
+            @test irv == ["Gaia", "HARPS"]
             @test length(data.t_rv) == 19 && count(==(1), data.rv_inst) == 16
             @test iiad == fill("GaiaDR4_$SID", 1)
             @test Nereus.n_iad(data.iad) == 360
@@ -718,7 +718,7 @@ broken(args...) = error("the network must not be touched here")
                 blk(rv_instrument = "RVS", jitter = false, epoch_astrometry = true)))
             @test irv == ["RVS"] && isempty(iiad) && Nereus.n_iad(data.iad) == 360
             # double counting is refused
-            rvg = deepcopy(rvb); rvg["values"]["instrument"] = fill("GAIA_RVS", 3)
+            rvg = deepcopy(rvb); rvg["values"]["instrument"] = fill("Gaia", 3)
             @test_throws ArgumentError Nereus._build_data(Dict("rv" => rvg, "gaia_dr4" => blk()))
             @test_throws ArgumentError Nereus._build_data(Dict("gaia_dr4" => blk(),
                 "iad" => Dict("instrument" => "GaiaDR4_$SID", "values" => Dict(
@@ -783,7 +783,7 @@ broken(args...) = error("the network must not be touched here")
                                  "detection_limits" => false, "loo" => false))
             Nereus.run_job(cfg)
             ch, meta = Nereus.load_chains(joinpath(out, "chains.nc"))
-            @test :gamma_GAIA_RVS in names(ch) && :sigma_GAIA_RVS in names(ch)
+            @test :gamma_Gaia in names(ch) && :sigma_Gaia in names(ch)
             s = Nereus.JSON3.read(read(joinpath(out, "summary.json"), String))
             @test s[:gaia_dr4][:source_id] == SID && s[:gaia_dr4][:n_rv] == 16
         end

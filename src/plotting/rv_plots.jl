@@ -15,7 +15,7 @@ zooms instead and can leave points outside the axes (see
 [`_tight_ylims_rv!`](@ref)).
 
 The y-limits are set by every instrument except `ylim_exclude` (default the
-Gaia RVS epoch RVs, `"GAIA_RVS"`); `ylim_instruments` instead names (or
+Gaia RVS epoch RVs, `"Gaia"`); `ylim_instruments` instead names (or
 indexes) the instruments that set them. A point outside the limits is drawn
 as a triangle on the axis edge.
 """

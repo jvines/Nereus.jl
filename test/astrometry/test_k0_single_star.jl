@@ -68,16 +68,16 @@ function _k0_data(; seed = 3, orb = nothing, M_sec = 0.0, orb_rv = nothing)
     return Data(; t_rv = t, rv = rv, rv_err = err, rv_inst = inst, iad = iad)
 end
 
-const _K0_INST = InstrumentConfig(rv = ["FEROS", "GAIA_RVS"], iad = ["", "GaiaDR4"])
+const _K0_INST = InstrumentConfig(rv = ["FEROS", "Gaia"], iad = ["", "GaiaDR4"])
 
 # The system priors a K = 1 job config carries, plx and M_pri among them.
 _k0_system_priors() = Dict{String, PriorSpec}(
     "plx" => NormalPrior(_K0.plx, 0.5),
     "M_pri" => NormalPrior(_K0.M_pri, 0.05),
     "gamma_FEROS" => UniformPrior(-3000.0, 0.0),
-    "gamma_GAIA_RVS" => UniformPrior(-3000.0, 0.0),
+    "gamma_Gaia" => UniformPrior(-3000.0, 0.0),
     "sigma_FEROS" => LogUniformPrior(0.1, 100.0),
-    "sigma_GAIA_RVS" => LogUniformPrior(0.1, 2000.0),
+    "sigma_Gaia" => LogUniformPrior(0.1, 2000.0),
     "sigma_iad_GaiaDR4" => ModJeffreysPrior(0.05, 1.0))
 
 _k0_planet_priors(k; mode_as = true) = Dict{String, PriorSpec}(
@@ -103,8 +103,8 @@ end
 
 function _k0_set_system!(th)
     set_param!(th, "plx", 11.8)
-    set_param!(th, "gamma_FEROS", -1499.0); set_param!(th, "gamma_GAIA_RVS", -1210.0)
-    set_param!(th, "sigma_FEROS", 2.0); set_param!(th, "sigma_GAIA_RVS", 50.0)
+    set_param!(th, "gamma_FEROS", -1499.0); set_param!(th, "gamma_Gaia", -1210.0)
+    set_param!(th, "sigma_FEROS", 2.0); set_param!(th, "sigma_Gaia", 50.0)
     set_param!(th, "sigma_iad_GaiaDR4", 0.07)
     return th
 end
@@ -148,7 +148,7 @@ _k0_ll(th, data) = Nereus.rv_log_likelihood(th, data)   # RV + astrometry + the 
         d_rv = Data(; t_rv = data.t_rv, rv = data.rv, rv_err = data.rv_err,
                     rv_inst = data.rv_inst)
         p_rv = _k0_params(d_rv, PlanetDataSources[];
-                          instruments = InstrumentConfig(rv = ["FEROS", "GAIA_RVS"]),
+                          instruments = InstrumentConfig(rv = ["FEROS", "Gaia"]),
                           priors = filter(kv -> kv[1] != "sigma_iad_GaiaDR4",
                                           _k0_system_priors()))
         @test !("plx" in p_rv.layout.names)

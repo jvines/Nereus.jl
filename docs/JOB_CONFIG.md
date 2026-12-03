@@ -715,7 +715,7 @@ fit (a linear or TTV ephemeris from published mid-times).
   an error), `epoch_astrometry` / `epoch_rv` (default `true`). The astrometry
   is one more IAD instrument (`GaiaDR4_<source_id>`, or `instrument`; `jitter`
   and `clip_outliers` as for `iad`), the RVs one more RV instrument
-  (`GAIA_RVS`, or `rv_instrument`) with its own offset and jitter. Also
+  (`Gaia`, or `rv_instrument`) with its own offset and jitter. Also
   `drop_rv_outliers`, `offline`, `refresh`, `cache_dir`, `data_structure`.
   Local files instead of the archive (never contacted then): `local_dir`,
   `epoch_astrometry_path`, `epoch_rv_path`, `manifest`.

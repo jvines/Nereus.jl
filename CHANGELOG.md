@@ -5,6 +5,12 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.18
 
+### Changed (Gaia DR4)
+
+- **The Gaia DR4 epoch RVs are the instrument `Gaia`** (`gamma_Gaia`, `sigma_Gaia`), named by Nereus
+  (`GAIA_RV_INSTRUMENT`), which fetches them; it was `GAIA_RVS`. A `gaia_dr4` block's `rv_instrument` still
+  renames it. The RV plots leave `Gaia` out of their y-limits by default.
+
 ### Added (plots)
 
 - **`rv_phasefold_astrom_sky`**: per astrometric companion, the RV phase fold (`plot_rv_phasefold`: other signals
