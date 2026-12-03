@@ -16,8 +16,7 @@ zooms instead and can leave points outside the axes (see
 
 The y-limits are set by every instrument except `ylim_exclude` (default the
 Gaia RVS epoch RVs, `"Gaia"`); `ylim_instruments` instead names (or
-indexes) the instruments that set them. A point outside the limits is drawn
-as a triangle on the axis edge.
+indexes) the instruments that set them. Points outside the limits are not drawn.
 """
 function plot_rv_timeseries(chains, params, data;
                              output::Union{Nothing, String}=nothing,
@@ -282,14 +281,9 @@ function plot_rv_timeseries(chains, params, data;
             _tight_ylims_rv!(ax, ax_r, rv_centered, residuals;
                              keep = _ylim_keep_inst(data.rv_inst, params;
                                                     ylim_instruments, ylim_exclude))
-            t_all = data.t_rv .- tmin
-            _mark_clipped!(ax, t_all, rv_centered, data.rv_inst, length(inst_names); palette = inst_palette)
-            _mark_clipped!(ax_r, t_all, residuals, data.rv_inst, length(inst_names); palette = inst_palette)
         else
             _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e; extra = frame_raw,
                               keep = inst_ok[frame_i])
-            _mark_clipped!(ax, frame_t, frame_y, frame_i, length(inst_names); palette = inst_palette)
-            _mark_clipped!(ax_r, frame_t, frame_r, frame_i, length(inst_names); palette = inst_palette)
         end
 
         if output !== nothing
@@ -866,10 +860,6 @@ function plot_rv_phasefold(chains, params, data;
                                                        vcat(ci.median, yb .- eb, yb .+ eb), ci)))
         end
 
-        let ni = length(inst_names), kk = findall(keep)
-            _mark_clipped!(ax, phases_data[kk], rv_folded[kk], data.rv_inst[kk], ni; palette = inst_palette)
-            _mark_clipped!(ax_r, phases_data[kk], residuals[kk], data.rv_inst[kk], ni; palette = inst_palette)
-        end
 
         ph_lo, ph_hi = extrema(phases_data)
         ph_pad = 0.02 * (ph_hi - ph_lo)
