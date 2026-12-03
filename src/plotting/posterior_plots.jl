@@ -91,7 +91,7 @@ function plot_posteriors_lp(chains, params;
 
             fig = Figure(size = figsize)
             ax = Axis(fig[1, 1]; xlabel = nm, ylabel = "log P")
-            _lnp_density!(ax, v, lps)
+            _lnp_density!(ax, v, lps; cbar = fig[1, 2])
             vmax  = v[ibest]
             vmean = mean(v)
             vlines!(ax, [vmax]; color = :black, linewidth = 1.6,
