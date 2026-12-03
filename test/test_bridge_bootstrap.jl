@@ -511,8 +511,9 @@ end
     # End to end: bridge_evidence against 0.8.8's, on a pt_emcee chain.
     rng = MersenneTwister(20261025)
     n = 60
-    t = sort!(900 .* rand(rng, n))
-    rv = 40.0 .* sin.(2π .* t ./ 5.31) .+ 2.0 .* randn(rng, n)
+    t_rel = sort!(900 .* rand(rng, n))
+    t = t_rel .+ 2_460_000.0            # full BJD_TDB
+    rv = 40.0 .* sin.(2π .* t_rel ./ 5.31) .+ 2.0 .* randn(rng, n)
     tg = build_target(
         planets = (b = (P = LogUniformPrior(5.0, 5.6), K = LogUniformPrior(10.0, 100.0),
                         sesinw = UniformPrior(-0.7, 0.7), secosw = UniformPrior(-0.7, 0.7),

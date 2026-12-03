@@ -19,7 +19,7 @@ using Nereus, Test, Distributions
                         pmra = (5.0, 4.95, 4.92, 4.94, 4.9),
                         pmdec = (-3.0, -3.05, -3.07, -3.06, -3.1),
                         cov = cov, plx = 30.0, plx_err = 0.4, hip_id = 1)
-        rv = (t_rv = [58000.0, 58100.0, 58200.0], rv = [0.0, 1.0, 2.0],
+        rv = (t_rv = [58000.0, 58100.0, 58200.0] .+ 2_400_000.5, rv = [0.0, 1.0, 2.0],
               rv_err = [1.0, 1.0, 1.0])
         gaia = (plx = 14.36, plx_err = 0.02)
         function plxprior(; data, gaia_plx = nothing, priors = nothing, modes = [RVAS])

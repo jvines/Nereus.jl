@@ -5,13 +5,14 @@ using Test, Nereus, Random, Statistics
 include(joinpath(@__DIR__, "fixtures", "easy_rv_target.jl"))
 
 const _TO_DVDT = 0.02
+const _TO_T0 = 2_460_000.0   # the grid is relative to this full BJD_TDB
 
 function _to_data(; trend = true)
     rng = MersenneTwister(11)
     n = 80
     t = sort!(1000.0 .* rand(rng, n))
     rv = (trend ? _TO_DVDT .* (t .- 500) : zeros(n)) .+ 1.5 .* randn(rng, n) .+ 3.0
-    return t, rv
+    return t .+ _TO_T0, rv
 end
 
 const _TO_ENGINE = Dict("engine" => "pt_emcee",

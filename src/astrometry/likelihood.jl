@@ -184,7 +184,7 @@ function _catalogue_epoch(orb, M_sec, scans, window, t_ra::Float64, t_dec::Float
     if scans === nothing && (window == GAIA_DR3_WINDOW || window == GAIA_DR2_WINDOW)
         # No GOST plan: average over a stratified-jittered nominal scan set across the
         # release's window instead of the instantaneous reflex.
-        scans = _nominal_gaia_scans(window)
+        scans = _nominal_gaia_scans(_window_on(window, t_ra))
     end
     if scans === nothing
         if t_ra == t_dec
@@ -1085,6 +1085,10 @@ For each transit `i = 1..n` belonging to instrument `m`:
 
 where `Δη_orbit_i = Σ_k along_scan_projection(reflex_k(t_i), ψ_i)`
 sums the stellar reflex from every astrometry-bearing companion.
+With none -- K = 0, or every planet RV-only -- `Δη_orbit_i ≡ 0` and this is
+the single-star model: the same sampled ϖ, the same marginalised zero points
+and shared proper motion and the same `sigma_iad_*` jitters, so its evidence
+compares directly with the companion model's (`needs_plx_slot`).
 
 The design row has four non-zero entries — instrument `m`'s two
 zero-point columns `(sin ψ_i, cos ψ_i)` and the two shared columns
@@ -1789,9 +1793,13 @@ function astrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
     # An unbounded M_pri prior lets a sampler propose a primary mass ≤ 0 (or
     # NaN). There is no orbit there: reject it, rather than let the total mass
     # go negative and PlanetOrbits throw on the square root of -Inf. Only with
-    # astrometry: an RV-only fit may have no stellar mass at all.
-    data isa Data && has_astrometry(data) && !(astrom_M_pri(theta) > 0) &&
-        return T(-Inf)
+    # astrometry: an RV-only fit may have no stellar mass at all. And only with
+    # an M_pri slot: without an astrometric planet (the K = 0 single-star
+    # model) there is no reflex for a mass to scale, and `config.M_s` may well
+    # be NaN.
+    data isa Data && has_astrometry(data) &&
+        theta.params.layout.systemic.m_pri != 0 &&
+        !(astrom_M_pri(theta) > 0) && return T(-Inf)
     ll = relastrom_log_likelihood(theta, data) +
          hgca_log_likelihood(theta, data) +
          iad_log_likelihood(theta, data) +

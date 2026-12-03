@@ -5,8 +5,8 @@
 using Test, Nereus, Random, Statistics
 
 const _rvdat(n; seed = 3) = let rng = MersenneTwister(seed)
-    t = sort(rand(rng, n) .* 120) .+ 59000.0
-    v = 12.0 .* sin.(2π .* (t .- 59000.0) ./ 17.3) .+ 1.0 .* randn(rng, n)
+    t = sort(rand(rng, n) .* 120) .+ 2_459_000.0
+    v = 12.0 .* sin.(2π .* (t .- 2_459_000.0) ./ 17.3) .+ 1.0 .* randn(rng, n)
     (t = t, rv = v, rv_err = fill(1.0, n))
 end
 

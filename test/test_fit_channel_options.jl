@@ -6,7 +6,7 @@
 using Test, Nereus, Random, Statistics
 
 @testset "channel options reach the model" begin
-    t1 = collect(range(0, 300, length = 30)); t2 = t1 .+ 3
+    t1 = collect(range(2_460_000.0, 2_460_300.0, length = 30)); t2 = t1 .+ 3
     d = Dict{String,Any}("A" => (t = t1, rv = sin.(t1), rv_err = fill(1.0, 30)),
                          "B" => (t = t2, rv = sin.(t2), rv_err = fill(1.0, 30)))
     ch(; kw...) = Dict{String,Any}("source" => "RV", "data" => d,
@@ -76,7 +76,7 @@ using Test, Nereus, Random, Statistics
         t = sort!(1000.0 .* rand(rng, 80))
         rv = 0.02 .* (t .- 500) .+ 1.5 .* randn(rng, 80) .+ 3.0
         c = Dict{String,Any}("source" => "RV", "trend_order" => 1,
-                             "data" => Dict("SIM" => (t = t, rv = rv, rv_err = fill(1.5, 80))))
+                             "data" => Dict("SIM" => (t = t .+ 2_460_000.0, rv = rv, rv_err = fill(1.5, 80))))
         eng = Dict("engine" => "pt_emcee",
                    "options" => Dict("n_temps" => 3, "n_walkers" => 24,
                                      "n_steps" => 1200, "n_burnin" => 400))

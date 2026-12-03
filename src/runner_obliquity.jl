@@ -189,7 +189,7 @@ columns, `#` comments) or `values` (`bjd`, `rv`, `rv_err`), optional
 (`"m/s"` default or `"km/s"`). `sigma0` is read by the model builder;
 `instrument` and `pipeline` are recorded in the summary.
 """
-function _parse_rm_nights(blocks)
+function _parse_rm_nights(blocks; conv = (t, b, w) -> require_bjd(t; what = w))
     out = NamedTuple{(:tag, :t, :rv, :err), Tuple{String, Vector{Float64},
                                                     Vector{Float64}, Vector{Float64}}}[]
     for b in blocks
@@ -204,6 +204,7 @@ function _parse_rm_nights(blocks)
             c = Int.(collect(_get(b, :columns; default = [1, 2, 3])))
             t, rv, er = M[:, c[1]], M[:, c[2]], M[:, c[3]]
         end
+        t = conv(collect(Float64, t), b, "data.rm_nights `$tag`")
         unit = String(_get(b, :rv_unit; default = "m/s"))
         unit in ("m/s", "km/s") || error("data.rm_nights `$tag`: rv_unit must be m/s or km/s")
         if unit == "km/s"
@@ -227,13 +228,16 @@ exposures; exposures within `t14_hours / 2` of it are in transit.
 Optional per stack: `grid` ([min, max, n] in km/s; default [-60, 60, 241]),
 `norm_depth` (default true).
 """
-function _parse_tomo_stacks(blocks, P::Real, Tc::Real, ocfg)
+function _parse_tomo_stacks(blocks, P::Real, Tc::Real, ocfg;
+                           conv = (t, b, w) -> require_bjd(t; what = w))
+    require_bjd(Tc; what = "model.obliquity.Tc")
     out = TomoNight[]
     for b in blocks
         tag  = String(_get(b, :tag; required = true))
         prof = readdlm(String(_get(b, :profiles; required = true)))
         vg   = vec(readdlm(String(_get(b, :vgrid; required = true))))
-        t    = vec(readdlm(String(_get(b, :times; required = true))))
+        t    = conv(Float64.(vec(readdlm(String(_get(b, :times; required = true))))), b,
+                    "data.tomography `$tag`")
         berv = _has(b, :berv) ? vec(readdlm(String(_get(b, :berv)))) : nothing
         size(prof, 1) == length(t) || error("data.tomography `$tag`: $(size(prof, 1)) " *
             "profiles but $(length(t)) times")
@@ -269,12 +273,13 @@ Which blocks are read follows `model.obliquity.fit`: the velocities fit reads
 no maps, the shadow fit no RM nights.
 """
 function _add_obliquity_data!(kw::Dict{Symbol,Any}, inst_names_rv::Vector{String},
-                              data_cfg, ocfg)
+                              data_cfg, ocfg;
+                              conv = (t, b, w) -> require_bjd(t; what = w))
     fit = _obl_fit(ocfg)
     names = copy(inst_names_rv)
     rm_blocks = _get(data_cfg, :rm_nights; default = Any[])
     if fit in (:velocities, :joint) && !isempty(rm_blocks)
-        nights = _parse_rm_nights(rm_blocks)
+        nights = _parse_rm_nights(rm_blocks; conv = conv)
         t  = get(kw, :t_rv, Float64[]);  rv = get(kw, :rv, Float64[])
         er = get(kw, :rv_err, Float64[]); ii = get(kw, :rv_inst, Int[])
         t, rv, er, ii = copy(t), copy(rv), copy(er), copy(ii)
@@ -296,7 +301,7 @@ function _add_obliquity_data!(kw::Dict{Symbol,Any}, inst_names_rv::Vector{String
     if fit in (:shadow, :joint) && !isempty(tomo_blocks)
         P  = _obl_center_value(_obl_value(_get(ocfg, :P), "P"))
         Tc = _obl_center_value(_obl_value(_get(ocfg, :Tc), "Tc"))
-        kw[:tomo] = _parse_tomo_stacks(tomo_blocks, P, Tc, ocfg)
+        kw[:tomo] = _parse_tomo_stacks(tomo_blocks, P, Tc, ocfg; conv = conv)
     elseif !isempty(tomo_blocks)
         @info "run_job: model.obliquity.fit = $fit -- data.tomography is not used"
     end

@@ -82,8 +82,9 @@ end
 # A small RV target for the end-to-end checks.
 function _ee_rv(; P = NormalPrior(4.16, 0.05, 4.0, 4.3))
     rng = MersenneTwister(7)
-    t = sort(rand(rng, 40) .* 30.0)
-    rv = 5.0 .+ 12.0 .* sin.(2π .* t ./ 4.16) .+ 1.5 .* randn(rng, 40)
+    t0 = sort(rand(rng, 40) .* 30.0)
+    t = t0 .+ 2_460_000.0   # full BJD_TDB
+    rv = 5.0 .+ 12.0 .* sin.(2π .* t0 ./ 4.16) .+ 1.5 .* randn(rng, 40)
     data = Data(; t_rv = t, rv = rv, rv_err = fill(1.5, 40))
     params = Params(max_kplanet = 1, planet_modes = [RV_ONLY],
                     instruments = InstrumentConfig(rv = ["X"]), data = data, M_s = 1.0,
@@ -350,7 +351,7 @@ end
     # A cyclic inclination's posterior is the physical one twice over, at x and
     # -x. A chain that sits in the mirror copy for stretches has a raw ESS on
     # the inclination that says nothing about the folded draws q is fitted to.
-    t_rv = collect(55000.0:30.0:55360.0)
+    t_rv = collect(55000.0:30.0:55360.0) .+ 2_400_000.5   # full BJD_TDB
     relast = RelAstromData(t = [55000.0, 55090.0, 55180.0, 55270.0],
         ra_off = [10.0, 8.0, -5.0, -10.0], dec_off = [0.0, 6.0, 9.0, 0.0],
         ra_err = ones(4), dec_err = ones(4))
@@ -358,7 +359,7 @@ end
         pmra = (5.0, 4.95, 4.9), pmdec = (-3.0, -3.05, -3.1),
         sigma_pmra = (0.2, 0.2, 0.2), sigma_pmdec = (0.2, 0.2, 0.2),
         plx = 25.0, plx_err = 0.05, hip_id = 1)
-    data = Data(t_rv = t_rv, rv = 3.0 .* sin.(t_rv ./ 50), rv_err = ones(length(t_rv)),
+    data = Data(t_rv = t_rv, rv = 3.0 .* sin.((t_rv .- 2_400_000.5) ./ 50), rv_err = ones(length(t_rv)),
                 relastrom = relast, hgca = hgca)
     p = Params(parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
                planet_modes = [RVAS], instruments = InstrumentConfig(rv = ["HARPS"], pm = String[]),

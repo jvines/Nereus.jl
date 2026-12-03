@@ -524,6 +524,9 @@ the instruments over pastel samples of the cool colormap; `inst_palette = :class
 gives the "classical" fold with categorical colors (Okabe-Ito, colorblind-safe, then
 eight more; see `CLASSICAL_INST_COLORS`). In a job config it goes in
 `output.plot_kwargs`, and then the RV time series uses the same colors.
+`color_by = :bjd` colours the points by observation time instead (the `cool`
+colormap with a BJD colorbar; instruments keep their markers and the legend);
+`color_by = :instrument` (default) is the per-instrument colouring above.
 Matches EMPEROR's paint_fold_rv: 10K model points, 10K CI draws.
 
 For an SB2 fit: folding the binary block delegates to the double-lined
@@ -541,15 +544,22 @@ function plot_rv_phasefold(chains, params, data;
                             fmt::Symbol=:png,
                             save_pdf::Bool=false,
                             figsize=FIG_RV_FOLD,
-                            n_draws::Int=60000,
+                            n_draws::Int=ASTROM_PHASEFOLD_N_DRAWS,
                             bf_cutoff::Real=10.0,
                             credmass::Real=0.85,
                             subtract_gp::Bool=true,
                             robust_ylim::Bool=false,
                             ylim_instruments=nothing,
                             ylim_exclude=DEFAULT_YLIM_EXCLUDE,
-                            inst_palette=:cool)
+                            inst_palette=:cool,
+                            color_by=:instrument,
+                            bin::Bool=false,
+                            bin_target::Int=12,
+                            _into=nothing)
     inst_palette = _inst_palette(inst_palette)
+    color_by = Symbol(color_by)   # a job config passes a String
+    color_by in (:instrument, :bjd) || throw(ArgumentError(
+        "color_by must be :instrument or :bjd, got :$color_by"))
     # SB2 binary block → the dedicated double-lined fold.
     if planet <= length(params.layout.planet_blocks) &&
        params.layout.planet_blocks[planet] isa SB2Block
@@ -559,8 +569,15 @@ function plot_rv_phasefold(chains, params, data;
                                         robust_ylim=robust_ylim)
     end
     with_theme(nereus_theme()) do
-        fig = Figure(; size=figsize)
-        ga = fig[1, 1] = GridLayout()
+        # `_into = (fig, pos)`: draw the fold into `pos` of an existing figure
+        # (the composite `plot_rv_phasefold_astrom_sky`), saving nothing.
+        if _into === nothing
+            fig = Figure(; size=figsize)
+            ga = fig[1, 1] = GridLayout()
+        else
+            fig = _into[1]
+            ga = GridLayout(_into[2])
+        end
 
         ax = Axis(ga[1, 1]; ylabel=rich("RV (m s", superscript("-1"), ")"))
         ax_r = Axis(ga[2, 1]; xlabel="Phase",
@@ -717,6 +734,12 @@ function plot_rv_phasefold(chains, params, data;
         n_total = length(data.t_rv)
         data_alpha = n_total > 1000 ? 0.4 : n_total > 500 ? 0.6 : 0.9
 
+        # Point colour: the instrument's, or the BJD on the `cool` colormap.
+        tlim = tmax > tmin ? (tmin, tmax) : (tmin - 0.5, tmin + 0.5)
+        pt_color(i, mask) = color_by === :bjd ?
+            (color = data.t_rv[mask], colormap = NEREUS_CMAP, colorrange = tlim) :
+            (color = inst_color(i, length(inst_names); palette=inst_palette),)
+        leg_elems = Any[]; leg_names = String[]
         for (i, ins) in enumerate(inst_names)
             mask = (data.rv_inst .== i) .& keep
 
@@ -724,29 +747,42 @@ function plot_rv_phasefold(chains, params, data;
                         data.rv_err[mask];
                         color=(:gray, 0.15), linewidth=1.0)
             scatter!(ax, phases_data[mask], rv_folded[mask];
-                      color=inst_color(i, length(inst_names); palette=inst_palette),
+                      pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
                       strokewidth=1.5, strokecolor=:black,
-                      alpha=data_alpha, label=ins)
+                      alpha=data_alpha)
+            push!(leg_elems, MarkerElement(;
+                      color = color_by === :bjd ? (:white, 0.9) :
+                              inst_color(i, length(inst_names); palette=inst_palette),
+                      marker = inst_marker(i), markersize = 13,
+                      strokewidth = 1.5, strokecolor = :black))
+            push!(leg_names, ins)
 
             errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
                         color=(:gray, 0.15), linewidth=1.0)
             scatter!(ax_r, phases_data[mask], residuals[mask];
-                      color=inst_color(i, length(inst_names); palette=inst_palette),
+                      pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
                       strokewidth=1.5, strokecolor=:black,
                       alpha=data_alpha)
         end
+        color_by === :bjd && Colorbar(ga[1:2, 2]; colormap = NEREUS_CMAP,
+                                      limits = tlim, label = "BJD",
+                                      tickformat = vs -> [string(round(Int, v)) for v in vs])
 
         # Phase-binned overlay — occupancy-scaled MEDIAN bins
         # (`bin_phasefold`, the same robust binner as the transit
         # folds): median bins shrug off outliers that drag a weighted
         # mean, which matters exactly when the fold is hard to read.
+        # The bins are made of the points that set the y-limits: a Gaia RVS
+        # epoch RV (150 m/s) would give a bin an error bar that spans the figure.
+        ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
+                                        ylim_instruments, ylim_exclude)
         xb = Float64[]; yb = Float64[]; eb = Float64[]
-        if count(keep) > 50
-            xb, yb, eb = bin_phasefold(phases_data[keep], rv_folded[keep];
-                                        target = 12, xlo = -0.5, xhi = 0.5,
+        if bin && count(ykeep) > 50
+            xb, yb, eb = bin_phasefold(phases_data[ykeep], rv_folded[ykeep];
+                                        target = bin_target, xlo = -0.5, xhi = 0.5,
                                         min_count = 4)
             errorbars!(ax, xb, yb, eb;
                         color=NEREUS_COLORS.rv_bin, linewidth=2.5)
@@ -754,8 +790,8 @@ function plot_rv_phasefold(chains, params, data;
                       color=NEREUS_COLORS.rv_bin, markersize=14,
                       strokewidth=2, strokecolor=:black)
 
-            xb_r, yb_r, eb_r = bin_phasefold(phases_data[keep], residuals[keep];
-                                              target = 12, xlo = -0.5,
+            xb_r, yb_r, eb_r = bin_phasefold(phases_data[ykeep], residuals[ykeep];
+                                              target = bin_target, xlo = -0.5,
                                               xhi = 0.5, min_count = 4)
             errorbars!(ax_r, xb_r, yb_r, eb_r;
                         color=NEREUS_COLORS.rv_bin, linewidth=2.5)
@@ -788,9 +824,6 @@ function plot_rv_phasefold(chains, params, data;
         # overwritten by a second mechanism down here.
         # Both panels are framed on the points they draw (`keep`): the
         # in-transit RM points are not drawn and must not set the scale.
-        # Points that set the limits: the drawn ones of the instruments that do.
-        ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
-                                        ylim_instruments, ylim_exclude)
         if robust_ylim
             _fmin(v) = (f = filter(isfinite, v); isempty(f) ? Inf  : minimum(f))
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
@@ -851,7 +884,7 @@ function plot_rv_phasefold(chains, params, data;
         # marker readable through it.
         corner = _best_legend_corner(phases_data, rv_folded)
         n_inst = length(inst_names)
-        axislegend(ax;
+        axislegend(ax, leg_elems, leg_names;
                     position = corner,
                     framevisible = true,
                     framecolor = (:black, 0.3),
@@ -861,7 +894,7 @@ function plot_rv_phasefold(chains, params, data;
                     margin = (10, 10, 10, 10),
                     nbanks = n_inst > 4 ? 2 : 1)
 
-        if output !== nothing
+        if output !== nothing && _into === nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "RV_phasefold_K$planet.$fmt"), fig;
                         save_pdf=save_pdf, px_per_unit=3)

@@ -1055,12 +1055,6 @@ end
 
 # --- epoch RVs -----------------------------------------------------------------
 
-# TCB -> TDB (IAU 2006 Resolution B3): TDB = TCB - L_B (JD_TCB - T0) 86400 s + TDB0
-const _L_B  = 1.550519768e-8
-const _T0_TCB = 2443144.5003725
-const _TDB0 = -6.55e-5
-_tcb_to_tdb_jd(jd_tcb::Real) = jd_tcb - _L_B * (jd_tcb - _T0_TCB) + _TDB0 / 86400.0
-
 const _GAIA_TIME_ORIGIN_JD = 2455197.5           # obs_time_rv origin (2010-01-01 TCB)
 
 _rv_f(x) = (x === missing || x === nothing) ? NaN : Float64(x)
@@ -1136,7 +1130,7 @@ function read_gaia_epoch_rv(src, source_id::Integer; drop_rv_outliers::Bool = fa
             id in seen && continue
             push!(seen, id)
             jd_tcb = _GAIA_TIME_ORIGIN_JD + _rv_f(tt[i])   # already barycentric (see above)
-            push!(bjd, _tcb_to_tdb_jd(jd_tcb))
+            push!(bjd, tcb_to_tdb(jd_tcb))   # IAU 2006 B3, src/timebase.jl
             push!(rv, 1000.0 * _rv_f(v[i]))
             push!(err, 1000.0 * _rv_f(e[i]))
             push!(tid, id)
@@ -1467,17 +1461,20 @@ pre-release file when `release = "prerelease"`, and otherwise fetched from the
 archive (cached) like `data.gaia_dr4` does. A path that is not a file is an
 error, not a reason to read something else.
 """
-function _gaia_dr4_reference_iad(source_id; path::AbstractString = "",
-                                 release::AbstractString = "")
+_gaia_dr4_reference_iad(source_id; kw...) = _gaia_dr4_reference_source(source_id; kw...).iad
+
+# The same, as the whole `GaiaEpochSource` (with the per-abscissa transit_id).
+function _gaia_dr4_reference_source(source_id; path::AbstractString = "",
+                                    release::AbstractString = "")
     sid = _parse_gaia_dr4_id(source_id)
     p = isempty(path) ? get(ENV, "NEREUS_GAIA_DR4_XML", "") : String(path)
     if !isempty(p)
         isfile(p) || throw(ArgumentError("Gaia DR4 epoch-astrometry file $(repr(p)) not found"))
-        return read_gaia_epoch_votable(p, sid).iad
+        return read_gaia_epoch_votable(p, sid)
     end
     rel = lowercase(replace(String(release), r"[\s_-]" => ""))
     if rel in ("prerelease", "dr4rc3", "rc3")
-        return read_gaia_epoch_votable(fetch_gaia_dr4_prerelease(), sid).iad
+        return read_gaia_epoch_votable(fetch_gaia_dr4_prerelease(), sid)
     end
     rel in ("", "dr4", "gaiadr4") || throw(ArgumentError(
         "unknown Gaia DR4 `release` $(repr(release)); use \"dr4\" (the archive, default) " *
@@ -1485,5 +1482,5 @@ function _gaia_dr4_reference_iad(source_id; path::AbstractString = "",
     ep = fetch_gaia_dr4_epoch(; source_id = sid, epoch_rv = false, verbose = false)
     ep.astrometry === nothing && throw(GaiaArchiveError(
         "the archive publishes no epoch astrometry for Gaia DR4 $sid"))
-    return ep.astrometry.iad
+    return ep.astrometry
 end

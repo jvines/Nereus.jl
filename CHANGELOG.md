@@ -3,22 +3,80 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## 0.9.18
+
+### Added (plots)
+
+- **`rv_phasefold_astrom_sky`**: per astrometric companion, the RV phase fold (`plot_rv_phasefold`: other signals
+  subtracted, 1/2/3σ bands and median of 2500 draws) over the `astrometry_model` sky panel (the orbit with every
+  mission's binned abscissae). In the default plot set of `run_job` for RV + IAD fits:
+  `plots/models/rv_phasefold_astrom_sky_K<k>.png`, plus `..._K<k>_<mission>.png` zoomed on the most precise mission.
+  `color_by` (`output.plot_kwargs`, also taken by `plot_rv_phasefold`): `"instrument"` (default, pastel `cool` per
+  instrument) or `"bjd"` (`cool` colormap over BJD with a colorbar). Julia API: `plot_rv_phasefold_astrom_sky`.
+
+### Fixed (plots)
+
+- **`orbit_skyplane` and `rv_astrom_phasefold` sky panels draw the stellar reflex for a companion without relAST
+  data.** They drew the companion's relative orbit (tens of mas), which no data measure; they now draw the star's reflex
+  about the barycentre (as `astrometry_model` does), RV epochs on it, titled "Stellar reflex orbit", and read in μas
+  when under 1 mas (HIP 107122 b: ~21 μas, was shown as ~16 mas). Companions with relAST keep the relative orbit.
+
+### Added (Gaia DR4)
+
+- **`bin_transits` and `clip_transits` on `gaia_dr4` and `iad` blocks** (both opt-in). `bin_transits: true` replaces the
+  CCD abscissae of each field-of-view transit by one inverse-variance-weighted abscissa, error `1/sqrt(Σ 1/σ²)`, at the
+  weighted-mean time, scan angle, parallax and proper-motion factors, so the model is evaluated where the binned
+  abscissa sits; the along-scan jitter then acts per transit. `clip_transits: true` (5σ, or a number) drops whole
+  transits whose mean abscissa deviates from an iterated no-orbit five-parameter solution by more than that many
+  robust (1.4826·MAD) σ; on unbinned data every CCD of the transit goes. Order: `clip_outliers` (CCDs within a
+  transit), then `bin_transits`, then `clip_transits`. Every step is logged and recorded in `summary.json`
+  `iad_outliers` (`step`; CCDs in / transits out; each dropped transit's epoch, residual and z). Julia API:
+  `bin_transits`, `clip_outlier_transits`, `prepare_iad`.
+- **`exclude_transits` on `gaia_dr4` and `iad` (Gaia DR4) blocks**: a list of archive `transit_id`s whose CCDs are
+  all dropped, first, logged and recorded in `summary.json` `iad_outliers` (`step` `"exclude"`). An id not in the data
+  is an error. `GaiaEpochSource` now carries the per-abscissa `transit_id`.
+
 ## 0.9.17
 
 ### Fixed (Gaia DR4)
 
-- **Gaia DR4 epoch RVs on the fit's time base.** They were added in BJD_TDB while the intermediate astrometry is in MJD,
-  so a fit with both (the `data.gaia_dr4` default) put the two channels 2,400,000.5 d apart under one `tp`. They now
-  go to MJD unless the other RV series are in full BJD. Typed fits: Gaia RVs beside an RV channel that reads
-  `indicator_cols` carry NaN indicators, and an RV-only `fit_joint` gets the K-driven default planet block.
+- **One time base: full BJD_TDB.** Every time that enters Nereus is full BJD_TDB or is converted to it on read; there
+  are no mixed bases, per-channel offsets or MJD branches, and one periastron time serves every channel. The
+  astrometric products (Hipparcos IAD, Gaia DR4 epoch astrometry, GOST, HGCA/G23H epochs, relAST, OFTI) go from
+  their MJD to BJD (+2400000.5) in `Data`; Gaia times (epoch astrometry, GOST) also go TCB -> TDB (~20 s). Gaia DR4
+  epoch RVs are always BJD. RVs, photometry, transit times, CCF epochs, RM nights, tomography and time priors
+  (`Tp_k`, `Tc_k`) convert from a declared `time_format` -- `mjd`, `rjd`, `btjd` (TESS), `bkjd` (Kepler/K2),
+  `hjd_utc`/`hjd_tdb` (a real HJD -> BJD_TDB with the `star` block's `ra`/`dec`, leap seconds through AstroTime;
+  within 0.1 s of astropy) -- or from the mission (`source`/`instrument` TESS, Kepler, K2) or a FITS header
+  (`TIMEREF`, `TIMESYS`, `BJDREFI + BJDREFF`; `load_lightcurve_fits`). A time whose base cannot be told is refused,
+  never guessed, and `Data` refuses channels on different bases. Before, a fit with RVs in full BJD and astrometry in
+  MJD under one `tp` put the astrometric epochs ~2.4e6 d (hundreds of orbits) away, and the period posterior broke
+  into a comb with teeth P^2/2.4e6 d apart (~20 d at P ~ 6900 d); the Gaia DR4 RVs were added 2,400,000.5 d off
+  the intermediate astrometry. `load_orvara_rv` returns full BJD (its `jd_to_mjd` is gone), plots and tables are
+  in BJD, and the detrending plot no longer subtracts 2457000. Every fit with astrometry and full-BJD RVs or
+  photometry has to be rerun. Typed fits: Gaia RVs beside an RV channel that reads `indicator_cols` carry NaN
+  indicators, and an RV-only `fit_joint` gets the K-driven default planet block.
+
 
 ### Fixed
 
+- **RV mean anomaly from the reference epoch.** Every RV likelihood path takes M = 2π((t − t_ref) − (Tp − t_ref))/P
+  (`anchor_to_tp_rel`), never `t − Tp` at full BJD (~2.46e6 d), where its rounding made ForwardDiff and ReverseDiff
+  gradients differ by a few ulp and split NUTS chains run from the same seed.
+- **No `sqrt` DomainError at the transit contacts for r ≥ 1.** The squared kite area an ulp below zero at b = 1 + r or
+  b = r − 1 is taken as the contact's 0.
 - **A burn-in that leaves nothing to record is refused up front.** `pt_emcee`, `transdim_pt_emcee`, `pt_whitening`, `ensemble`,
   `ess` and the NUTS warm start now raise an `ArgumentError` naming the sampler and both values (`n_burnin = 2000` against
   `n_steps = 1500`, the `pt_emcee` defaults) instead of dying in the summary with `empty data vector`.
 
 ### Added
+
+- **K = 0 single-star astrometric model.** With intermediate astrometry (Hipparcos IAD, Gaia DR4 epoch astrometry)
+  and no astrometric planet (`max_kplanet = 0`, or every planet RV-only), the abscissae are fitted with zero reflex
+  and the same sampled `plx`, marginalised zero points and shared proper motion, and `sigma_iad_*` jitters as with a
+  companion, so ln Z(K = 0) and ln Z(K = 1) differ only by the orbit. Before, such a config failed on its `plx`
+  prior, and without one the IAD was modelled at ϖ = 0. An `M_pri` prior (and a `plx` prior without IAD) is ignored
+  with an info line there, so a K = 0 config differs from its K = 1 one only in `max_kplanet` and `planet_modes`.
 
 - **Gaia DR4 epoch RVs in the RV channel.** An RV channel takes `gaia_dr4` (a DR4 `source_id`, or a dict of the
   `data.gaia_dr4` options): the epoch RVs join it as `GAIA_RVS`, the astrometry stays an `iad` entry. An RV channel

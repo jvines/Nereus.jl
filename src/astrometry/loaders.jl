@@ -101,9 +101,7 @@ function load_hgca_row(fits_path::AbstractString, hip_id::Integer)
 end
 
 """
-    load_orvara_rv(rv_path::AbstractString;
-                    instrument_label::AbstractString="HIRES",
-                    jd_to_mjd::Bool=true) -> NamedTuple
+    load_orvara_rv(rv_path::AbstractString) -> NamedTuple
 
 Load orvara-format RV file (single instrument, JD epochs, m/s).
 
@@ -113,11 +111,10 @@ orvara format:
     2452832.91668  89.22  1.62  0
     ...
 
-Returns `(t, rv, rv_err, inst)` ready for `Data(...)`. By default
-converts JD → MJD (Nereus / PlanetOrbits convention).
+Returns `(t, rv, rv_err, rv_inst)` ready for `Data(...)`, `t` on full BJD_TDB
+(orvara epochs are full BJD; anything else is refused).
 """
-function load_orvara_rv(rv_path::AbstractString;
-                        jd_to_mjd::Bool=true)
+function load_orvara_rv(rv_path::AbstractString)
     rows = Tuple{Float64,Float64,Float64,Int}[]
     for line in eachline(rv_path)
         s = strip(line)
@@ -131,7 +128,7 @@ function load_orvara_rv(rv_path::AbstractString;
         push!(rows, (t, rv, err, ins))
     end
     isempty(rows) && throw(ArgumentError("RV file empty: $rv_path"))
-    t   = [r[1] - (jd_to_mjd ? 2_400_000.5 : 0.0) for r in rows]
+    t   = require_bjd([r[1] for r in rows]; what = "orvara RVs $rv_path")
     rv  = [r[2] for r in rows]
     err = [r[3] for r in rows]
     # 1-based instrument indices (orvara is 0-based)
@@ -377,11 +374,9 @@ ones for the public "single source forecast" mode. If your CSV uses
 different names, override the `*_col` keywords.
 
 `t_kind` controls how the time column is interpreted:
-  - `:bjd_tcb` (default): Barycentric Julian Date (TCB), converted
-    to MJD via `t_mjd = t_bjd − 2_400_000.5`. (TCB and TDB differ by
-    < 0.1 s after J2000 — for orbit-fitting at the mas level this is
-    immaterial, but a future port should resolve the time scale
-    properly per htof.)
+  - `:bjd_tcb` (default): Barycentric Julian Date on TCB, put on TDB
+    ([`tcb_to_tdb`](@ref), ~20 s at the Gaia epochs) and stored MJD-style
+    (`BJD_TDB − 2_400_000.5`); `Data` puts it on full BJD_TDB.
   - `:mjd`: already in MJD, used as-is.
 
 The `along_scan_pos` column is optional: if missing, GOSTData is
@@ -440,7 +435,7 @@ function load_gost(path::AbstractString;
         toks = [strip(replace(t, '"' => "")) for t in split(raw, delim)]
         t_raw = parse(Float64, toks[i_t])
         if t_kind === :bjd_tcb
-            t[i] = t_raw - 2_400_000.5
+            t[i] = tcb_to_tdb(t_raw) - 2_400_000.5
         elseif t_kind === :mjd
             t[i] = t_raw
         else

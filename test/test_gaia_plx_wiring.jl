@@ -25,7 +25,7 @@ using Nereus, Test, Distributions
                                 corr_pmra_pmdec = (0.2, -0.1, 0.3),
                                 plx = 20.0, plx_err = 0.5, hip_id = 1)
                 rv = Dict("source" => "RV", "data" => Dict("RV" => (
-                    t = [58000.0, 58100.0, 58200.0], rv = [0.0, 1.0, 2.0],
+                    t = [58000.0, 58100.0, 58200.0] .+ 2_400_000.5, rv = [0.0, 1.0, 2.0],
                     rv_err = [1.0, 1.0, 1.0])))
                 # `hip_scans = false`: otherwise the row's hip_id fetches the
                 # Hipparcos scans its Hipparcos epoch is fitted through, over the
@@ -44,7 +44,7 @@ using Nereus, Test, Distributions
                     priors = Dict("plx" => NormalPrior(5.0, 0.1, 4.0, 6.0)))
                 @test normal_of(tgt.params.config.priors["plx"])[1] == 5.0 && isempty(rep)
                 # no astrometry: no lookup (id 56 is not cached and would need the network)
-                tgt = Nereus._target_from([rv], (k1 = default_rv_planet([58000.0, 58100.0], [0.0, 1.0]),); gaia_id = 56)
+                tgt = Nereus._target_from([rv], (k1 = default_rv_planet([58000.0, 58100.0] .+ 2_400_000.5, [0.0, 1.0]),); gaia_id = 56)
                 @test !haskey(tgt.params.config.priors, "plx")
             end
         end

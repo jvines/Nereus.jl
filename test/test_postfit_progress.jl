@@ -81,8 +81,9 @@ _pf_stage(l) = (m = match(r"^post-fit .*\| stage=([a-z_]+)", l); m === nothing ?
 
     @testset "fit_rv" begin
         rng = MersenneTwister(5)
-        t = sort!(200 .* rand(rng, 40))
-        rv = 15 .* sin.(2π .* t ./ 12.3) .+ randn(rng, 40)
+        OFF = 2_460_000.0
+        t = OFF .+ sort!(200 .* rand(rng, 40))
+        rv = 15 .* sin.(2π .* (t .- OFF) ./ 12.3) .+ randn(rng, 40)
         eng = Dict("engine" => "pt_emcee",
                    "options" => Dict("n_temps" => 2, "n_walkers" => 16,
                                      "n_steps" => 200, "n_burnin" => 50,

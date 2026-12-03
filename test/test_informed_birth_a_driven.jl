@@ -9,12 +9,12 @@ using Nereus
 using Nereus: propose_planet_birth, InformedBirth, TransDimState, Theta, planet_P
 
 function informed_params(mass::Symbol, P_true::Float64)
-    t_rv = collect(range(55000.0, 57000.0; length = 80))
+    t_rv = collect(range(55000.0, 57000.0; length = 80)) .+ 2_400_000.5
     hgca = HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
                     pmra = (0.0, 0.0, 0.0), pmdec = (0.0, 0.0, 0.0),
                     sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
                     plx = 10.0, plx_err = 0.1, hip_id = 1)
-    data = Data(t_rv = t_rv, rv = 30.0 .* sin.(2π .* t_rv ./ P_true),
+    data = Data(t_rv = t_rv, rv = 30.0 .* sin.(2π .* (t_rv .- 2_400_000.5) ./ P_true),
                 rv_err = ones(length(t_rv)), hgca = hgca)
     slot = mass === :a_driven ? "a_k1" => LogUniformPrior(0.3, 3.0) :
                                  "P_k1" => LogUniformPrior(60.0, 1900.0)

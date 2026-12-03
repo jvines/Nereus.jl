@@ -132,7 +132,7 @@ function sample_ensemble(
     n_scouts::Int = 16,
     de_move::Real = DE_MOVE_DEFAULT,
 )
-    _check_burnin("ensemble", n_steps, n_burnin; thin = thinning, saved = true)
+    _check_burnin("ensemble", n_steps, n_burnin; thin = thinning, saved = true, checkpoint)
     n_scouts >= 0 || throw(ArgumentError("n_scouts must be ≥ 0"))
     p_de = _de_check(de_move)
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)

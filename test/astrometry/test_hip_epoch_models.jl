@@ -15,16 +15,21 @@
 
 using Nereus, Test, LinearAlgebra, ForwardDiff, FITSIO
 
-const HE_WH = Nereus.HIPPARCOS_WINDOW
-const HE_W2 = Nereus.GAIA_DR2_WINDOW
-const HE_W3 = Nereus.GAIA_DR3_WINDOW
+# Every time here is full BJD_TDB, as inside a fit (`Data` keeps a BJD struct as
+# it is, so the fixtures below are the very objects the likelihood sees).
+const HE_JD = 2_400_000.5
+_bjy(y) = jyear_to_mjd(y) + HE_JD                    # Julian year -> BJD
+_bje(ys) = map(x -> x + HE_JD, mjd_epochs(ys))      # catalogue epochs -> BJD
+const HE_WH = Nereus.HIPPARCOS_WINDOW .+ HE_JD
+const HE_W2 = Nereus.GAIA_DR2_WINDOW .+ HE_JD
+const HE_W3 = Nereus.GAIA_DR3_WINDOW .+ HE_JD
 const HE_YR = 365.25
 
 # ---- scan geometry ---------------------------------------------------------
 
 # A Hipparcos-like IAD: 40 epochs across the mission, three abscissae each
 # (same epoch, slightly different angle, different errors), so 120 scans.
-function _he_hip(; t0 = jyear_to_mjd(1989.95), t1 = jyear_to_mjd(1993.10), n_ep = 40,
+function _he_hip(; t0 = _bjy(1989.95), t1 = _bjy(1993.10), n_ep = 40,
                  extra_t = Float64[])
     tep = collect(range(t0, t1, length = n_ep))
     t = Float64[]; psi = Float64[]; err = Float64[]
@@ -38,15 +43,15 @@ function _he_hip(; t0 = jyear_to_mjd(1989.95), t1 = jyear_to_mjd(1993.10), n_ep 
     end
     plxf = sin.(2π .* (t .- t[1]) ./ HE_YR .- psi)
     IADData(t = t, abscissa = zeros(length(t)), abscissa_err = err, psi = psi,
-            parallax_factor = plxf, pm_factor = (t .- jyear_to_mjd(1991.25)) ./ HE_YR)
+            parallax_factor = plxf, pm_factor = (t .- _bjy(1991.25)) ./ HE_YR)
 end
 
 # Transits inside DR2, inside DR3 after DR2, and after DR3.
 const HE_T2  = collect(range(HE_W2[1] + 5, HE_W2[2] - 5, length = 24))
 const HE_T3X = collect(range(HE_W2[2] + 5, HE_W3[2] - 5, length = 10))
-const HE_TL = collect(range(HE_W3[2] + 20, 60600.0, length = 40))
+const HE_TL = collect(range(HE_W3[2] + 20, 60600.0 + HE_JD, length = 40))
 _he_gost(t) = GOSTData(t = t, psi = mod.(2π .* (1:length(t)) ./ 7.3, 2π),
-                       parallax_factor = sin.(2π .* (t .- 57000.0) ./ HE_YR))
+                       parallax_factor = sin.(2π .* (t .- (57000.0 + HE_JD)) ./ HE_YR))
 const HE_GOST = _he_gost(vcat(HE_T2, HE_T3X, HE_TL))
 const HE_HIP  = _he_hip()
 
@@ -54,17 +59,17 @@ const HE_HIP  = _he_hip()
 
 # Per-coordinate central epochs that differ between RA and Dec, as real ones do
 # (HIP 103836: Hipparcos 1991.20 / 1991.39, Gaia 2015.96 / 2016.11).
-const HE_HGRA  = mjd_epochs((1991.20, 2003.58, 2015.96))
-const HE_HGDEC = mjd_epochs((1991.39, 2003.75, 2016.11))
+const HE_HGRA  = _bje((1991.20, 2003.58, 2015.96))
+const HE_HGDEC = _bje((1991.39, 2003.75, 2016.11))
 _he_hgca(; ra = HE_HGRA, dec = HE_HGDEC) =
-    HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
+    HGCAData(epochs = _bje((1991.25, 2004.6, 2016.0)),
              pmra = (5.0, 4.95, 4.9), pmdec = (-3.0, -3.05, -3.1),
              sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
              plx = 25.0, plx_err = 0.05, hip_id = 1, epochs_ra = ra, epochs_dec = dec)
-const HE_GRA  = mjd_epochs((1991.20, 2003.6, 2015.42, 2015.69, 2015.96))
-const HE_GDEC = mjd_epochs((1991.39, 2003.7, 2015.58, 2015.85, 2016.11))
+const HE_GRA  = _bje((1991.20, 2003.6, 2015.42, 2015.69, 2015.96))
+const HE_GDEC = _bje((1991.39, 2003.7, 2015.58, 2015.85, 2016.11))
 _he_g23h(; ra = HE_GRA, dec = HE_GDEC) =
-    G23HData(epochs = mjd_epochs((1991.25, 2004.6, 2015.5, 2015.75, 2016.0)),
+    G23HData(epochs = _bje((1991.25, 2004.6, 2015.5, 2015.75, 2016.0)),
              pmra = (5.0, 4.95, 4.9, 4.9, 4.9), pmdec = (-3.0, -3.05, -3.1, -3.1, -3.1),
              cov = Matrix(Diagonal(fill(0.05^2, 10))),
              plx = 25.0, plx_err = 0.05, hip_id = 1, epochs_ra = ra, epochs_dec = dec)
@@ -74,7 +79,7 @@ _he_g23h(; ra = HE_GRA, dec = HE_GDEC) =
 # M_sec-driven, so the period and the true mass are set directly: the
 # long-period limit holds the mass, not K, fixed.
 function _he_setup(; P_yr = 4.0, M_sec = 0.02, data_kw...)
-    data = Data(; t_rv = [57000.0, 57300.0], rv = [10.0, -10.0], rv_err = [1.0, 1.0],
+    data = Data(; t_rv = [57000.0, 57300.0] .+ HE_JD, rv = [10.0, -10.0], rv_err = [1.0, 1.0],
                 data_kw...)
     params = Params(max_kplanet = 1, planet_modes = [RVAS],
                     instruments = InstrumentConfig(rv = ["X"]), data = data,
@@ -121,7 +126,7 @@ end
 @testset "HGCA / G23H: catalogue epochs modelled as measured" begin
 
     @testset "convention: a pure linear motion is recovered exactly" begin
-        path = _HeLinPath(3.7, -1.9, 12.5, -7.25, jyear_to_mjd(1991.25))
+        path = _HeLinPath(3.7, -1.9, 12.5, -7.25, _bjy(1991.25))
         tra, tdec = HE_HGRA[1], HE_HGDEC[1]
         q = Nereus._scan_5param_accumulate(path, HE_HIP, 0.0, tra, tdec, HE_WH[1], HE_WH[2])
         @test q[1] ≈ path.a + path.μa * (tra - path.t0) / HE_YR atol = 1e-10
@@ -130,7 +135,7 @@ end
         @test q[4] ≈ path.μa atol = 1e-10
         @test q[5] ≈ path.μd atol = 1e-10
         # Gaia: the same through a GOST plan's DR3 window.
-        path = _HeLinPath(-0.8, 2.2, -4.0, 9.0, jyear_to_mjd(2016.0))
+        path = _HeLinPath(-0.8, 2.2, -4.0, 9.0, _bjy(2016.0))
         q = Nereus._scan_5param_accumulate(path, HE_GOST, 0.0, HE_GRA[5], HE_GDEC[5], HE_W3[1], HE_W3[2])
         @test q[1] ≈ path.a + path.μa * (HE_GRA[5] - path.t0) / HE_YR atol = 1e-10
         @test q[2] ≈ path.d + path.μd * (HE_GDEC[5] - path.t0) / HE_YR atol = 1e-10
@@ -141,7 +146,7 @@ end
         # of an orbit equals a least-squares fit, weighted by 1/σ², to exactly
         # the reflex `_iad_residuals!` subtracts from each abscissa.
         orb, M_sec = Nereus.build_orbit(4 * HE_YR, 0.4, 0.7, 1.1, deg2rad(55), 1.0, 0.02,
-                                    48600.0, 25.0), 0.02
+                                    48600.0 + HE_JD, 25.0), 0.02
         r = zeros(n_iad(HE_HIP))
         Nereus._iad_residuals!(r, HE_HIP, [orb], [M_sec], 0.0)  # abscissae 0, no parallax term
         q = scan_5param_fit(orb, HE_HIP, M_sec; t_ref = (tra, tdec), window = HE_WH)
@@ -157,8 +162,8 @@ end
                        ones(length(k)), η, HE_GRA[5], HE_GDEC[5]) rtol = 1e-9
         # One reference epoch for both coordinates is still the GOST fit as it
         # always was, to the bit.
-        @test gost_5param_fit(orb, g, M_sec; t_ref = 57388.0, window = HE_W3) ==
-              gost_5param_fit(orb, g, M_sec; t_ref = (57388.0, 57388.0), window = HE_W3)
+        @test gost_5param_fit(orb, g, M_sec; t_ref = (57388.0 + HE_JD), window = HE_W3) ==
+              gost_5param_fit(orb, g, M_sec; t_ref = ((57388.0 + HE_JD), (57388.0 + HE_JD)), window = HE_W3)
         # The proper motion does not depend on the reference epochs.
         q1 = scan_5param_fit(orb, HE_HIP, M_sec; t_ref = (tra, tdec), window = HE_WH)
         q2 = scan_5param_fit(orb, HE_HIP, M_sec; window = HE_WH)
@@ -289,13 +294,13 @@ end
     @testset "scans outside the Hipparcos mission do not enter" begin
         hg = _he_hgca()
         out = _he_hip(extra_t = vcat(collect(range(HE_WH[1] - 400, HE_WH[1] - 5, length = 6)),
-                                     collect(range(57000.0, 57800.0, length = 30))))
+                                     collect(range(57000.0 + HE_JD, 57800.0 + HE_JD, length = 30))))
         d1, θ1 = _he_quiet(() -> _he_setup(hgca = hg, gost = HE_GOST, hip_scans = HE_HIP))
         d2, θ2 = _he_quiet(() -> _he_setup(hgca = hg, gost = HE_GOST, hip_scans = out))
         @test hgca_log_likelihood(θ1, d1) == hgca_log_likelihood(θ2, d2)
         # A merged Hipparcos + Gaia-epoch IAD: the Gaia instrument's transits
         # stay out of the Hipparcos fit, which uses the IAD's own scans.
-        gaia = IADData(t = collect(range(57000.0, 57800.0, length = 30)),
+        gaia = IADData(t = collect(range(57000.0 + HE_JD, 57800.0 + HE_JD, length = 30)),
                        abscissa = zeros(30), abscissa_err = fill(0.1, 30),
                        psi = mod.(2π .* (1:30) ./ 5.3, 2π),
                        parallax_factor = sin.(2π .* (1:30) ./ 11))
@@ -345,8 +350,8 @@ end
         d, θ = _he_quiet(() -> _he_setup(g23h = g))
         pr, pd = Nereus._g23h_model_pm(θ, g, d, M_pri, plx, d.t_ref)
         off(t, i) = Nereus.star_reflex_offset(orb, t, Ms)[i]
-        nom(win, k) = scan_5param_fit(orb, Nereus._nominal_gaia_scans(win), Ms;
-                                      t_ref = (HE_GRA[k], HE_GDEC[k]), window = win)
+        nom(win, k) = scan_5param_fit(orb, Nereus._nominal_gaia_scans(win .+ HE_JD), Ms;
+                                      t_ref = (HE_GRA[k], HE_GDEC[k]), window = win .+ HE_JD)
         D2 = nom(Nereus.GAIA_DR2_WINDOW, 3); D3 = nom(Nereus.GAIA_DR3_WINDOW, 5)
         @test pr[4] ≈ (D3[1] - D2[1]) / ((HE_GRA[5] - HE_GRA[3]) / HE_YR) rtol = 1e-12
         @test pd[2] ≈ (D3[2] - off(HE_GDEC[1], 2)) / ((HE_GDEC[5] - HE_GDEC[1]) / HE_YR) rtol = 1e-12
@@ -385,7 +390,7 @@ end
         @test err isa ErrorException && occursin("hip_scans: false", err.msg)
 
         # fit_* channels: `"hip_scans"` reaches Data.
-        rv = Dict("source" => "RV", "data" => Dict("RV" => (t = [58000.0, 58100.0, 58200.0],
+        rv = Dict("source" => "RV", "data" => Dict("RV" => (t = [58000.0, 58100.0, 58200.0] .+ HE_JD,
                   rv = [0.0, 1.0, 2.0], rv_err = [1.0, 1.0, 1.0])))
         pri = Dict("plx" => Dict("type" => "normal", "mu" => 25.0, "sigma" => 0.05),
                    "M_pri" => Dict("type" => "normal", "mu" => 1.0, "sigma" => 0.05))
@@ -405,7 +410,7 @@ end
                 "plx" => hg.plx, "plx_err" => hg.plx_err, "hip_id" => hg.hip_id)),
             "hip_scans" => Dict("values" => Dict("t" => HE_HIP.t, "psi" => HE_HIP.psi,
                 "parallax_factor" => HE_HIP.parallax_factor, "abscissa_err" => HE_HIP.abscissa_err)),
-            "rv" => Dict("values" => Dict("bjd" => [58000.0, 58100.0], "rv" => [0.0, 1.0],
+            "rv" => Dict("values" => Dict("bjd" => [58000.0, 58100.0] .+ HE_JD, "rv" => [0.0, 1.0],
                                           "rv_err" => [1.0, 1.0], "instrument" => ["X", "X"])))
         data = _he_quiet(() -> first(Nereus._build_data(cfg)))
         @test data.hip_scans.t == HE_HIP.t
@@ -463,7 +468,7 @@ end
 
     @testset "ForwardDiff through the Hipparcos fit" begin
         orb_of(Ms) = Nereus.build_orbit(4 * HE_YR, 0.4, 0.7, 1.1, deg2rad(55), 1.0, Ms,
-                                    48600.0, 25.0)
+                                    48600.0 + HE_JD, 25.0)
         f(Ms) = scan_5param_fit(orb_of(Ms), HE_HIP, Ms; t_ref = (HE_HGRA[1], HE_HGDEC[1]),
                                 window = HE_WH)[4]
         h = 1e-6

@@ -15,7 +15,7 @@
             pmra=(0.,0.,0.), pmdec=(0.,0.,0.),
             sigma_pmra=(0.5,0.02,0.03), sigma_pmdec=(0.4,0.02,0.03),
             plx=10.0, plx_err=0.1, hip_id=1)
-        data = Data(t_rv=[55000.0, 55100.0], rv=[0.0,0.0], rv_err=[1.0,1.0],
+        data = Data(t_rv=[55000.0, 55100.0] .+ 2_400_000.5, rv=[0.0,0.0], rv_err=[1.0,1.0],
                     relastrom=relast, hgca=hgca)
         params = Params(max_kplanet=1, planet_modes=[RVAS],
             instruments=instruments, data=data, stability=:none, M_s=1.0,
@@ -101,7 +101,7 @@
             sigma_pmra=(0.5,0.02,0.03), sigma_pmdec=(0.4,0.02,0.03),
             plx=10.0, plx_err=0.1, hip_id=1)
         # No relastrom
-        data = Data(t_rv=[55000.0, 55100.0], rv=[0.0,0.0], rv_err=[1.0,1.0], hgca=hgca)
+        data = Data(t_rv=[55000.0, 55100.0] .+ 2_400_000.5, rv=[0.0,0.0], rv_err=[1.0,1.0], hgca=hgca)
         params = Params(max_kplanet=1, planet_modes=[RVAS],
             instruments=instruments, data=data, stability=:none, M_s=1.0,
             parametrization=ParametrizationConfig(mass=:a_driven, obs_prior=true))

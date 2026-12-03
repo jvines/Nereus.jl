@@ -14,14 +14,15 @@ wire(x) = _plain(JSON3.read(JSON3.write(x)))
 fields(s) = Dict{String,Any}(String(f) => getfield(s, f) for f in fieldnames(typeof(s)))
 
 @testset "fit_* channels: HGCA and GOST from JSON blocks" begin
-    hgca = HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
+    # Fixtures on the single time base (full BJD_TDB), so `Data` keeps them as given.
+    hgca = Nereus.astrom_to_bjd(HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
                     pmra = (10.0, 11.0, 12.5), pmdec = (-3.0, -2.5, -2.0),
                     sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
                     corr_pmra_pmdec = (0.2, -0.1, 0.3),
-                    plx = 50.0, plx_err = 0.05, hip_id = 85653)
+                    plx = 50.0, plx_err = 0.05, hip_id = 85653))
     # Six transits inside the Gaia DR3 window: `Data` refuses a plan with
     # fewer than five there when it is paired with HGCA.
-    gost = GOSTData(t = [57000.0, 57100.0, 57250.0, 57400.0, 57550.0, 57700.0],
+    gost = GOSTData(t = [57000.0, 57100.0, 57250.0, 57400.0, 57550.0, 57700.0] .+ 2_400_000.5,
                     psi = [0.1, 1.2, 2.3, 0.6, 1.9, 2.8],
                     parallax_factor = [0.5, -0.3, 0.8, -0.6, 0.2, 0.9],
                     along_scan_pos = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
@@ -30,7 +31,7 @@ fields(s) = Dict{String,Any}(String(f) => getfield(s, f) for f in fieldnames(typ
         h.plx == hgca.plx && h.plx_err == hgca.plx_err && h.hip_id == hgca.hip_id &&
         h.epochs_ra == hgca.epochs_ra && h.epochs_dec == hgca.epochs_dec
 
-    rv = Dict("source" => "RV", "data" => Dict("RV" => (t = [58000.0, 58100.0, 58200.0],
+    rv = Dict("source" => "RV", "data" => Dict("RV" => (t = [58000.0, 58100.0, 58200.0] .+ 2_400_000.5,
                                                      rv = [0.0, 1.0, 2.0], rv_err = [1.0, 1.0, 1.0])))
     priors = Dict("plx" => Dict("type" => "normal", "mu" => 50.0, "sigma" => 0.05),
                   "M_pri" => Dict("type" => "normal", "mu" => 1.0, "sigma" => 0.05))

@@ -186,16 +186,16 @@ end
 # by 2π/3 · g₁ · norm (see the b + r == 1 branch).
 function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
     T = float(typeof(b))
-    if b ≥ 1 + r || iszero(r)
+    if _primal(b) ≥ 1 + _primal(r) || iszero(_primal(r))
         return one(T)                           # unobscured
-    elseif r ≥ 1 + b
+    elseif _primal(r) ≥ 1 + _primal(b)
         return zero(T)                          # completely obscured
     end
     g_n = ld.g_n
     r2 = r^2
     b2 = b^2
 
-    if iszero(b)                                # annular ellipse
+    if iszero(_primal(b))                                # annular ellipse
         onemr2 = 1 - r2
         sqrt1mr2 = sqrt(onemr2)
         flux = g_n[1] * onemr2 + 2 / 3 * g_n[2] * sqrt1mr2^3
@@ -213,22 +213,27 @@ function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
     sqbr = sqrt(br)
     onembpr2 = (1 - r - b) * (1 + b + r)
     k2 = max(0, onembpr2 * fourbrinv + 1)
-    if k2 > 1
-        kc2 = k2 > 2 ? 1 - inv(k2) : onembpr2 * onembmr2inv
+    if _primal(k2) > 1
+        kc2 = _primal(k2) > 2 ? 1 - inv(k2) : onembpr2 * onembmr2inv
     else
-        kc2 = k2 > 0.5 ? (r - 1 + b) * (b + r + 1) * fourbrinv : 1 - k2
+        kc2 = _primal(k2) > 0.5 ? (r - 1 + b) * (b + r + 1) * fourbrinv : 1 - k2
     end
-    kc2 < 0 && (kc2 = zero(kc2))                # the tangency (see above)
+    _primal(kc2) < 0 && (kc2 = zero(kc2))                # the tangency (see above)
     kc = sqrt(kc2)
 
     # uniform term (compute_uniform)
-    if b ≤ 1 - r
+    if _primal(b) ≤ 1 - _primal(r)
         s0 = π * (1 - r2)
         kap0 = convert(T, π)
         kite_area2 = zero(T)
         Πmkap1 = kap0                           # not read on this branch
     else
-        kite_area2 = sqrt(Transits.sqarea_triangle(one(T), r, b))
+        # Zero at the contacts b = 1 + r and b = r - 1, where rounding can put the
+        # radicand an ulp below it (-8.9e-17 at r >= 1, a DomainError in sqrt):
+        # there it is the contact's own value, 0, so the flux is continuous through
+        # it, and a Dual gets zero partials rather than 0 × Inf.
+        sqarea = Transits.sqarea_triangle(one(T), r, b)
+        kite_area2 = _primal(sqarea) > 0 ? sqrt(sqarea) : zero(sqarea)
         r2m1 = (r - 1) * (r + 1)
         kap0 = atan(kite_area2, r2m1 + b2)
         Πmkap1 = atan(kite_area2, r2m1 - b2)
@@ -255,13 +260,16 @@ function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
             Λ1 = π + 1 / 3 * ((2 * m - 3) * Em1mKdm - m * Eofk) / r -
                  (b - r) * 2 * (2 * Eofk - Em1mKdm)
         end
-    elseif b + r > 1                                            # cases 2, 8
-        Πofk, Eofk, Em1mKdm = Transits.cel(k2, kc, (b - r)^2 * kc2, zero(T), one(T),
+    elseif _primal(b) + _primal(r) > 1                                            # cases 2, 8
+        # k2 < 1 here in exact arithmetic; at the outer contact rounding can put it an
+        # ulp above 1, where cel asserts; at exactly 1 a Dual with partials also fails
+        # cel's `k2 ≤ 1` (ForwardDiff >= 1 compares partials). There it is 1, zero partials.
+        Πofk, Eofk, Em1mKdm = Transits.cel(_primal(k2) >= 1 ? one(k2) : k2, kc, (b - r)^2 * kc2, zero(T), one(T),
                                            one(T), 3 * kc2 * (b - r) * (b + r), kc2,
                                            zero(T))
         Λ1 = onembmr2 * (Πofk + (-3 + 6 * r2 + 2 * br) * Em1mKdm - fourbr * Eofk) /
              (3 * sqbr)
-    elseif b + r < 1                                            # cases 3, 9
+    elseif _primal(b) + _primal(r) < 1                                            # cases 3, 9
         bmrdbpr = (b - r) / (b + r)
         μ = 3 * bmrdbpr * onembmr2inv
         p = bmrdbpr^2 * onembpr2 * onembmr2inv
@@ -274,20 +282,20 @@ function _quad_flux(ld::QuadLimbDark, b::Real, r::Real)
         # b = prevfloat(0.5), the third contact rounded onto this branch, they
         # disagree, and s1 was off by 2π/3 -- a flux of -0.013 where its
         # neighbours read 0.732. (r > b) is the same Bool at every other input.
-        Λ1 = 2 * acos(1 - 2 * r) - 2 * π * (r > b) -
+        Λ1 = 2 * acos(1 - 2 * r) - 2 * π * (_primal(r) > _primal(b)) -
              (4 / 3 * (3 + 2 * r - 8 * r2) + 8 * (r + b - 1) * r) * sqrt(r * (1 - r))
     end
-    s1 = ((1 - T(r > b)) * 2π - Λ1) / 3
+    s1 = ((1 - T(_primal(r) > _primal(b))) * 2π - Λ1) / 3
     flux += g_n[2] * s1
     ld.n_max == 1 && return flux * ld.norm
 
     # quadratic term (compute_quadratic)
     η2 = r2 * ((r2 + b2) + b2)
-    if k2 > 1
+    if _primal(k2) > 1
         four_pi_eta = 2 * π * (η2 - 1)
     else
         # compute_uniform's Πmkap1 where it was computed (b > 1 - r)
-        Πmk = b ≤ 1 - r ? atan(kite_area2, (r - 1) * (r + 1) - b2) : Πmkap1
+        Πmk = _primal(b) ≤ 1 - _primal(r) ? atan(kite_area2, (r - 1) * (r + 1) - b2) : Πmkap1
         four_pi_eta = 2 * (-Πmk + η2 * kap0 - 0.25 * kite_area2 * (1 + 5 * r2 + b2))
     end
     flux += g_n[3] * (2 * s0 + four_pi_eta)

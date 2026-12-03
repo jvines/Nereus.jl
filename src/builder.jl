@@ -197,6 +197,9 @@ function build_target(;
     # `menu_out` when given, so a trans-dim fit can take its toggleable set.
     noise_menu = nothing,
     menu_out = nothing,
+    # Target position (degrees, ICRS): what an HJD `time_format` needs.
+    ra = nothing,
+    dec = nothing,
 )
     has_rv     = !isempty(rv)
     has_phot   = !isempty(phot)
@@ -266,7 +269,7 @@ function build_target(;
             throw(ArgumentError("rv.$name: missing required `:data` field"))
         src = spec.data
         n_i = length(src.t)
-        append!(t_rv,    src.t)
+        append!(t_rv, _spec_bjd(spec, src, nothing, ra, dec, "rv.$name"))
         append!(rv_arr,  src.rv)
         append!(rv_err,  src.rv_err)
         append!(rv_inst, fill(i, n_i))
@@ -290,7 +293,7 @@ function build_target(;
             throw(ArgumentError("phot.$name: missing required `:data` field"))
         src = spec.data
         n_i = length(src.t)
-        append!(t_phot,    src.t)
+        append!(t_phot, _spec_bjd(spec, src, String(name), ra, dec, "phot.$name"))
         append!(flux_arr,  src.flux)
         append!(flux_err,  src.flux_err)
         append!(phot_inst, fill(i, n_i))
@@ -367,7 +370,7 @@ function build_target(;
 
     for (name, spec) in pairs(rv)
         for (key, val) in pairs(spec)
-            key === :data && continue
+            key in (:data, :time_format, :source, :ra, :dec) && continue   # read by _spec_bjd
             priors_dict["$(key)_$(name)"] = _to_prior_spec(val)
         end
     end
@@ -377,7 +380,7 @@ function build_target(;
     # `exposure_time` is data, not a prior, and was handled above.
     for (name, spec) in pairs(phot)
         for (key, val) in pairs(spec)
-            key in (:data, :exposure_time) && continue
+            key in (:data, :exposure_time, :time_format, :source, :ra, :dec) && continue
             priors_dict["$(key)_$(name)"] = _to_prior_spec(val)
         end
     end
@@ -576,4 +579,17 @@ function _resolve_planet_modes(spec, n::Int, inferred, has_rv, has_phot, has_ast
         push!(out, pm)
     end
     return out
+end
+
+# An instrument's times on full BJD_TDB (src/timebase.jl): its `time_format`
+# (on the instrument spec or its `data`), else its `source` -- for photometry
+# the instrument name, so a `TESS` light curve may come in BTJD -- else they
+# must already be full BJD.
+function _spec_bjd(spec, src, default_source, ra, dec, what)
+    pick(k) = haskey(spec, k) ? spec[k] : (hasproperty(src, k) ? getproperty(src, k) : nothing)
+    fmt = pick(:time_format)
+    s = pick(:source); s === nothing && (s = default_source)
+    r = pick(:ra); r === nothing && (r = ra)
+    d = pick(:dec); d === nothing && (d = dec)
+    return to_bjd(src.t, fmt; source = s, ra = r, dec = d, what = what)
 end

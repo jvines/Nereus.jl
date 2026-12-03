@@ -511,7 +511,8 @@ _contiguous_deg(x_rad, active, lo_ref = -180.0) =
 # is consistent with the fit. ONE `Theta{Float64}` is reused for the whole walk:
 # fixed parameters already sit at their fixed values in a fresh Theta, and only
 # the unfrozen slots the accessors read are overwritten per draw (planet k's
-# own `*_k<k>` names, plus M_pri, plx and the anchor's density coordinates).
+# own `*_k<k>` names, plus M_pri, plx, a sampled global stellar density `rho_s` (`use_rho_s`, which a
+# transiting planet's a/R★, inclination and so its mass read) and the anchor's density coordinates).
 # A draw that throws, or whose value is not finite, comes back NaN (an inactive
 # trans-dim slot holds junk).
 # `f(theta)` must return an `NTuple{N, Float64}`; nothing is allocated per draw.
@@ -525,7 +526,7 @@ function _per_draw(f::F, chains, params::Params, k::Int, ::Val{N}) where {F, N}
     # the anchor planet's ρ_circ and e-coordinates (src/density.jl).
     shared = density_shared_names(params)
     for nm in layout.unfrozen_names
-        (endswith(nm, suffix) || nm == "M_pri" || nm == "plx" || nm in shared) || continue
+        (endswith(nm, suffix) || nm == "M_pri" || nm == "plx" || nm == "rho_s" || nm in shared) || continue
         Symbol(nm) in chain_syms || continue
         push!(slots, layout.name_to_idx[nm])
         push!(cols, _draws(chains, Symbol(nm)))
@@ -632,6 +633,14 @@ radii, temperatures, transit observables) a planet reports:
   astrometric signature. Evaluated per draw with `planet_a`, `planet_M_sec`
   (which inverts the mass function under `:K_driven`), `astrom_M_pri` and
   `astrom_plx`, so all parametrizations agree with the likelihood.
+- `alpha_rel` and `alpha_star` (mas) for the same planets: the relative orbit
+  `a·ϖ` (= `a_mas`) and the host star's reflex orbit `a·ϖ·M_sec/(M_pri+M_sec)`
+  (= `alpha_star_uas`/1000). `alpha_star` is the STAR's orbit, the quantity
+  comparable with the a0 of Gaia and Hipparcos for a dark companion, not the
+  photocentre's.
+- `a_star_sini` (AU) = K P √(1 − e²)/2π and, when the model has a parallax,
+  `alpha_star_sini` (mas) = `a_star_sini`·ϖ, for an RV planet without
+  astrometry (no inclination). Left out without a parallax.
 
 Stellar parameters (M_s, R_s, T_eff) can be scalars or distributions
 (vectors of samples matching the chain length).
@@ -912,6 +921,27 @@ function compute_derived(chains, params::Params;
             if want_ang
                 derived["a_mas"] = a_mas
                 derived["alpha_star_uas"] = alpha_uas
+                # The same angles in mas under the table's `alpha_*` names:
+                # alpha_rel is the relative orbit, alpha_star the host's reflex
+                # orbit (a_star = a M_sec/(M_pri+M_sec) times the parallax).
+                derived["alpha_rel"] = a_mas
+                derived["alpha_star"] = alpha_uas ./ 1000
+            end
+        end
+
+        # Without an inclination (RV only) the star's orbit is known projected:
+        # a_star sin i = K P sqrt(1 - e^2)/2pi (AU), and times the parallax,
+        # when the model has one (sampled or frozen), the angle alpha_star sin i
+        # (mas). Skipped without a parallax.
+        K_star = has_rv ? K : get(derived, "K", nothing)
+        if !want_ang && K_star !== nothing
+            asini_star = K_star .* (P .* _DS) .* sqrt.(max.(1 .- e .^ 2, 0.0)) ./
+                         (2π) ./ AU_M
+            derived["a_star_sini"] = asini_star
+            if haskey(params.layout.name_to_idx, "plx")
+                plx_vec = :plx in chain_syms ? _draws(chains, :plx) :
+                          fill(get_param(Theta{Float64}(params), "plx"), n_samples)
+                derived["alpha_star_sini"] = asini_star .* plx_vec
             end
         end
 

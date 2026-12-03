@@ -79,19 +79,20 @@ end
 end
 
 @testset "mixed time bases are refused" begin
-    kw = Dict{Symbol, Any}(
-        :t_rv => [2.4601e6, 2.4602e6], :rv_inst => [1, 1],
-        :t_phot => vcat(fill(1570.0, 3), fill(2.4601e6, 3)),
-        :phot_inst => [1, 1, 1, 2, 2, 2])
+    # One time format, full BJD_TDB: a light curve left in BTJD beside BJD ones
+    # (or beside BJD RVs) is refused where the data are built.
+    t_rv = [2.4601e6, 2.4602e6]
     err = try
-        Nereus._check_time_bases(kw, ["FEROS"], ["TESS_S10", "NGTS"]); nothing
+        Data(t_rv = t_rv, rv = [0.0, 1.0], rv_err = [1.0, 1.0],
+             t_phot = vcat(fill(1570.0, 3), fill(2.4601e6, 3)), flux = ones(6),
+             flux_err = fill(1e-3, 6)); nothing
     catch e
         e
     end
     @test err isa ArgumentError
-    @test occursin("TESS_S10", err.msg) && occursin("NGTS", err.msg)
-    kw[:t_phot] = fill(2.4601e6, 6)
-    @test Nereus._check_time_bases(kw, ["FEROS"], ["TESS_S10", "NGTS"]) === nothing
-    kw[:t_rv] = [10.0, 20.0]; kw[:t_phot] = fill(1570.0, 6)   # all reduced: fine
-    @test Nereus._check_time_bases(kw, ["FEROS"], ["TESS_S10", "NGTS"]) === nothing
+    @test occursin("photometry", err.msg)
+    @test_throws ArgumentError Data(t_rv = t_rv, rv = [0.0, 1.0], rv_err = [1.0, 1.0],
+        t_phot = fill(1570.0, 6), flux = ones(6), flux_err = fill(1e-3, 6))
+    @test Data(t_rv = t_rv, rv = [0.0, 1.0], rv_err = [1.0, 1.0],
+                t_phot = fill(2.4601e6, 6), flux = ones(6), flux_err = fill(1e-3, 6)) isa Data
 end

@@ -14,8 +14,8 @@ using Test, Nereus, Random, Statistics
 @testset "ladder history" begin
 
     Random.seed!(7)
-    n = 60; t = sort!(400 .* rand(n))
-    rv = 40.0 .* sin.(2π .* t ./ 4.23) .+ 1.5 .* randn(n)
+    n = 60; T0 = 2_460_000.0; t = sort!(T0 .+ 400 .* rand(n))
+    rv = 40.0 .* sin.(2π .* (t .- T0) ./ 4.23) .+ 1.5 .* randn(n)
     mk_target() = build_target(
         planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),
                         sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
@@ -104,10 +104,10 @@ using Test, Nereus, Random, Statistics
 
     @testset "trans-dim sibling records the same history" begin
         Random.seed!(11)
-        t_rv = sort!(200 .* rand(40))
+        t_rv = sort!(2_460_000.0 .+ 200 .* rand(40))
         ic   = InstrumentConfig(rv = ["HARPS"])
         data = Data(; t_rv = t_rv,
-                    rv = 30.0 .* sin.(2π .* t_rv ./ 7.3) .+ randn(40),
+                    rv = 30.0 .* sin.(2π .* (t_rv .- 2_460_000.0) ./ 7.3) .+ randn(40),
                     rv_err = ones(length(t_rv)))
         params = Params(max_kplanet = 2, planet_modes = [RV_ONLY, RV_ONLY],
                         instruments = ic, data = data, M_s = 1.0)

@@ -62,7 +62,7 @@ function _jit_params(iad; iad_names = String[], gaia = false)
         kw[:gaia_dr3] = GaiaDR3Data(params = (Δq[1], Δq[2], _JIT_ORB.plx + Δq[3], Δq[4], Δq[5]),
                                     cov = cov, t_ref = jyear_to_mjd(2016.0))
     end
-    data = Data(; t_rv = [57000.0, 57300.0], rv = [10.0, -10.0], rv_err = [1.0, 1.0], kw...)
+    data = Data(; t_rv = [57000.0, 57300.0] .+ 2_400_000.5, rv = [10.0, -10.0], rv_err = [1.0, 1.0], kw...)
     params = Params(max_kplanet = 1, planet_modes = [RVAS],
         instruments = InstrumentConfig(rv = ["X"], iad = iad_names), data = data,
         stability = :none, M_s = _JIT_ORB.M,
@@ -135,7 +135,7 @@ end
         blk = (a = LogUniformPrior(0.8, 2.0), M_sec = LogUniformPrior(0.003, 0.03),
                sesinw = FixedPrior(0.0), secosw = FixedPrior(0.0), inc = SinePrior(),
                Omega = UniformPrior(0.0, 2π), Mo = UniformPrior(0.0, 2π))
-        rvn = (HARPS = (data = (t = [57000.0, 57300.0], rv = [1.0, -1.0],
+        rvn = (HARPS = (data = (t = [57000.0, 57300.0] .+ 2_400_000.5, rv = [1.0, -1.0],
                                 rv_err = [1.0, 1.0]), sigma = 0.0,
                         gamma = UniformPrior(-50.0, 50.0)),)
         mk(iad; kw...) = build_target(M_pri = 1.0, planets = (b = blk,), iad = iad,
@@ -287,8 +287,8 @@ end
         A = zeros(n_q, n_q); v = zeros(n_q)
         r = Vector{Float64}(undef, n_iad(iad1))
         _, orbs, Ms = Nereus._iad_active_orbits(th, astrom_M_pri(th), astrom_plx(th), d.t_ref)
-        Nereus._iad_residuals!(r, iad1, orbs, Ms, astrom_plx(th))
-        rWr, _ = Nereus._iad_normal_equations!(A, v, iad1, r, iad1.pm_factor,
+        Nereus._iad_residuals!(r, d.iad, orbs, Ms, astrom_plx(th))
+        rWr, _ = Nereus._iad_normal_equations!(A, v, d.iad, r, d.iad.pm_factor,
                                                Nereus._iad_pos_cols(1), [0.25^2])
         χ2, _ = Nereus._iad_solve(A, v, rWr, n_q)
         @test sum(abs2, fit.oc ./ fit.σ) ≈ χ2 rtol = 1e-9

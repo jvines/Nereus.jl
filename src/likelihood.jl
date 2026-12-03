@@ -200,6 +200,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data) where {T}
     es  = Vector{T}(undef, n_rv_planets)
     ws  = Vector{T}(undef, n_rv_planets)
     Tps = Vector{T}(undef, n_rv_planets)
+    Tprs = Vector{T}(undef, n_rv_planets)   # Tp - t_ref (anchor_to_tp_rel)
 
     j = 0
     for k in p_idx
@@ -221,6 +222,8 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data) where {T}
         ta = planet_time_anchor(theta, k)
         Tps[j] = anchor_to_tp(parametrization.time, ta, Ps[j], e, w, t_ref,
                               parametrization.t_ref_c)
+        Tprs[j] = anchor_to_tp_rel(parametrization.time, ta, Ps[j], e, w, t_ref,
+                                    parametrization.t_ref_c)
     end
 
     # --- Decode trend (once) -----------------------------------------
@@ -253,7 +256,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data) where {T}
         # K_A / planet K; secondary sees −K_B / nothing)
         comp = data.rv_comp[i]
         for j in 1:n_rv_planets
-            M = two_pi * (t - Tps[j]) / Ps[j]
+            M = two_pi * (dt_i - Tprs[j]) / Ps[j]
             E = kepler_solve(M, es[j])
             f = true_anomaly(E, es[j])
             geom = cos(f + ws[j]) + es[j] * cos(ws[j])
@@ -332,6 +335,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data, ws) where {T}
     es  = ws.planet_es
     ws_buf = ws.planet_ws
     Tps = ws.planet_Tps
+    Tprs = ws.planet_Tprs
 
     j = 0
     for k in p_idx
@@ -353,6 +357,8 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data, ws) where {T}
         ta = planet_time_anchor(theta, k)
         Tps[j] = anchor_to_tp(parametrization.time, ta, Ps[j], e, w, t_ref,
                               parametrization.t_ref_c)
+        Tprs[j] = anchor_to_tp_rel(parametrization.time, ta, Ps[j], e, w, t_ref,
+                                    parametrization.t_ref_c)
     end
 
     # --- Per-planet RV-velocity cache. ------------------------------
@@ -367,13 +373,13 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data, ws) where {T}
     rv_cache = ws.rv_vel_cache
     rv_hash  = ws.rv_vel_hash
     @inbounds for j in 1:n_rv_planets
-        Pj, Kj, ej, ωj, Tpj = Ps[j], Ks[j], es[j], ws_buf[j], Tps[j]
+        Pj, Kj, ej, ωj, Tprj = Ps[j], Ks[j], es[j], ws_buf[j], Tprs[j]
         cBj = cBs[j]
         # cBj MUST enter the hash: for an SB2 block the cached per-point
         # contribution depends on K_B (via cBj = −K_B), so a K_B-only move
         # has to invalidate the row. `data.rv_comp` is a fixed data
         # property (never changes between calls) so it stays out of the key.
-        h = hash(Pj, hash(Kj, hash(cBj, hash(ej, hash(ωj, hash(Tpj))))))
+        h = hash(Pj, hash(Kj, hash(cBj, hash(ej, hash(ωj, hash(Tprj))))))
         if rv_hash[j] != h
             one_minus_e2  = 1 - ej * ej
             sqrt_1_me2    = sqrt(one_minus_e2)
@@ -382,7 +388,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data, ws) where {T}
             two_pi_over_P = two_pi / Pj
             for i in 1:n_obs
                 t = data.t_rv[i]
-                M = two_pi_over_P * (t - Tpj)
+                M = two_pi_over_P * ((t - t_ref) - Tprj)
                 E = kepler_solve(M, ej)
                 sinE, cosE = sincos(E)
                 denom = 1 - ej * cosE
@@ -481,6 +487,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
     es  = ws.planet_es
     ws_buf = ws.planet_ws
     Tps = ws.planet_Tps
+    Tprs = ws.planet_Tprs
 
     j = 0
     for k in p_idx
@@ -499,6 +506,8 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
         ta = planet_time_anchor(theta, k)
         Tps[j] = anchor_to_tp(parametrization.time, ta, Ps[j], e, w, t_ref,
                               parametrization.t_ref_c)
+        Tprs[j] = anchor_to_tp_rel(parametrization.time, ta, Ps[j], e, w, t_ref,
+                                    parametrization.t_ref_c)
     end
 
     trend_dvdt, trend_curv = rv_trend_coeffs(theta)
@@ -509,7 +518,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
 
     # --- Orbital phases, kept across calls (see RVOrbitWork) ---------
     ow = _rv_orbit_work!(ws, data)
-    _refresh_kepler!(ow, n_rv_planets, Ps, es, ws_buf, Tps, two_pi)
+    _refresh_kepler!(ow, n_rv_planets, Ps, es, ws_buf, Tprs, t_ref, two_pi)
     n_rm > 0 && _refresh_rm_phase!(ow, n_rm, rm_state, Ps, es, ws_buf, Tps)
 
     predictions = ws.predictions
@@ -728,6 +737,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
     es  = Vector{T}(undef, n_rv_planets)
     ws  = Vector{T}(undef, n_rv_planets)
     Tps = Vector{T}(undef, n_rv_planets)
+    Tprs = Vector{T}(undef, n_rv_planets)   # Tp - t_ref (anchor_to_tp_rel)
 
     j = 0
     for k in p_idx
@@ -746,6 +756,8 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
         ta = planet_time_anchor(theta, k)
         Tps[j] = anchor_to_tp(parametrization.time, ta, Ps[j], e, w, t_ref,
                               parametrization.t_ref_c)
+        Tprs[j] = anchor_to_tp_rel(parametrization.time, ta, Ps[j], e, w, t_ref,
+                                    parametrization.t_ref_c)
     end
 
     trend_dvdt, trend_curv = rv_trend_coeffs(theta)
@@ -774,7 +786,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
 
         comp = data.rv_comp[i]
         for jj in 1:n_rv_planets
-            M = two_pi * (t - Tps[jj]) / Ps[jj]
+            M = two_pi * (dt_i - Tprs[jj]) / Ps[jj]
             E = kepler_solve(M, es[jj])
             f = true_anomaly(E, es[jj])
             geom = cos(f + ws[jj]) + es[jj] * cos(ws[jj])
@@ -948,7 +960,7 @@ const _NO_ACTIVITY_GPS = ActivityGP[]
 mutable struct RVOrbitWork
     t::Vector{Float64}                  # the epochs (data.t_rv, by identity)
     comp::Vector{Int}                   # their components (data.rv_comp, by identity)
-    kep_key::Vector{NTuple{4,UInt64}}   # per planet: bits of (P, e, ω, Tp)
+    kep_key::Vector{NTuple{4,UInt64}}   # per planet: bits of (P, e, ω, Tp - t_ref)
     kep_ok::Vector{Bool}
     kep_geom::Matrix{Float64}           # planet x epoch: cos(f + ω) + e cos ω
     rm_key::Vector{NTuple{6,UInt64}}    # per RM planet: bits of its phase inputs
@@ -970,14 +982,16 @@ end
 _bits(x::Float64) = reinterpret(UInt64, x)
 
 # The Keplerian geometry of every epoch for planets 1:n, as the RV loop
-# computes it, refreshed where a planet's (P, e, ω, Tp) changed.
-function _refresh_kepler!(ow::RVOrbitWork, n::Int, Ps, es, ωs, Tps, two_pi::Float64)
+# computes it, refreshed where a planet's (P, e, ω, Tp - t_ref) changed. `Tprs` are
+# the periastron times from `t_ref` (anchor_to_tp_rel).
+function _refresh_kepler!(ow::RVOrbitWork, n::Int, Ps, es, ωs, Tprs, t_ref::Float64,
+                          two_pi::Float64)
     t = ow.t
     @inbounds for jj in 1:n
-        key = (_bits(Ps[jj]), _bits(es[jj]), _bits(ωs[jj]), _bits(Tps[jj]))
+        key = (_bits(Ps[jj]), _bits(es[jj]), _bits(ωs[jj]), _bits(Tprs[jj]))
         (ow.kep_ok[jj] && ow.kep_key[jj] == key) && continue
         for i in eachindex(t)
-            M = two_pi * (t[i] - Tps[jj]) / Ps[jj]
+            M = two_pi * ((t[i] - t_ref) - Tprs[jj]) / Ps[jj]
             E = kepler_solve(M, es[jj])
             f = true_anomaly(E, es[jj])
             ow.kep_geom[jj, i] = cos(f + ωs[jj]) + es[jj] * cos(ωs[jj])
@@ -1835,6 +1849,7 @@ function rv_predictions(theta::Theta{T}, data::Data) where {T}
     es  = Vector{T}(undef, n_rv_planets)
     ws  = Vector{T}(undef, n_rv_planets)
     Tps = Vector{T}(undef, n_rv_planets)
+    Tprs = Vector{T}(undef, n_rv_planets)   # Tp - t_ref (anchor_to_tp_rel)
 
     j = 0
     for k in p_idx
@@ -1855,6 +1870,8 @@ function rv_predictions(theta::Theta{T}, data::Data) where {T}
         ta = planet_time_anchor(theta, k)
         Tps[j] = anchor_to_tp(parametrization.time, ta, Ps[j], e, w, t_ref,
                               parametrization.t_ref_c)
+        Tprs[j] = anchor_to_tp_rel(parametrization.time, ta, Ps[j], e, w, t_ref,
+                                    parametrization.t_ref_c)
     end
 
     # Decode trend
@@ -1891,7 +1908,7 @@ function rv_predictions(theta::Theta{T}, data::Data) where {T}
 
         comp = data.rv_comp[i]
         for j in 1:n_rv_planets
-            M = two_pi * (t - Tps[j]) / Ps[j]
+            M = two_pi * (dt_i - Tprs[j]) / Ps[j]
             E = kepler_solve(M, es[j])
             f = true_anomaly(E, es[j])
             geom = cos(f + ws[j]) + es[j] * cos(ws[j])

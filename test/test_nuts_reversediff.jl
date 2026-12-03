@@ -19,7 +19,7 @@ using Statistics: median
 
 const _RD_N = 40
 const _RD_T, _RD_RV = let r = MersenneTwister(7)
-    t = sort!(100 .* rand(r, _RD_N))
+    t = sort!(100 .* rand(r, _RD_N)) .+ 2_460_000.0   # full BJD (synthetic)
     t, [Nereus.rv_keplerian(ti, 4.23, 40.0, 0.4, 1.0, 0.0, median(t)) for ti in t] .+
        1.5 .* randn(r, _RD_N)
 end

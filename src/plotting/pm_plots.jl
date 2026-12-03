@@ -135,6 +135,8 @@ function plot_pm_phasefold(chains, params, data;
                             save_pdf::Bool=false,
                             figsize=FIG_PM_FOLD,
                             n_bins::Union{Nothing, Int}=nothing,
+                            bin::Bool=false,
+                            bin_target::Int=15,
                             credmass::Real=0.85,
                             phase_window::Tuple{<:Real, <:Real}=(-0.025, 0.025))
     n_phot = length(data.t_phot)
@@ -260,10 +262,13 @@ function plot_pm_phasefold(chains, params, data;
             # forced-fine grid drops below min_count and renders almost no
             # bins (measured: n_bins=40 over ~100 in-window cadences → 1 bin).
             nb_kw = n_bins isa Int && n_bins > 0 ? n_bins : nothing
-            xb, yb, eb = bin_phasefold(ph_i, flux_i; nbins = nb_kw,
-                                        xlo = ph_lo, xhi = ph_hi)
-            _, rb, erb = bin_phasefold(ph_i, res_ppm; nbins = nb_kw,
-                                        xlo = ph_lo, xhi = ph_hi)
+            xb = Float64[]; yb = Float64[]; eb = Float64[]; rb = Float64[]; erb = Float64[]
+            if bin
+                xb, yb, eb = bin_phasefold(ph_i, flux_i; target = bin_target,
+                                            nbins = nb_kw, xlo = ph_lo, xhi = ph_hi)
+                _, rb, erb = bin_phasefold(ph_i, res_ppm; target = bin_target,
+                                            nbins = nb_kw, xlo = ph_lo, xhi = ph_hi)
+            end
 
             # Limits BEFORE anything is drawn: the marker alpha below is set
             # from how the points crowd this exact axis box. Framed on the

@@ -115,8 +115,9 @@ const _ES_TRUTH = -2 * log(20.0)
     @testset "pt_emcee keeps the halves and gates convergence_stop on them" begin
         Random.seed!(20261201)
         n = 40
-        t = sort!(300 .* rand(n))
-        rv = 30.0 .* sin.(2π .* t ./ 5.1) .+ 2.0 .* randn(n)
+        t0 = sort!(300 .* rand(n))
+        t = t0 .+ 2_460_000.0   # full BJD_TDB
+        rv = 30.0 .* sin.(2π .* t0 ./ 5.1) .+ 2.0 .* randn(n)
         tg = build_target(
             planets = (b = (P = LogUniformPrior(4.9, 5.3), K = LogUniformPrior(1.0, 90.0),
                             sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),

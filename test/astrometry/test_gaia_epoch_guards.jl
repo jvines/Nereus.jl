@@ -67,9 +67,11 @@
           round.(Float64[Float32(0.31), Float32(0.33)]; digits = 6)
 
     # epoch and pm_factor stay consistent: both derive from the same corrected time
-    @test all(isapprox.((iad.t .- Nereus._GEP_MJD_ORIGIN) ./ 365.25 .+
+    # (IADData.t is the TDB time of the transit, pm_factor is built from its TCB time)
+    @test all(isapprox.((want .- Nereus._GEP_MJD_ORIGIN) ./ 365.25 .+
                         (Nereus._GEP_TCB_ORIGIN_JYEAR - Nereus._GEP_DR4_REF_JYEAR),
                         iad.pm_factor; atol = 1e-9))
+    @test iad.t ≈ Nereus.tcb_to_tdb.(want)
 end
 
 @testset "IADData rejects non-finite input" begin

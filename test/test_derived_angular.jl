@@ -16,7 +16,7 @@ function _da_setup(mass::Symbol; planet_modes = [RVAS])
                     pmra = (0., 0., 0.), pmdec = (0., 0., 0.),
                     sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
                     plx = 10.0, plx_err = 0.1, hip_id = 1)
-    data = Data(t_rv = [55000.0, 55100.0], rv = [0.0, 0.0], rv_err = [1.0, 1.0],
+    data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0], rv_err = [1.0, 1.0],
                 relastrom = relast, hgca = hgca)
     pri = mass === :K_driven ?
           Dict("P_k1" => LogUniformPrior(100.0, 20000.0),
@@ -149,6 +149,42 @@ end
         @test haskey(e, "P_yr_k1") && !haskey(e, "P_days_k1") && !haskey(e, "K_k1")
         @test haskey(e, "alpha_star_uas_k1")
     end
+end
+
+@testset "alpha_star / alpha_rel and the sin i versions" begin
+    n = 6
+    params = _da_setup(:a_driven)
+    chains = _da_chains(params, n, _da_gen(:a_driven))
+    d = only(compute_derived(chains, params; M_s = 1.0)).values
+    for i in 1:n
+        th = _da_theta(params, chains, i)
+        a = th.values[params.layout.name_to_idx["a_k1"]]
+        ms = th.values[params.layout.name_to_idx["M_sec_k1"]]
+        mp = astrom_M_pri(th); plx = astrom_plx(th)
+        @test d["alpha_rel"][i] ≈ a * plx rtol = 1e-12
+        @test d["alpha_star"][i] ≈ a * ms / (mp + ms) * plx rtol = 1e-12
+    end
+    @test !haskey(d, "a_star_sini")
+    e = Dict(first(Nereus.science_derived(chains, params; M_s = 1.0)))
+    @test e["alpha_star_k1"]["unit"] == "mas" && e["alpha_rel_k1"]["unit"] == "mas"
+
+    p2 = _da_setup(:M_sec_driven; planet_modes = [RV_ONLY])
+    c2 = _da_chains(p2, n, (x, i) -> x == "P_k1" ? 3000.0 + 100i :
+                    x == "M_sec_k1" ? 0.002 * i : _da_gen(:M_sec_driven)(x, i))
+    d2 = only(compute_derived(c2, p2; M_s = 1.0)).values
+    @test !haskey(d2, "alpha_star")
+    for i in 1:n
+        th = _da_theta(p2, c2, i)
+        K = planet_K(th, 1); P = planet_P(th, 1)
+        ecc = 0.1^2 + 0.2^2
+        asini = K * P * 86400 * sqrt(1 - ecc^2) / (2π) / Nereus.AU_M
+        @test d2["a_star_sini"][i] ≈ asini rtol = 1e-12
+        if haskey(d2, "alpha_star_sini")
+            @test d2["alpha_star_sini"][i] ≈ asini * astrom_plx(th) rtol = 1e-12
+        end
+    end
+    e2 = Dict(first(Nereus.science_derived(c2, p2; M_s = 1.0)))
+    @test e2["a_star_sini_k1"]["unit"] == "AU"
 end
 
 # No m << M approximation in the derived masses and semi-major axes.
@@ -373,5 +409,58 @@ end
         for (k, v) in e
             @test Nereus._derived_unit_lookup(replace(k, r"_k\d+$" => "")) !== nothing
         end
+    end
+end
+
+# A transiting astrometric planet (RVPMAS, :K_driven) with the stellar density
+# sampled as the global `rho_s` (use_rho_s): its inclination, and so its mass,
+# a and angular orbit, come from b and a/R★, which read rho_s. The per-draw
+# Theta of the derived table did not copy rho_s, so the geometry saw the
+# fresh-Theta density: sin i ≈ 0 and a 29 M_earth planet came out at 2e29
+# M_earth with a = 1.5e6 au (LTT 9779 b, 2026-12-02). Every draw must match the
+# model's own accessors on the full draw.
+@testset "derived mass and orbit of an RVPMAS planet under use_rho_s" begin
+    instruments = InstrumentConfig(rv = ["X"], pm = ["Y"])
+    hgca = HGCAData(epochs = mjd_epochs((1991.25, 2004.6, 2016.0)),
+                    pmra = (0., 0., 0.), pmdec = (0., 0., 0.),
+                    sigma_pmra = (0.5, 0.02, 0.03), sigma_pmdec = (0.4, 0.02, 0.03),
+                    plx = 10.0, plx_err = 0.1, hip_id = 1)
+    data = Data(t_rv = [55000.0, 55100.0] .+ 2_400_000.5, rv = [0.0, 0.0], rv_err = [1.0, 1.0],
+                t_phot = [55050.0, 55051.0] .+ 2_400_000.5, flux = [1.0, 1.0], flux_err = [0.001, 0.001],
+                rv_inst = [1, 1], phot_inst = [1, 1], hgca = hgca)
+    params = Params(max_kplanet = 1, planet_modes = [RVPMAS], instruments = instruments, data = data,
+                    stability = :none, M_s = 0.97, R_s = 0.95,
+                    priors = Dict("P_k1" => UniformPrior(0.7, 0.9), "K_k1" => LogUniformPrior(0.1, 100.0)),
+                    parametrization = ParametrizationConfig(time = :Mo, mass = :K_driven, use_rho_s = true,
+                                                            density = :rho_star))
+    @test "rho_s" in params.layout.unfrozen_names
+    n = 5
+    gen = function (x, i)
+        x == "P_k1" && return 0.79 + 0.001i
+        x == "K_k1" && return 19.0 + 0.5i
+        x == "b_k1" && return 0.9
+        x == "rr_k1" && return 0.045
+        x == "rho_s" && return 1.10 + 0.01i
+        x == "sesinw_k1" && return 0.0
+        x == "secosw_k1" && return 0.0
+        x == "Omega_k1" && return 2.0
+        x == "Mo_k1" && return 1.0
+        x == "plx" && return 12.3
+        x == "M_pri" && return 0.97
+        x == "n_p" && return 1.0
+        return 0.5
+    end
+    chains = _da_chains(params, n, gen)
+    d = only(compute_derived(chains, params; M_s = 0.97, R_s = 0.95)).values
+    MSUN_MJUP = Nereus._MS / Nereus._MJ
+    for i in 1:n
+        th = _da_theta(params, chains, i)
+        ms = planet_M_sec(th, 1)
+        @test d["mass_jup"][i] ≈ ms * MSUN_MJUP rtol = 1e-10
+        @test d["a_au"][i] ≈ Nereus.planet_a(th, 1) rtol = 1e-10
+        @test d["alpha_star"][i] ≈ Nereus.planet_a(th, 1) * ms / (0.97 + ms) * 12.3 rtol = 1e-10
+        # a hot Neptune: tens of Earth masses on a 0.017 au orbit
+        @test 0.03 < d["mass_jup"][i] < 0.3
+        @test 0.01 < d["a_au"][i] < 0.03
     end
 end

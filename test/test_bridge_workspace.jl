@@ -22,18 +22,19 @@ using Test, Nereus, Random, MCMCChains
 using Nereus: _BridgeEvaluator, _bridge_logdensity!, _logdensity_parts
 
 Random.seed!(31)
+const _BW_OFF = 2_460_000.0        # full BJD_TDB; phases are those of the relative grid
 const _BW_NRV = 40
-const _BW_TRV = sort!(300 .* rand(_BW_NRV))
-const _BW_RV = 30.0 .* sin.(2π .* (_BW_TRV .- 1.2) ./ 3.11) .+ 2.0 .* randn(_BW_NRV)
+const _BW_TRV = _BW_OFF .+ sort!(300 .* rand(_BW_NRV))
+const _BW_RV = 30.0 .* sin.(2π .* (_BW_TRV .- _BW_OFF .- 1.2) ./ 3.11) .+ 2.0 .* randn(_BW_NRV)
 const _BW_NPH = 20_000
-const _BW_TPH = collect(range(0.0, 40.0; length = _BW_NPH))
-const _BW_FLUX = let ph = @. abs(mod(_BW_TPH - 1.2 + 3.11 / 2, 3.11) - 3.11 / 2)
+const _BW_TPH = _BW_OFF .+ collect(range(0.0, 40.0; length = _BW_NPH))
+const _BW_FLUX = let ph = @. abs(mod(_BW_TPH - _BW_OFF - 1.2 + 3.11 / 2, 3.11) - 3.11 / 2)
     f = 1.0 .+ 3e-4 .* randn(_BW_NPH); f[ph .< 0.05] .-= 0.006; f
 end
 
 _bw_target(; unconstrained = true, se = 0.5) = begin
     tg = build_target(
-        planets = (b = (P = UniformPrior(3.06, 3.16), Tc = UniformPrior(1.15, 1.25),
+        planets = (b = (P = UniformPrior(3.06, 3.16), Tc = UniformPrior(_BW_OFF + 1.15, _BW_OFF + 1.25),
                         K = UniformPrior(5.0, 60.0), b = UniformPrior(0.0, 0.9),
                         rr = UniformPrior(0.02, 0.15), sesinw = UniformPrior(-se, se),
                         secosw = UniformPrior(-se, se)),),
@@ -52,7 +53,7 @@ end
 function _bw_points(tg, n; rng = MersenneTwister(4))
     p0 = Nereus.without_density_reparam(tg.params, tg.data)
     L = p0.layout
-    near = Dict("P_k1" => 3.11, "Tc_k1" => 1.2, "K_k1" => 30.0, "b_k1" => 0.3,
+    near = Dict("P_k1" => 3.11, "Tc_k1" => _BW_OFF + 1.2, "K_k1" => 30.0, "b_k1" => 0.3,
                 "rr_k1" => 0.075, "sesinw_k1" => 0.0, "secosw_k1" => 0.0)
     pts = Vector{Vector{Float64}}()
     for k in 1:n
@@ -126,8 +127,8 @@ end
 # (test_gd_workspace_likelihood.jl); the evaluator still takes the allocating
 # photometry for these fits, and must see i_star and lambda.
 const _BW_GD_P, _BW_GD_ARS = 2.827969, 6.815
-const _BW_GD_T = collect(range(-0.09, 0.09; length = 301))
-const _BW_GD_TRV = collect(range(0.0, 20.0; length = 30))
+const _BW_GD_T = _BW_OFF .+ collect(range(-0.09, 0.09; length = 301))
+const _BW_GD_TRV = _BW_OFF .+ collect(range(0.0, 20.0; length = 30))
 
 # `noise`: nothing, "rv" (a MaternGP on the RV) or "phot" (a CeleriteSHO on the
 # photometry only).
@@ -135,7 +136,7 @@ function _bw_gd_build(mode, flux; noise = nothing)
     fx(v) = Dict{String, Any}("type" => "FixedPrior", "args" => [v])
     un(a, b) = Dict{String, Any}("type" => "UniformPrior", "args" => [a, b])
     priors = Dict{String, Any}(
-        "P_k1" => fx(_BW_GD_P), "Tc_k1" => un(-0.01, 0.01), "b_k1" => un(0.5, 0.9),
+        "P_k1" => fx(_BW_GD_P), "Tc_k1" => un(_BW_OFF - 0.01, _BW_OFF + 0.01), "b_k1" => un(0.5, 0.9),
         "rr_k1" => un(0.09, 0.14), "sesinw_k1" => fx(0.0), "secosw_k1" => fx(0.0),
         "rho_s" => fx(3π * _BW_GD_ARS^3 / (6.674e-8 * (_BW_GD_P * 86400)^2)),
         "offset_TESS" => fx(0.0), "jitter_TESS" => fx(0.0), "dilution_TESS" => fx(0.0),
@@ -149,7 +150,7 @@ function _bw_gd_build(mode, flux; noise = nothing)
         priors["K_k1"] = un(10.0, 300.0)
         priors["gamma_SIM"] = un(-50.0, 50.0)
         priors["sigma_SIM"] = un(0.0, 20.0)
-        rv = 120.0 .* sin.(2π .* _BW_GD_TRV ./ _BW_GD_P) .+ 5.0 .* randn(MersenneTwister(2), 30)
+        rv = 120.0 .* sin.(2π .* (_BW_GD_TRV .- _BW_OFF) ./ _BW_GD_P) .+ 5.0 .* randn(MersenneTwister(2), 30)
         data["rv"] = Dict("values" => Dict("bjd" => _BW_GD_TRV, "rv" => rv,
                                            "rv_err" => fill(5.0, 30),
                                            "instrument" => fill("SIM", 30)))
@@ -173,7 +174,7 @@ function _bw_gd_target(mode; noise = nothing)
     params, d = _bw_gd_build(mode, ones(length(_BW_GD_T)); noise)
     th = Nereus.Theta{Float64}(params)
     L = params.layout
-    truth = Dict("Tc_k1" => 0.0, "b_k1" => 0.75, "rr_k1" => 0.116,
+    truth = Dict("Tc_k1" => _BW_OFF, "b_k1" => 0.75, "rr_k1" => 0.116,
                  "lambda_k1" => deg2rad(-60.0), "i_star" => deg2rad(20.0))
     x = [get(truth, nm, (p.lo + p.hi) / 2) for (nm, p) in zip(L.unfrozen_names, L.unfrozen_priors)]
     Nereus.set_unfrozen!(th, x)
@@ -253,12 +254,12 @@ end
 # the best point, with eccentricities up to 0.9.
 @testset "bridge evaluator on RV-only fits, with and without noise models" begin
     rng = MersenneTwister(41)
-    t = sort!(500 .* rand(rng, 80))
-    rv = 25 .* sin.(2π .* (t .- 1.0) ./ 7.3) .+ 8 .* sin.(2π .* (t .- 3.0) ./ 41.0) .+
+    t = _BW_OFF .+ sort!(500 .* rand(rng, 80))
+    rv = 25 .* sin.(2π .* (t .- _BW_OFF .- 1.0) ./ 7.3) .+ 8 .* sin.(2π .* (t .- _BW_OFF .- 3.0) ./ 41.0) .+
          3 .* randn(rng, 80)
-    pl = (b = (P = UniformPrior(7.0, 7.6), Tc = UniformPrior(0.5, 1.5), K = UniformPrior(1.0, 60.0),
+    pl = (b = (P = UniformPrior(7.0, 7.6), Tc = UniformPrior(_BW_OFF + 0.5, _BW_OFF + 1.5), K = UniformPrior(1.0, 60.0),
                sesinw = UniformPrior(-0.95, 0.95), secosw = UniformPrior(-0.95, 0.95)),
-          c = (P = UniformPrior(38.0, 44.0), Tc = UniformPrior(1.0, 5.0), K = UniformPrior(1.0, 30.0),
+          c = (P = UniformPrior(38.0, 44.0), Tc = UniformPrior(_BW_OFF + 1.0, _BW_OFF + 5.0), K = UniformPrior(1.0, 30.0),
                sesinw = UniformPrior(-0.95, 0.95), secosw = UniformPrior(-0.95, 0.95)))
     rvd = (SIM = (data = (t = t, rv = rv, rv_err = fill(3.0, 80)),
                   sigma = LogUniformPrior(0.1, 20.0)),)
@@ -298,14 +299,14 @@ end
 @testset "bridge evaluator on a two-planet fit with rho_s, Mo and stability" begin
     un(a, b) = Dict{String, Any}("type" => "UniformPrior", "args" => [a, b])
     rng = MersenneTwister(11)
-    trv = sort!(400 .* rand(rng, 60))
-    rv = 30 .* sin.(2π .* (trv .- 1.2) ./ 3.11) .+ 12 .* sin.(2π .* (trv .- 2.0) ./ 8.0) .+
+    trv = _BW_OFF .+ sort!(400 .* rand(rng, 60))
+    rv = 30 .* sin.(2π .* (trv .- _BW_OFF .- 1.2) ./ 3.11) .+ 12 .* sin.(2π .* (trv .- _BW_OFF .- 2.0) ./ 8.0) .+
          3 .* randn(rng, 60)
-    t1 = collect(range(0.0, 40.0; length = 10_000))
-    t2 = collect(range(10.33, 10.73; length = 600))
+    t1 = _BW_OFF .+ collect(range(0.0, 40.0; length = 10_000))
+    t2 = _BW_OFF .+ collect(range(10.33, 10.73; length = 600))
     lc(t, d1, d2) = (f = 1.0 .+ 3e-4 .* randn(rng, length(t));
-                     f[abs.(mod.(t .- 1.2 .+ 1.555, 3.11) .- 1.555) .< 0.05] .-= d1;
-                     f[abs.(mod.(t .- 2.0 .+ 4.0, 8.0) .- 4.0) .< 0.07] .-= d2; f)
+                     f[abs.(mod.(t .- _BW_OFF .- 1.2 .+ 1.555, 3.11) .- 1.555) .< 0.05] .-= d1;
+                     f[abs.(mod.(t .- _BW_OFF .- 2.0 .+ 4.0, 8.0) .- 4.0) .< 0.07] .-= d2; f)
     pri = Dict{String, Any}(
         "P_k1" => un(3.05, 3.17), "P_k2" => un(7.8, 8.2), "K_k1" => un(1.0, 60.0),
         "K_k2" => un(1.0, 40.0), "b_k1" => un(0.0, 1.0), "b_k2" => un(0.0, 1.0),
@@ -400,7 +401,7 @@ function _bw_ew_target(t, rv)
     cfg = Dict{String, Any}(
         "star" => Dict("M_s" => 1.0, "R_s" => 1.0),
         "priors" => Dict{String, Any}(
-            "P_k1" => un(7.0, 7.6), "Tc_k1" => un(0.5, 1.5), "K_k1" => un(1.0, 60.0),
+            "P_k1" => un(7.0, 7.6), "Tc_k1" => un(_BW_OFF + 0.5, _BW_OFF + 1.5), "K_k1" => un(1.0, 60.0),
             "ecc_k1" => un(0.0, 1.0), "w_k1" => un(-π, π),
             "gamma_SIM" => un(-50.0, 50.0), "sigma_SIM" => un(0.1, 20.0)),
         "model" => Dict{String, Any}("max_kplanet" => 1, "planet_modes" => ["RV_ONLY"],
@@ -415,10 +416,10 @@ end
 
 @testset "bridge evaluator at e close to 1" begin
     rng = MersenneTwister(43)
-    t = sort!(500 .* rand(rng, 80))
-    rv = 25 .* sin.(2π .* (t .- 1.0) ./ 7.3) .+ 3 .* randn(rng, 80)
+    t = _BW_OFF .+ sort!(500 .* rand(rng, 80))
+    rv = 25 .* sin.(2π .* (t .- _BW_OFF .- 1.0) ./ 7.3) .+ 3 .* randn(rng, 80)
     rvonly = build_target(
-        planets = (b = (P = UniformPrior(7.0, 7.6), Tc = UniformPrior(0.5, 1.5),
+        planets = (b = (P = UniformPrior(7.0, 7.6), Tc = UniformPrior(_BW_OFF + 0.5, _BW_OFF + 1.5),
                         K = UniformPrior(1.0, 60.0), sesinw = UniformPrior(-1.0, 1.0),
                         secosw = UniformPrior(-1.0, 1.0)),),
         rv = (SIM = (data = (t = t, rv = rv, rv_err = fill(3.0, 80)),

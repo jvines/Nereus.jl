@@ -186,6 +186,12 @@ rather than a single number trusted.
     "name": null
   },
 
+  // ---- Time base -----------------------------------------------------
+  // Every time is full BJD_TDB. A data block or a Tp/Tc prior given on
+  // another base declares it: "time_format": "mjd" | "rjd" | "btjd" | "bkjd"
+  // | "hjd_utc" | "hjd_tdb" (HJD needs "star": {"ra": deg, "dec": deg}).
+  // A photometry block with "instrument"/"source" TESS, Kepler or K2 reads
+  // reduced values as that mission's time. Undeclared reduced times are refused.
   // ---- Data (at least ONE of these; src/runner.jl:574-663) ----------
   "data": {
     "rv": {                                // omit for transit-only / astrometry-only
@@ -517,6 +523,9 @@ rather than a single number trusted.
     "save_chains":  true,                  // chains.nc
     "save_summary": true,                  // summary.json
     "save_pdf":     false,                 // emit a .pdf next to every .png (global toggle)
+    "bin_plots":    false,                 // display binning for every figure that can bin (RV/transit phase folds, astrometry sky plots); default OFF = every point drawn
+    "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
+    "bin_gap":      0.01,                  // astrometry normal-point gap (days) when bin_plots is true
 
     // VALID plot names (src/runner.jl:321-336, _KNOWN_PLOTS). Each no-ops when
     // its required data/model is absent.
@@ -537,6 +546,7 @@ rather than a single number trusted.
       "orbit_skyplane", "relastrom_timeseries", "relastrom_residuals",
       "hgca_pm_residuals", "g23h_residuals", "iad_residuals",
       "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly", "rv_astrom_phasefold",
+      "rv_phasefold_astrom_sky",
       // ActivityGP
       "activity_gp_latent", "activity_gp_decomposition",   // only when an ActivityGP is configured
       // Diagnostics
@@ -655,7 +665,14 @@ fit (a linear or TTV ephemeris from published mid-times).
   off by default): `true` (or a number of σ, default 5) drops the CCD abscissae
   that disagree with the other CCDs of their own field-of-view transit
   (`clip_transit_outliers`) — model-independent, so it cannot touch an orbit
-  signal. What it dropped is in `summary.json` as `iad_outliers`. `<name>` is
+  signal. `"bin_transits"` (opt-in) then replaces the CCDs of each Gaia field-of-view
+  transit by one inverse-variance-weighted abscissa (`bin_transits`), and
+  `"clip_transits"` (opt-in, `true` = 5σ or a number) drops whole transits that
+  deviate from a no-orbit five-parameter solution by more than that many robust
+  (MAD) σ (`clip_outlier_transits`; a model clip, so check it against the orbit).
+  `"exclude_transits"` (Gaia DR4 only) lists archive `transit_id`s to drop whole,
+  before the other steps.
+  What they dropped or binned is in `summary.json` as `iad_outliers`. `<name>` is
   the block's `instrument`, else `HIP<hip_id>` / `GaiaDR4_<source_id>`.
   A jitter as large as the reflex is a second mode, "noise instead of orbit",
   and from the prior it is the cheaper way up: on HD 114762 (RV + DR4) every

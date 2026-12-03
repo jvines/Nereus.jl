@@ -14,10 +14,11 @@ using Nereus: HarmonicBlock, NightlyOffset, StudentT, NoiseModel
 function _transit_target(noise; seed = 7)
     rng = MersenneTwister(seed)
     n = 1500
-    t = collect(range(0.0, 12.0; length = n))
-    P0, T0, dur, dep = 3.11, 1.2, 0.11, 0.004
+    OFF = 2_460_000.0                 # full BJD_TDB; phases are those of the relative grid
+    t = OFF .+ collect(range(0.0, 12.0; length = n))
+    P0, T0, dur, dep = 3.11, OFF + 1.2, 0.11, 0.004
     ph = @. abs(mod(t - T0 + P0 / 2, P0) - P0 / 2)
-    flux = 1.0 .+ 3e-4 .* randn(rng, n) .+ 4e-4 .* sin.(2π .* 1.5 .* t)
+    flux = 1.0 .+ 3e-4 .* randn(rng, n) .+ 4e-4 .* sin.(2π .* 1.5 .* (t .- OFF))
     flux[ph .< dur / 2] .-= dep
     ferr = fill(3e-4, n)
     tg = build_target(
@@ -84,7 +85,7 @@ end
 @testset "phot_predictions with no transiting planet" begin
     rng = MersenneTwister(5)
     n = 60
-    t = sort!(10 .* rand(rng, n))
+    t = 2_460_000.0 .+ sort!(10 .* rand(rng, n))
     flux = 1 .+ 5e-4 .* randn(rng, n)
     d = Nereus.Data(; t_phot = t, flux = flux, flux_err = fill(5e-4, n),
                     phot_inst = ones(Int, n))

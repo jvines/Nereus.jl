@@ -348,6 +348,7 @@ function load_fit(config_path::AbstractString;
     cfg = _plain(JSON3.read(read(config_path, String); allow_inf = true))
     chains, _ = load_chains(String(chains_path))
     data, irv, ipm, ias, iiad, _ = _build_data(_get(cfg, :data; default = Dict());
+                                       star = _get(cfg, :star; default = nothing),
                                                obliquity = _obliquity_cfg(cfg),
                                                pm_planets = _cfg_pm_planets(cfg))
     star = _build_star(_get(cfg, :star; default = Dict()))

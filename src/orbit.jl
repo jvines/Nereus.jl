@@ -134,8 +134,12 @@ end
 # (sesinw = secosw = 0, FixedPrior): the gradient of every parameter came back
 # NaN, so NUTS and pt_hmc failed on any circular fit. `==` compares values, so
 # this branch is taken exactly when the orbit is circular.
+# The test is on the primal value: with ForwardDiff >= 1, `==` on a Dual also
+# compares the partials, so Dual(0, ∂) == 0 is false and the guard never fired.
+@inline _primal(x::ForwardDiff.Dual) = _primal(ForwardDiff.value(x))
+@inline _primal(x::Real) = x
 @inline _omega_of(y::Real, x::Real) =
-    (y == 0 && x == 0) ? zero(float(y) * float(x)) : atan(y, x)
+    (iszero(_primal(y)) && iszero(_primal(x))) ? zero(float(y) * float(x)) : atan(y, x)
 
 """
     esinw_to_ew(esinw, ecosw) -> (e, ω)
@@ -147,7 +151,7 @@ function esinw_to_ew(esinw::Real, ecosw::Real)
     # sqrt'(0) is Inf: a fixed circular orbit would turn every partial into
     # NaN (0 × Inf). e = 0 there, and its derivative is taken as 0.
     s2 = esinw^2 + ecosw^2
-    e = s2 == 0 ? zero(s2) : sqrt(s2)
+    e = iszero(_primal(s2)) ? zero(s2) : sqrt(s2)
     return e, _omega_of(esinw, ecosw)
 end
 
@@ -285,6 +289,29 @@ epoch `Mo` is measured at (`data.t_ref`), `t_ref_c` the one `phic` is
     time === :Tp   && return ta
     time === :Tc   && return tc_to_tp(ta, P, e, ω)
     time === :phic && return tc_to_tp(phic_to_tc(ta, P, t_ref_c), P, e, ω)
+    throw(ArgumentError("unknown time anchor :$time"))
+end
+
+"""
+    anchor_to_tp_rel(time, ta, P, e, ω, t_ref, t_ref_c) -> Tp - t_ref
+
+The periastron time measured from the epoch `t_ref`, computed without passing
+through the absolute `Tp`. Times are full BJD_TDB (~2.46e6 d), where one ulp is
+~5e-10 d: `t - Tp` with `Tp = t_ref - Mo P/2π` rounds at that scale, and
+ForwardDiff and ReverseDiff then differ by a few ulp in the gradient, enough to
+split two NUTS trajectories from the same seed. The mean anomaly is
+`2π ((t - t_ref) - anchor_to_tp_rel(...)) / P`: `t - t_ref` is exact
+(Sterbenz) and every other term is of the size of the data span.
+"""
+@inline function anchor_to_tp_rel(time::Symbol, ta::Real, P::Real, e::Real, ω::Real,
+                                  t_ref::Real, t_ref_c::Real)
+    time === :Mo   && return -ta * P / oftype(ta, 2π)
+    time === :Tp   && return ta - t_ref
+    time === :Tc   && return tc_to_tp(ta - t_ref, P, e, ω)
+    if time === :phic
+        isnan(t_ref_c) && _phic_epoch_unset()
+        return tc_to_tp((t_ref_c - t_ref) + ta * P / oftype(ta, 2π), P, e, ω)
+    end
     throw(ArgumentError("unknown time anchor :$time"))
 end
 

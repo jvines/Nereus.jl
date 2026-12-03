@@ -2510,7 +2510,7 @@ end
 
     @testset "astrometric birth (RVAS)" begin
         ic_as = InstrumentConfig(rv=["HARPS"], pm=String[])
-        t_rv_as = collect(55000.0 : 30.0 : 55360.0)
+        t_rv_as = collect(55000.0 : 30.0 : 55360.0) .+ 2_400_000.5   # full BJD beside the astrometry
         relast_as = RelAstromData(
             t       = [55000.0, 55090.0, 55180.0, 55270.0],
             ra_off  = [10.0, 8.0, -5.0, -10.0],
@@ -3620,10 +3620,10 @@ if _in_shard("inline: photometry detrending")
         # Tiny synthetic LC: rotation + transit + noise
         using ForwardDiff
         rng = MersenneTwister(11)
-        tt = collect(0.0:0.05:25.0)         # 500 points, 25-d span
-        Pr, Pp, T0p = 8.74, 4.1375, 1.5
+        tt = collect(0.0:0.05:25.0) .+ 2_459_000.0   # 500 points, 25-d span, full BJD
+        Pr, Pp, T0p = 8.74, 4.1375, 2_459_001.5
         rot_amp = 0.01
-        rot = rot_amp .* sin.(2π .* tt ./ Pr)
+        rot = rot_amp .* sin.(2π .* (tt .- 2_459_000.0) ./ Pr)
         ph = mod.((tt .- T0p) ./ Pp .+ 0.5, 1) .- 0.5
         in_t = abs.(ph) .< 0.018
         flx = 1.0 .+ rot .- (1e-3 .* in_t) .+ 5e-4 .* randn(rng, length(tt))

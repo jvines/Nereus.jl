@@ -61,7 +61,7 @@ function _two_mission_target(; noise = true, seed = 5, gaia_only = false,
     _, orbs, M_secs = Nereus._iad_active_orbits(theta, 0.644, 13.6, target.data.t_ref)
     for j in 1:n
         reflex = Nereus.along_scan_projection(
-            Nereus.star_reflex_offset(orbs[1], t[j], M_secs[1])..., psi[j])
+            Nereus.star_reflex_offset(orbs[1], target.data.iad.t[j], M_secs[1])..., psi[j])
         zp = inst[j] == 1 ? (1.3, -0.7) : (-4.0, 2.5)
         target.data.iad.abscissa[j] = reflex + 13.6 * plxf[j] +
             zp[1] * sin(psi[j]) + zp[2] * cos(psi[j]) +
@@ -95,8 +95,8 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         @test_throws ArgumentError Nereus._iad_mission_names(iad; names = ["only one"])
         g, _, _ = _two_mission_target(gaia_only = true)
         @test Nereus._iad_mission_names(g.data.iad) == ["Gaia"]
-        @test Nereus._mjd_to_jyear(51544.5) == 2000.0
-        @test Nereus._mjd_to_jyear(57388.5) ≈ 2016.0
+        @test Nereus._bjd_to_jyear(51544.5) == 2000.0
+        @test Nereus._bjd_to_jyear(57388.5) ≈ 2016.0
     end
 
     @testset "abscissae bin per epoch within a scan-angle tolerance" begin
@@ -118,6 +118,33 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         # Binning shrinks the error bar as 1/√n and never mixes instruments.
         g = findfirst(i -> loose.inst[i] == 2, eachindex(loose.inst))
         @test loose.σ[g] ≈ 0.08 / sqrt(9)
+    end
+
+    @testset "default draws every IAD record, legend gives the count" begin
+        target, _, chains = _two_mission_target()
+        S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+        for m in 1:2
+            @test count(==(m), S.np.inst) == count(==(m), S.iad.inst)
+            lab = Nereus._am_iad_label(S, m)
+            @test !occursin("binned", lab)
+            @test occursin("($(count(==(m), S.iad.inst)))", lab)
+        end
+    end
+
+    @testset "binning is an explicit option" begin
+        target, _, chains = _two_mission_target()
+        S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1;
+                                           normal_point_gap = 0.01, psi_tol = 0.02)
+        n_rec = count(==(1), S.iad.inst)
+         count(==(1), S.np.inst) < n_rec
+         occursin("($(count(==(1), S.np.inst)))", Nereus._am_iad_label(S, 1))
+        # the phase folds bin only on request
+        for f in (Nereus.plot_rv_phasefold, Nereus.plot_pm_phasefold,
+                  Nereus.plot_transit_phasefold, Nereus.plot_rv_phasefold_astrom_sky)
+             :bin in Base.kwarg_decl(first(methods(f)))
+        end
+        kw = Nereus._kw_for(Nereus.plot_rv_phasefold, Dict{Symbol,Any}(:bin => true, :bin_target => 9))
+         kw.bin === true && kw.bin_target == 9
     end
 
     @testset "what is drawn is the likelihood's O−C" begin
@@ -237,12 +264,12 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
                               output = out)
         @test isempty(_am_files(out))
         # no IAD at all
-        t = collect(0.0:5.0:300.0)
+        t = 2_460_000.0 .+ collect(0.0:5.0:300.0)
         rvt = build_target(
             planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),
                             sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
                             Mo = UniformPrior(0.0, 2pi)),),
-            rv = (SIM = (data = (t = t, rv = sin.(t), rv_err = fill(1.0, length(t))),
+            rv = (SIM = (data = (t = t, rv = sin.(t .- 2_460_000.0), rv_err = fill(1.0, length(t))),
                          sigma = LogUniformPrior(0.5, 10.0)),))
         @test Nereus._astrometry_model_scene(chains, rvt.params, rvt.data, 1) === nothing
     end

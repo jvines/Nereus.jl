@@ -87,6 +87,7 @@ function run_job(cfg::AbstractDict)
         # --- Build data + star + params --------------------------------
         data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
             iad_outliers, gaia_dr4_prov = _build_data(_get(cfg, :data; default = Dict());
+                                       star = _get(cfg, :star; default = nothing),
                                        obliquity = _obliquity_cfg(cfg),
                                        pm_planets = _cfg_pm_planets(cfg))
         gaia_dr4_prov === nothing || (summary["gaia_dr4"] = gaia_dr4_prov)
@@ -372,7 +373,7 @@ const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
                                 "pm_timeseries", "pm_phasefold",
                                 "rv_astrom_phasefold", "orbit_skyplane",
                                 "iad_residuals", "epoch_astrometry_orbit",
-                                "astrometry_model",
+                                "astrometry_model", "rv_phasefold_astrom_sky",
                                 "hgca_pm_residuals",
                                 "relastrom_timeseries", "relastrom_residuals",
                                 "g23h_residuals", "pm_anomaly",
@@ -446,11 +447,7 @@ function _validate_config(cfg::AbstractDict)
                 catch err
                     push!(errs, "$at: " * sprint(showerror, err))
                 end
-                try
-                    _iad_clip_nsigma(_get(e, :clip_outliers; default = false))
-                catch err
-                    push!(errs, "$at: " * sprint(showerror, err))
-                end
+                _iad_block_validate!(errs, e, at)
             end
         end
         if _has(data_cfg, :gost)
@@ -767,41 +764,16 @@ end
 # Data builder
 # =====================================================================
 
-"""
-    _check_time_bases(kw, inst_names_rv, inst_names_pm)
-
-Throw when the RV and photometry instruments are not all on one time base:
-some in full (B)JD, near 2.4e6, and others in a reduced one -- BTJD
-(BJD - 2457000), BKJD (BJD - 2454833), MJD -- below 1e5. One orbit is fitted
-through every series, so a mixed set puts the same transit thousands of days
-apart and the fit is meaningless whatever the sampler reports. It also made
-the PPC residual ACF span 2.46e6 d (TESS sectors in BTJD with NGTS and LCO
-in BJD) and take its process past 79 GB. Times are not shifted here: which
-reduced base a series is in cannot be read off its values.
-"""
-function _check_time_bases(kw, inst_names_rv, inst_names_pm)
-    full = String[]; reduced = String[]
-    function _classify!(t, inst, names, kind)
-        for k in sort(unique(inst))
-            tk = filter(isfinite, t[inst .== k])
-            isempty(tk) && continue
-            m = median(tk)
-            label = "$kind $(k <= length(names) ? names[k] : string(k)) " *
-                    "(median t = $(round(m; digits = 2)))"
-            m > 2.0e6 ? push!(full, label) : m < 1.0e5 && push!(reduced, label)
-        end
-    end
-    haskey(kw, :t_rv)   && _classify!(kw[:t_rv], kw[:rv_inst], inst_names_rv, "RV")
-    haskey(kw, :t_phot) && _classify!(kw[:t_phot], kw[:phot_inst], inst_names_pm,
-                                      "photometry")
-    (isempty(full) || isempty(reduced)) && return nothing
-    throw(ArgumentError(
-        "data are on different time bases: full (B)JD for " * join(full, ", ") *
-        "; a reduced time (BTJD = BJD - 2457000, BKJD = BJD - 2454833, MJD, ...) " *
-        "for " * join(reduced, ", ") * ". Put every series in BJD_TDB before fitting."))
-end
-
-function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
+function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing)
+    # Every time read here goes to full BJD_TDB (src/timebase.jl): a block's
+    # `time_format` (mjd, rjd, btjd, bkjd, hjd_utc, hjd_tdb, ...) or `source`
+    # (TESS, Kepler, K2) says what it is in; undeclared it must be full BJD.
+    # HJD needs the target position, the `star` block's `ra` and `dec` (deg).
+    _ra  = star === nothing ? nothing : _get(star, :ra; default = nothing)
+    _dec = star === nothing ? nothing : _get(star, :dec; default = nothing)
+    conv(t, blk, what) = to_bjd(t, blk isa AbstractDict ? _get(blk, :time_format; default = nothing) : nothing;
+                                source = blk isa AbstractDict ? _get(blk, :source; default = nothing) : nothing,
+                                ra = _ra, dec = _dec, what = what)
     inst_names_rv = String[]
     inst_names_pm = String[]
     # Relative-astrometry imager names. Only these get `sigma_as_<name>`
@@ -822,6 +794,7 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
     if _has(data_cfg, :rv)
         rv_block = _get(data_cfg, :rv)
         t, v, σ, inst_idx, names, indicators, indicator_errs, comp = _parse_rv_block(rv_block)
+        t = conv(t, rv_block, "data.rv")
         kw[:t_rv]     = t
         kw[:rv]       = v
         kw[:rv_err]   = σ
@@ -841,7 +814,7 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
         gaia_dr4 = _fetch_gaia_dr4_block(gblock)
         if gaia_dr4.rv !== nothing
             inst_names_rv = _append_rv_series!(kw, inst_names_rv,
-                _gaia_rv_times(gaia_dr4.rv.bjd, get(kw, :t_rv, Float64[])),
+                require_bjd(collect(Float64, gaia_dr4.rv.bjd); what = "Gaia DR4 epoch RVs"),
                 gaia_dr4.rv.rv, gaia_dr4.rv.rv_err,
                 String(_get(gblock, :rv_instrument; default = "GAIA_RVS")))
         end
@@ -852,7 +825,7 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
         lcs = _get(data_cfg, :transit_photometry)
         if !isempty(lcs)
             t_all, flux_all, err_all, inst_idx, names, exp_times =
-                _parse_photometry_blocks(lcs)
+                _parse_photometry_blocks(lcs; conv = conv)
             kw[:t_phot]    = t_all
             kw[:flux]      = flux_all
             kw[:flux_err]  = err_all
@@ -882,11 +855,8 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
             d = _parse_iad_block(b)
             name = _iad_block_name(b, i)
             push!(iad_names, name)
-            nsig = _iad_clip_nsigma(_get(b, :clip_outliers; default = false))
-            if nsig !== nothing
-                d, rep = clip_transit_outliers(d; nsigma = nsig, label = name)
-                push!(iad_outliers, merge((instrument = name,), rep))
-            end
+            d, reps = _iad_block_prepare(d, b, name)
+            append!(iad_outliers, reps)
             jit = _iad_jitter_flag(_get(b, :jitter; default = true))
             append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
             push!(parsed, d)
@@ -901,11 +871,9 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
             "block: the same transits would be counted twice. Drop one, or name the " *
             "gaia_dr4 one with `instrument`"))
         d = gaia_dr4.astrometry.iad
-        nsig = _iad_clip_nsigma(_get(gblock, :clip_outliers; default = false))
-        if nsig !== nothing
-            d, rep = clip_transit_outliers(d; nsigma = nsig, label = name)
-            push!(iad_outliers, merge((instrument = name,), rep))
-        end
+        d, reps = _iad_block_prepare(d, gblock, name;
+                                     transit_id = gaia_dr4.astrometry.transit_id)
+        append!(iad_outliers, reps)
         jit = _iad_jitter_flag(_get(gblock, :jitter; default = true))
         append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
         push!(parsed, d)
@@ -947,17 +915,16 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing)
     end
     if _has(data_cfg, :transit_times)
         kw[:transit_times] = _parse_transit_times_blocks(_get(data_cfg, :transit_times);
-                                 t_phot = get(kw, :t_phot, Float64[]), pm_planets)
+                                 t_phot = get(kw, :t_phot, Float64[]), pm_planets, conv = conv)
     end
     if _has(data_cfg, :ccf)
-        kw[:ccf] = _parse_ccf_blocks(_get(data_cfg, :ccf))
+        kw[:ccf] = _parse_ccf_blocks(_get(data_cfg, :ccf); conv = conv)
     end
     # Obliquity: RM nights become RV instruments, line-profile stacks become
     # residual maps (see runner_obliquity.jl).
     obliquity === nothing ||
-        (inst_names_rv = _add_obliquity_data!(kw, inst_names_rv, data_cfg, obliquity))
+        (inst_names_rv = _add_obliquity_data!(kw, inst_names_rv, data_cfg, obliquity; conv = conv))
 
-    _check_time_bases(kw, inst_names_rv, inst_names_pm)
     data = Data(; kw...)
     return data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
            iad_outliers, gaia_dr4 === nothing ? nothing : gaia_dr4.provenance
@@ -1138,7 +1105,8 @@ end
 # likelihood (`_drop_photometry_overlap`), so that each transit counts once,
 # unless the block says `photometry_overlap: "keep"`. `pm_planets = nothing`
 # (the model is not known here) skips that check.
-function _parse_transit_times_blocks(blocks; t_phot = Float64[], pm_planets = nothing)
+function _parse_transit_times_blocks(blocks; t_phot = Float64[], pm_planets = nothing,
+                                     conv = (t, b, w) -> require_bjd(t; what = w))
     sets = TransitTimeSet[]
     blocks isa AbstractVector || throw(ArgumentError(
         "`data.transit_times` must be a list of per-planet blocks (docs/JOB_CONFIG.md)"))
@@ -1147,7 +1115,8 @@ function _parse_transit_times_blocks(blocks; t_phot = Float64[], pm_planets = no
         p = Int(_get(b, :planet; required = true))
         ref = _get(b, :reference_ephemeris; default = nothing)
         refnt = ref === nothing ? nothing :
-            (t0 = Float64(_get(ref, :t0; required = true)),
+            (t0 = only(conv([Float64(_get(ref, :t0; required = true))], b,
+                         "data.transit_times (planet $p) reference_ephemeris.t0")),
              period = Float64(_get(ref, :period; required = true)),
              epoch_zero = _get(ref, :epoch_zero; default = 0))
         src = _get(vals, :source; default = nothing)
@@ -1155,7 +1124,8 @@ function _parse_transit_times_blocks(blocks; t_phot = Float64[], pm_planets = no
         s = TransitTimeSet(; planet = p, name = String(_get(b, :name; default = "")),
                 time_system = String(_get(b, :time_system; default = "")),
                 epoch = collect(_get(vals, :epoch; required = true)),
-                tc = Float64.(collect(_get(vals, :tc; required = true))),
+                tc = conv(Float64.(collect(_get(vals, :tc; required = true))), b,
+                          "data.transit_times (planet $p)"),
                 tc_err = Float64.(collect(_get(vals, :tc_err; required = true))),
                 source = src === nothing ? nothing : collect(src),
                 use = use === nothing ? nothing : Bool.(collect(use)),
@@ -1199,13 +1169,13 @@ end
 # A component may carry `"trend": 0 | 1 | 2` (a polynomial in time on its γ).
 # `planet` absent or 0: a static component. An epoch's label defaults to the
 # dump's `id`, else its position. `ref_epoch` is a 1-based position or a label.
-function _parse_ccf_blocks(blocks)
+function _parse_ccf_blocks(blocks; conv = (t, b, w) -> require_bjd(t; what = w))
     list = blocks isa AbstractVector ? blocks : [blocks]
     isempty(list) && throw(ArgumentError("`data.ccf` is an empty list; drop it"))
-    return CCFSet[_parse_ccf_block(b, i) for (i, b) in enumerate(list)]
+    return CCFSet[_parse_ccf_block(b, i; conv = conv) for (i, b) in enumerate(list)]
 end
 
-function _parse_ccf_block(b, ib::Int)
+function _parse_ccf_block(b, ib::Int; conv = (t, b, w) -> require_bjd(t; what = w))
     at = "`data.ccf`" * (ib > 1 ? "[$ib]" : "")
     tag = String(_get(b, :tag; default = "CCF"))
     comps_cfg = _get(b, :components; default = nothing)
@@ -1246,6 +1216,7 @@ function _parse_ccf_block(b, ib::Int)
     ref_i = ref isa Integer ? Int(ref) : findfirst(==(string(ref)), labels)
     ref_i === nothing && throw(ArgumentError(
         "$at: ref_epoch \"$ref\" is not an epoch label ($(join(labels, ", ")))"))
+    t = conv(t, b, at)
     return CCFSet(; tag, t, v = vs, ccf = ys, err = any_err ? errs : nothing,
                   labels, components = comps,
                   normalize_edges = Int(_get(b, :normalize_edges; default = 5)),
@@ -1263,7 +1234,7 @@ end
 _ccf_opt_real(x) = x === nothing ? nothing : Float64(x)
 
 # ---- Photometry blocks ------------------------------------------------
-function _parse_photometry_blocks(lcs)
+function _parse_photometry_blocks(lcs; conv = (t, b, w) -> require_bjd(t; what = w))
     t_all = Float64[]; flux_all = Float64[]; err_all = Float64[]
     inst_str_all = String[]
     exp_times    = Float64[]
@@ -1286,6 +1257,11 @@ function _parse_photometry_blocks(lcs)
             e = Float64[Float64(x) for x in raw[:, geti(ecol)]]
         end
         inst = String(_get(lc, :instrument; default = "TESS"))
+        # On full BJD_TDB. A declared `instrument` is also the mission a reduced
+        # time may be read for (TESS: BTJD), unless `source` says otherwise.
+        blk = lc isa AbstractDict && !_has(lc, :source) && _has(lc, :instrument) ?
+              merge(Dict{Any, Any}(lc), Dict{Any, Any}("source" => inst)) : lc
+        t = conv(t, blk, "data.transit_photometry '$inst'")
         # exposure_time is in SECONDS (default 120 = TESS 2-min), either one value
         # for the whole light curve or one per cadence. A per-cadence vector is
         # what a light curve stitched from several sectors needs: TESS has flown
@@ -1363,6 +1339,7 @@ end
 
 const _GAIA_DR4_BLOCK_KEYS = ("source_id", "dr3_source_id", "epoch_astrometry", "epoch_rv",
                               "instrument", "rv_instrument", "jitter", "clip_outliers",
+                              "bin_transits", "clip_transits", "exclude_transits",
                               "drop_rv_outliers", "offline", "refresh", "cache_dir",
                               "data_structure", "local_dir", "epoch_astrometry_path",
                               "epoch_rv_path", "manifest")
@@ -1391,11 +1368,7 @@ function _validate_gaia_dr4!(errs, g)
     _get(g, :epoch_astrometry; default = true) === false &&
         _get(g, :epoch_rv; default = true) === false &&
         push!(errs, "`data.gaia_dr4` asks for neither `epoch_astrometry` nor `epoch_rv`")
-    try
-        _iad_clip_nsigma(_get(g, :clip_outliers; default = false))
-    catch err
-        push!(errs, "`data.gaia_dr4`: " * sprint(showerror, err))
-    end
+    _iad_block_validate!(errs, g, "`data.gaia_dr4`")
     for k in (:local_dir, :epoch_astrometry_path, :epoch_rv_path, :manifest)
         v = _get(g, k; default = nothing)
         v === nothing && continue
@@ -1453,22 +1426,6 @@ function _fetch_gaia_dr4_block(g)
     prov = ep.provenance
     astro === nothing && delete!(prov, "n_ccd")
     return GaiaDR4Epoch(ep.source_id, ep.dr3_source_id, astro, rv, prov)
-end
-
-"""
-    _gaia_rv_times(bjd, other_t) -> Vector{Float64}
-
-The Gaia DR4 epoch-RV times on the fit's time base. They are read as BJD_TDB,
-but the intermediate astrometry (Hipparcos and Gaia) is in MJD and the orbit
-shares one `tp` across channels, so the Gaia RVs go to MJD (BJD - 2400000.5)
-unless the other RV series are in full (B)JD (median above 2e6), in which
-case they stay in BJD alongside them.
-"""
-function _gaia_rv_times(bjd, other_t)
-    t = collect(Float64, bjd)
-    ot = filter(isfinite, collect(Float64, other_t))
-    (!isempty(ot) && median(ot) > 2.0e6) && return t
-    return t .- 2_400_000.5
 end
 
 # Append one RV instrument's series to the RV arrays collected so far (or start
@@ -1829,7 +1786,8 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
     ic = InstrumentConfig(rv = inst_names_rv, pm = inst_names_pm,
                           as = inst_names_as, iad = inst_names_iad)
 
-    priors        = _build_priors(_get(cfg, :priors; default = Dict()))
+    priors        = _build_priors(_get(cfg, :priors; default = Dict());
+                                  star = _get(cfg, :star; default = nothing))
     # A transdim block that switches noise models builds them in trans-dim mode
     # (two competing GPs on one light curve are a menu, not a conflict; its
     # exclusion groups keep them apart, see `validate_noise_coactivity`).
@@ -1950,13 +1908,36 @@ const _PRIOR_TYPES = Dict{Symbol, Any}(
 
 _prior_constructor(name) = _PRIOR_TYPES[canonical_prior(name)]
 
-function _build_priors(priors_cfg)
+function _build_priors(priors_cfg; star = nothing)
     out = Dict{String, PriorSpec}()
     for (name, spec) in priors_cfg
         spec isa PriorSpec && (out[String(name)] = spec; continue)   # from fit_rm / fit_ttv / fit_binary
         T = _prior_constructor(_get(spec, :type; required = true))
         args = collect(_get(spec, :args; default = Any[]))
+        _has(spec, :time_format) && (args = _prior_args_to_bjd(String(name), spec, args, star))
         out[String(name)] = T(args...)
+    end
+    return out
+end
+
+# A time prior (Tp_k, Tc_k, ...) quoted on another base, `"time_format": "btjd"`
+# (any of `TIME_FORMATS`, or `hjd_utc`/`hjd_tdb` with the `star` block's ra/dec):
+# its location arguments go to full BJD_TDB on read; widths are unchanged.
+function _prior_args_to_bjd(name, spec, args, star)
+    fmt = String(_get(spec, :time_format))
+    kind = canonical_prior(_get(spec, :type))
+    loc = kind in (:uniform, :fixed) ? collect(eachindex(args)) :
+          kind in (:normal, :truncnorm) ? [i for i in eachindex(args) if i != 2] :
+          throw(ArgumentError("prior $name: time_format is read for uniform, normal, " *
+                              "truncnorm and fixed priors, not $kind"))
+    isempty(loc) && return args
+    c = Float64(args[loc[1]])
+    ra  = star === nothing ? nothing : _get(star, :ra; default = nothing)
+    dec = star === nothing ? nothing : _get(star, :dec; default = nothing)
+    shift = only(to_bjd([c], fmt; ra = ra, dec = dec, what = "prior $name")) - c
+    out = Any[a for a in args]
+    for i in loc
+        out[i] = Float64(args[i]) + shift
     end
     return out
 end
@@ -2750,6 +2731,7 @@ function _auto_plot_kinds(chains, params, data; result = nothing)
     data.g23h     !== nothing && push!(kinds, "g23h_residuals")
     data.gost     !== nothing && push!(kinds, "pm_anomaly")
     (n_rv(data) > 0 && has_astrometry(data)) && push!(kinds, "rv_astrom_phasefold")
+    (n_rv(data) > 0 && data.iad !== nothing) && push!(kinds, "rv_phasefold_astrom_sky")
     n_phot(data) > 0 && append!(kinds, ["ttv_oc", "transit_overlay"])
     isempty(data.transit_times) || push!(kinds, "ttv_oc")
     any(has_any_rm, params.config.planet_modes) && push!(kinds, "rm_anomaly")
@@ -2821,6 +2803,18 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     # `plot_kwargs.save_pdf` still wins (per-plot override).
     save_pdf_global = Bool(_get(out_cfg, :save_pdf; default = false))
     haskey(plot_kwargs, :save_pdf) || (plot_kwargs[:save_pdf] = save_pdf_global)
+    # Display binning is OFF by default: every plot draws the data it fitted.
+    # `output.bin_plots = true` turns it on for every figure that can bin (RV and
+    # transit phase folds, the astrometry sky plots); `output.bin_target` (points
+    # per phase bin) and `output.bin_gap` (astrometry normal-point gap, days)
+    # size the bins. A per-plot `plot_kwargs` entry still wins.
+    if Bool(_get(out_cfg, :bin_plots; default = false))
+        haskey(plot_kwargs, :bin) || (plot_kwargs[:bin] = true)
+        haskey(plot_kwargs, :normal_point_gap) ||
+            (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap; default = 0.01)))
+        bt = _get(out_cfg, :bin_target; default = nothing)
+        (bt === nothing || haskey(plot_kwargs, :bin_target)) || (plot_kwargs[:bin_target] = Int(bt))
+    end
     # The occupancy plot names the noise models by their labels (else "model i").
     nl_auto = !haskey(plot_kwargs, :noise_labels)
     if !nl_auto
@@ -2907,7 +2901,7 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     # Each figure now takes only the `plot_kwargs` it knows (`_kw_for`), so a
     # misspelt key no longer throws -- say so instead of dropping it silently.
     unused = sort!([String(k) for k in keys(plot_kwargs)
-                    if k !== :save_pdf && !(k === :noise_labels && nl_auto) &&
+                    if k !== :save_pdf && k !== :bin && !(k === :noise_labels && nl_auto) &&
                        !(k in seen_kw)])
     isempty(unused) || @warn "plot_kwargs ignored: no figure rendered in this " *
         "run accepts them (misspelt, or meant for a plot not drawn)" keys = unused
@@ -3092,6 +3086,15 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             plot_astrometry_model(chains, params, data; planet_idx = k,
                                   output = out_dir,
                                   _kw_for(plot_astrometry_model, kw; except = (:output, :filename, :planet_idx))...)
+        end
+    elseif name == "rv_phasefold_astrom_sky"
+        # The RV fold over the astrometry_model sky panel, per companion.
+        (n_rv(data) > 0 && data.iad !== nothing) || return nothing
+        return _per_planet(name, "models/rv_phasefold_astrom_sky_K*.png", out_dir,
+                           params.config.max_kplanet) do k
+            plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx = k,
+                output = out_dir,
+                _kw_for(plot_rv_phasefold_astrom_sky, kw; except = (:output, :filename, :planet_idx))...)
         end
     elseif name == "epoch_astrometry_orbit"
         # The sky-plane orbit WITH the data on it. IAD abscissae are 1-D, so

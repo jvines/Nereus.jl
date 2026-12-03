@@ -187,6 +187,18 @@ function Data(;
     has_astrom = relastrom !== nothing || hgca !== nothing ||
                  iad !== nothing || gost !== nothing ||
                  g23h !== nothing || gaia_dr3 !== nothing
+    # One time format: full BJD_TDB (src/timebase.jl). The astrometric
+    # products are MJD by construction and go to BJD here; beside them every
+    # other channel must already be on full BJD (the readers convert on read),
+    # and no channel may be on a different base from another.
+    relastrom = astrom_to_bjd(relastrom); hgca = astrom_to_bjd(hgca)
+    iad = astrom_to_bjd(iad); gost = astrom_to_bjd(gost); g23h = astrom_to_bjd(g23h)
+    gaia_dr3 = astrom_to_bjd(gaia_dr3); hip_scans = astrom_to_bjd(hip_scans)
+    _check_time_bases(;
+        has_astrom = has_astrom || hip_scans !== nothing,
+        channels = (("RV", t_rv), ("photometry", t_phot), ("transit times", tt_used_t),
+                    ("tomography", reduce(vcat, (nt.t for nt in tomo); init = Float64[])),
+                    ("CCF", reduce(vcat, (s.t for s in ccf); init = Float64[]))))
     # Residual maps are data in their own right: a Doppler-shadow fit has no
     # velocities, and giving it a dummy RV point to get past this check left a
     # constant offset in the likelihood and three prior-only parameters.
@@ -528,7 +540,7 @@ function _resolve_hip_scans(iad, hip_scans, needed::Bool)
             "$(win[1]) to $(win[2])); the Hipparcos epoch is a five-parameter fit " *
             "through them and needs at least 5. Pass `fetch_hip_iad(hip_id)`."))
         if iad_ok
-            inwin(d) = findall(t -> win[1] <= t <= win[2], d.t)
+            inwin(d) = (w = _window_on(win, d.t); findall(t -> w[1] <= t <= w[2], d.t))
             a, b = inwin(iad), inwin(hip_scans)
             (iad.t[a] == hip_scans.t[b] && iad.psi[a] == hip_scans.psi[b]) ||
                 throw(ArgumentError(
@@ -582,7 +594,7 @@ function transit_time_set(data::Data, k::Integer)
     return nothing
 end
 function _require_gost_window(gost::GOSTData, win::Tuple{Real, Real}, release::String)
-    n_in = count(t -> win[1] <= t <= win[2], gost.t)
+    n_in = _n_in_window(gost.t, win)
     n_in >= 5 || throw(ArgumentError(
         "GOST has $n_in transit(s) inside the Gaia $release window (MJD $(win[1]) to " *
         "$(win[2])); the Gaia $release proper motion is fitted through that window " *
@@ -603,3 +615,44 @@ has_astrometry(data::Data) = data.relastrom !== nothing ||
                              data.gost !== nothing ||
                              data.g23h !== nothing ||
                              data.gaia_dr3 !== nothing
+
+"""
+    _check_time_bases(; has_astrom, channels)
+
+Refuse a `Data` whose channels are not on one time base. `channels` are
+`(name, times)` pairs. Beside astrometry (full BJD_TDB once in `Data`) every
+channel must be full BJD; without it, all channels must be full BJD or all on
+one reduced time (the low-level container keeps a synthetic time as it is; the
+readers -- job configs, typed fits, file loaders -- take only full BJD or a
+declared format, see `to_bjd`).
+"""
+function _check_time_bases(; has_astrom::Bool, channels)
+    full = String[]; reduced = String[]
+    for (name, t) in channels
+        ft = filter(isfinite, collect(Float64, t))
+        isempty(ft) && continue
+        m = sort(ft)[cld(length(ft), 2)]
+        lab = "$name (median t = $(round(m; digits = 2)))"
+        if all(>(FULL_JD_MIN), ft)
+            push!(full, lab)
+        elseif all(<(FULL_JD_MIN), ft)
+            push!(reduced, lab)
+        else
+            throw(ArgumentError("$name times mix full BJD and a reduced time; " *
+                                "put every time on full BJD_TDB"))
+        end
+    end
+    isempty(reduced) && return nothing
+    if has_astrom
+        throw(ArgumentError(
+            "data are on different time bases: the astrometry is on full BJD_TDB, " *
+            join(reduced, ", ") * " not. Nereus has one time format, full BJD_TDB; " *
+            "convert on read (`to_bjd`, a `time_format` key)."))
+    end
+    isempty(full) || throw(ArgumentError(
+        "data are on different time bases: full BJD_TDB for " * join(full, ", ") *
+        "; a reduced time for " * join(reduced, ", ") *
+        ". Nereus has one time format, full BJD_TDB; convert on read (`to_bjd`, " *
+        "a `time_format` key)."))
+    return nothing
+end

@@ -33,14 +33,16 @@ function _dr_flux(t, P, Tc, rp, a_Rs, b; u = (0.40, 0.25), n = 300)
     end
     return out
 end
+# Full BJD_TDB: the fixture times are the former MJD-like ones plus this offset.
+const _DR_T0 = 2_400_000.0
 function _dr_lc(; two = false, seed = 1)
     rng = MersenneTwister(seed)
     t = Float64[]
-    for i in 0:2; append!(t, 59000.5 + 3.5i - 0.3 .+ 0.6 .* rand(rng, 100)); end
-    two && for i in 0:2; append!(t, 59002.1 + 7.9i - 0.3 .+ 0.6 .* rand(rng, 100)); end
+    for i in 0:2; append!(t, _DR_T0 + 59000.5 + 3.5i - 0.3 .+ 0.6 .* rand(rng, 100)); end
+    two && for i in 0:2; append!(t, _DR_T0 + 59002.1 + 7.9i - 0.3 .+ 0.6 .* rand(rng, 100)); end
     sort!(t)
-    f = _dr_flux(t, 3.5, 59000.5, 0.1, 9.70, 0.3)
-    two && (f .*= _dr_flux(t, 7.9, 59002.1, 0.07, 9.70 * (7.9 / 3.5)^(2 / 3), 0.5))
+    f = _dr_flux(t, 3.5, _DR_T0 + 59000.5, 0.1, 9.70, 0.3)
+    two && (f .*= _dr_flux(t, 7.9, _DR_T0 + 59002.1, 0.07, 9.70 * (7.9 / 3.5)^(2 / 3), 0.5))
     f .+= 4e-4 .* randn(rng, length(t))
     return Dict("TESS" => (t = t, flux = f, flux_err = fill(4e-4, length(t))))
 end
@@ -102,8 +104,8 @@ end
         @test !Nereus.density_active(_dr_target(; pri = circ, use_rho_s = true).params)
         half = merge(_DR_PRI1, Dict("secosw_k1" => FixedPrior(0.2)))
         @test !Nereus.density_active(_dr_target(; pri = half, use_rho_s = true).params)
-        rng = MersenneTwister(2); t = sort(59000 .+ 100 .* rand(rng, 40))
-        rv = Dict("HARPS" => (t = t, rv = 10 .* sin.(2π .* t ./ 7.3) .+ randn(rng, 40),
+        rng = MersenneTwister(2); t = sort(_DR_T0 + 59000 .+ 100 .* rand(rng, 40))
+        rv = Dict("HARPS" => (t = t, rv = 10 .* sin.(2π .* (t .- _DR_T0) ./ 7.3) .+ randn(rng, 40),
                               rv_err = fill(1.0, 40)))
         prv = Nereus._target_from([Dict{String,Any}("source" => "RV", "data" => rv)],
                                   (k1 = (P = UniformPrior(5.0, 10.0), K = UniformPrior(0.0, 30.0)),);
@@ -423,7 +425,7 @@ end
         tref = _dr_target(; use_rho_s = true).params.config.parametrization.t_ref_c
         pri = merge(_DR_PRI1, Dict("rho_s" => LogUniformPrior(0.1, 10.0),
             "P_k1" => FixedPrior(3.5), "rr_k1" => FixedPrior(0.1), "b_k1" => FixedPrior(0.3),
-            "phic_k1" => FixedPrior(rem2pi(2π * (59000.5 - tref) / 3.5, RoundNearest)),
+            "phic_k1" => FixedPrior(rem2pi(2π * (_DR_T0 + 59000.5 - tref) / 3.5, RoundNearest)),
             "q1_TESS" => FixedPrior(0.4225), "q2_TESS" => FixedPrior(0.4 / 1.3),
             "offset_TESS" => FixedPrior(0.0), "jitter_TESS" => FixedPrior(1e-6)))
         ts = _dr_target(; pri, use_rho_s = true, density = :rho_star); p = ts.params
@@ -539,8 +541,8 @@ end
             @test Nereus.read_checkpoint(f, "pt_emcee", fn).step == 1
         end
         # A model the reparametrization leaves alone keeps its fingerprint.
-        rng = MersenneTwister(2); t = sort(59000 .+ 100 .* rand(rng, 40))
-        rv = Dict("HARPS" => (t = t, rv = 10 .* sin.(2π .* t ./ 7.3) .+ randn(rng, 40),
+        rng = MersenneTwister(2); t = sort(_DR_T0 + 59000 .+ 100 .* rand(rng, 40))
+        rv = Dict("HARPS" => (t = t, rv = 10 .* sin.(2π .* (t .- _DR_T0) ./ 7.3) .+ randn(rng, 40),
                               rv_err = fill(1.0, 40)))
         fr(d) = (tg = Nereus._target_from([Dict{String,Any}("source" => "RV", "data" => rv)],
                      (k1 = (P = UniformPrior(5.0, 10.0), K = UniformPrior(0.0, 30.0)),);

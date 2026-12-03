@@ -80,6 +80,36 @@ Helper accessors:
     (`load_*`, `fetch_*`) are thin parsers around already-published
     text/FITS/CSV products, not pipeline stages.
 
+## Time base: full BJD_TDB
+
+Nereus has one time format: full BJD_TDB. Every time that enters a fit is
+full BJD_TDB or is converted to it on read, and every output (chains, derived
+Tp and transit times, tables, plots) is in it. One periastron time serves every
+channel; there are no per-channel offsets.
+
+- **Astrometric products** (`IADData`, `GOSTData`, `HGCAData`, `G23HData`,
+  `RelAstromData`, `GaiaDR3Data`) are built in MJD, as published; `Data`
+  stores them on full BJD (MJD + 2400000.5). Gaia times (epoch astrometry,
+  GOST, epoch RVs) also go TCB -> TDB (`tcb_to_tdb`, IAU 2006 B3).
+- **RVs, photometry, transit times, CCF epochs, RM nights, tomography** must be
+  full BJD_TDB, or declare their unit with `time_format`:
+  `bjd`/`bjd_tdb`, `mjd` (+2400000.5), `rjd` (+2400000), `btjd` (TESS,
+  +2457000), `bkjd` (Kepler/K2, +2454833), `hjd_utc`/`hjd_tdb`. A
+  `source`/`instrument` of TESS, Kepler or K2 reads reduced values as that
+  mission's time. `load_lightcurve_fits` reads the base from the FITS header
+  (`TIMEREF`, `TIMESYS`, `BJDREFI + BJDREFF`; `TIMEREF = HELIOCEN` is HJD).
+- **HJD** (e.g. NGTS) is converted to BJD_TDB with `hjd_to_bjd`: the
+  heliocentric correction is undone, the barycentric one applied, and UTC goes
+  to TDB through AstroTime's leap-second table. It needs the target position:
+  the job's `star` block `ra`/`dec` (degrees), or `build_target(ra =, dec =)`.
+  It agrees with astropy to well below 0.1 s.
+- **Time priors** (`Tp_k`, `Tc_k`) and `t_ref_c` are full BJD_TDB; in a job
+  config a prior may carry `"time_format"` and its location arguments are
+  converted on read.
+- A time whose base cannot be told (undeclared values below 2e6) is refused
+  with an `ArgumentError`, never guessed: MJD and RJD differ by half a day and
+  BTJD and BKJD overlap. `Data` refuses channels on different bases.
+
 ## RV format
 
 Single-instrument fit:
@@ -245,7 +275,8 @@ and every RV plot are RM-consistent. The dedicated diagnostic is the
 Nereus supports six astrometric data products. Construct each with its
 own keyword constructor and pass it into `Data(; ...)`. See
 [Worked examples](examples.md) for end-to-end recipes. All angles are
-in radians, separations/offsets in mas, PMs in mas/yr, epochs in **MJD**.
+in radians, separations/offsets in mas, PMs in mas/yr, epochs in **MJD** as
+published; `Data` puts them on full BJD_TDB (see Time base above).
 
 ### `RelAstromData` — Direct-imaging companions
 
@@ -395,8 +426,8 @@ data = Data(; iad = src.iad)                   # → the standard IAD path
 FIELD declarations (TABLEDATA, BINARY or BINARY2; the pre-release's
 variable-length per-CCD arrays and the DR4 data model's fixed `[10]` arrays
 alike), from a path or the bytes of a product; it keeps the
-`used_by_agis_al == true` abscissae, converts times to MJD (TCB,
-barycentric-corrected) and Δt to Julian years relative to the DR4 reference
+`used_by_agis_al == true` abscissae, converts times to MJD on TDB (TCB -> TDB,
+barycentric-corrected; full BJD_TDB in `Data`) and Δt to Julian years relative to the DR4 reference
 epoch J2017.5, and returns an `IADData` with `psi = deg2rad(scan_pos_angle)`,
 `parallax_factor = parallax_factor_al`, `pm_factor = Δt[yr]`. Validated to
 sub-mas against ESA's `gaiasupdate` reference across all 12 pre-release

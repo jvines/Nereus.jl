@@ -98,8 +98,10 @@ end
 # the burn-in re-cut (steps 40 and 80) moves the window the readout holds.
 Random.seed!(7)
 const _PG_N = 60
-const _PG_T = sort!(400 .* rand(_PG_N))
-const _PG_RV = 40.0 .* sin.(2π .* _PG_T ./ 4.23) .+ 1.5 .* randn(_PG_N)
+const _PG_T0 = 2_460_000.0   # full BJD_TDB; the phase runs on the relative grid
+const _PG_TR = sort!(400 .* rand(_PG_N))
+const _PG_T = _PG_T0 .+ _PG_TR
+const _PG_RV = 40.0 .* sin.(2π .* _PG_TR ./ 4.23) .+ 1.5 .* randn(_PG_N)
 _pg_target() = build_target(
     planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),
                     sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
@@ -203,8 +205,8 @@ end
     @test m !== nothing && m[3] == L90[4].tail_ess_worst
 
     # A fresh run starts the file over.
-    _pg_run(show_progress = false, progress_log = path, n_steps = 60)
-    @test [l.step for l in _pg_lines(path)] == [20, 40, 60, 60]
+    _pg_run(show_progress = false, progress_log = path, n_steps = 100)   # past n_burnin = 80
+    @test [l.step for l in _pg_lines(path)] == [20, 40, 60, 80, 100, 100]
 end
 
 @testset "pt_emcee progress log: resume" begin

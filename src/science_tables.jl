@@ -12,7 +12,7 @@
 
 using Statistics: median, quantile, mean
 using Random: MersenneTwister, randn
-using Printf: @printf
+using Printf: @printf, @sprintf
 import JSON3
 
 # --- unit registry -----------------------------------------------------
@@ -449,6 +449,8 @@ const _DERIVED_UNITS = Dict{String, String}(
     # period when not sampled (:a_driven), derived K, orbit as an angle on the sky
     "P_days" => "d",        "K" => "m/s",
     "a_mas" => "mas",       "alpha_star_uas" => "μas",
+    "alpha_rel" => "mas",   "alpha_star" => "mas",
+    "a_star_sini" => "AU",  "alpha_star_sini" => "mas",
     # transit-geometry observables (see compute_derived)
     "T14" => "hr",          "T23" => "hr",
     "depth_ppm" => "ppm",   "rho_star_transit" => "g/cm3",
@@ -656,7 +658,7 @@ function _fmt3(value, lo, hi)
     isempty(errs) && return (string(round(value, sigdigits=4)), "0", "0")
     d = clamp(1 - floor(Int, log10(minimum(errs))), -6, 8)
     f(x) = !isfinite(x) ? "nan" :
-           d <= 0 ? string(round(Int, round(x; digits=d))) : string(round(x; digits=d))
+           d <= 0 ? @sprintf("%.0f", round(x; digits=d)) : string(round(x; digits=d))
     return (f(value), f(abs(lo)), f(abs(hi)))
 end
 
@@ -711,6 +713,8 @@ function _texsym(name::AbstractString)
                    "density_gcc"=>"\\rho_p", "Teq"=>"T_{\\rm eq}",
                    "S_earth"=>"S", "S_Wm2"=>"S", "P_yr"=>"P", "P_days"=>"P",
                    "a_mas"=>"a", "alpha_star_uas"=>"\\alpha_\\star",
+                   "alpha_rel"=>"\\alpha_{\\rm rel}", "alpha_star"=>"\\alpha_\\star",
+                   "a_star_sini"=>"a_\\star\\sin i", "alpha_star_sini"=>"\\alpha_\\star\\sin i",
                    "rho_circ"=>"\\rho_{\\rm circ}", "eta"=>"\\eta",
                    "Tsec"=>"T_{\\rm sec}", "g_p"=>"g_p", "mass_ratio"=>"M_p/M_\\star",
                    "p_transit"=>"p_{\\rm tr}", "a_sini_au"=>"a\\sin i",

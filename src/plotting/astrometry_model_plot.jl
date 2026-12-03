@@ -22,8 +22,8 @@
 # drawn the way EMPEROR bins Hipparcos's -- per epoch, as a line along the scan
 # axis, sitting at the model position plus the O−C.
 
-"""Julian year of an MJD (the inverse of `jyear_to_mjd`)."""
-_mjd_to_jyear(mjd::Real) = 2000.0 + (mjd - 51544.5) / 365.25
+"""Julian year of a time on full BJD (an MJD product is put on BJD first)."""
+_bjd_to_jyear(t::Real) = 2000.0 + (mjd_to_bjd(t) - 2_451_545.0) / 365.25
 
 """
     _iad_mission_names(iad; names=nothing) -> Vector{String}
@@ -43,9 +43,9 @@ function _iad_mission_names(iad; names = nothing)
     end
     out = String[]
     for m in 1:n_inst
-        t_mid = median(iad.t[iad.inst .== m])
-        push!(out, t_mid < 51544.5 ? "Hipparcos" :
-                   t_mid >= 56800.0 ? "Gaia" : "Instrument $m")
+        t_mid = mjd_to_bjd(median(iad.t[iad.inst .== m]))
+        push!(out, t_mid < 2_451_545.0 ? "Hipparcos" :
+                   t_mid >= 2_456_800.5 ? "Gaia" : "Instrument $m")
     end
     for nm in unique(out)
         idx = findall(==(nm), out)
@@ -86,7 +86,7 @@ with every other active companion already removed from the data.
 """
 function _astrometry_model_scene(chains, params, data, planet_idx::Int;
                                  bf_cutoff::Real = 5.0,
-                                 normal_point_gap::Real = 0.01,
+                                 normal_point_gap::Real = 0.0,
                                  psi_tol::Real = 0.02,
                                  n_track::Int = 1200,
                                  mission_names = nothing)
@@ -215,6 +215,14 @@ lines bury neither a sub-mas orbit nor Gaia's abscissae nor the sense of motion.
 EVERY sky panel of both figures comes through here. That is the point: an
 abscissa looks the same wherever it is drawn.
 """
+# Legend entry for a mission's sky points: the points are transit means formed
+# for the plot; say so, with how many records the fit used, so an unbinned fit
+# is not read as a binned one.
+function _am_iad_label(S, m)
+    n_pt = count(==(m), S.np.inst)
+    "$(S.names[m]) IAD ($(n_pt))"
+end
+
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                        linewidth::Real = 2.5)
     order = sort(collect(insts); by = m -> S.med_σ[m], rev = true)
@@ -241,7 +249,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         scatter!(ax, S.xn[sel], S.yn[sel]; color = S.cols[m],
                  marker = sky_inst_marker(m), markersize = 9,
                  strokewidth = 0.8, strokecolor = :black,
-                 label = "$(S.names[m]) IAD (binned)")
+                 label = _am_iad_label(S, m))
     end
     scatter!(ax, [S.peri[1]], [S.peri[2]]; color = :red, marker = :diamond,
              markersize = 15, strokewidth = 1.2, strokecolor = :black,
@@ -280,7 +288,7 @@ function _am_draw_oc!(ax, S, m::Int; x::Symbol = :epoch, tag = nothing)
     iad = S.iad
     raw = findall(==(m), iad.inst)
     sel = findall(==(m), S.np.inst)
-    xof(t) = x === :phase ? mod.((t .- S.tp) ./ S.P_d, 1.0) : _mjd_to_jyear.(t)
+    xof(t) = x === :phase ? mod.((t .- S.tp) ./ S.P_d, 1.0) : _bjd_to_jyear.(t)
     if any(>(1), S.np.size[sel])
         # No error bars on these: 800 CCD-level bars are a grey curtain.
         scatter!(ax, xof(iad.t[raw]), S.oc[raw]; color = (:gray, 0.4),
@@ -309,7 +317,7 @@ end
     plot_astrometry_model(chains, params, data; planet_idx=1, output=nothing,
                           fmt=:png, save_pdf=false, figsize=nothing,
                           panels=true, orbit_frame=1.5, bf_cutoff=5.0,
-                          normal_point_gap=0.01, psi_tol=0.02, n_track=1200,
+                          normal_point_gap=0.0, psi_tol=0.02, n_track=1200,
                           mission_names=nothing)
 
 The astrometric orbit of companion `planet_idx` against the epoch astrometry
@@ -366,7 +374,7 @@ function plot_astrometry_model(chains, params, data;
                                panels::Bool = true,
                                orbit_frame::Real = 1.5,
                                bf_cutoff::Real = 5.0,
-                               normal_point_gap::Real = 0.01,
+                               normal_point_gap::Real = 0.0,
                                psi_tol::Real = 0.02,
                                n_track::Int = 1200,
                                mission_names = nothing)
@@ -444,10 +452,108 @@ function plot_astrometry_model(chains, params, data;
 end
 
 """
+    plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx=1,
+                                 color_by=:instrument, output=nothing, fmt=:png,
+                                 save_pdf=false, figsize=(1000, 1750),
+                                 n_draws=ASTROM_PHASEFOLD_N_DRAWS, credmass=0.85,
+                                 subtract_gp=true, robust_ylim=false,
+                                 ylim_instruments=nothing,
+                                 ylim_exclude=DEFAULT_YLIM_EXCLUDE,
+                                 inst_palette=:cool, orbit_frame=1.5,
+                                 bf_cutoff=5.0, normal_point_gap=0.0,
+                                 psi_tol=0.02, n_track=1200, mission_names=nothing)
+
+Companion `planet_idx` of an RV + epoch-astrometry fit in one figure.
+
+  Top: the RV phase fold of [`plot_rv_phasefold`](@ref), drawn by it -- other
+       signals subtracted, the 1/2/3σ bands and median of `n_draws` posterior
+       draws, residuals below. `color_by = :instrument` (default) gives every
+       instrument its pastel `cool` colour and a legend entry; `color_by = :bjd`
+       colours the points by BJD on the `cool` colormap, with a colorbar.
+
+  Bottom: the sky-plane orbit with the binned abscissae of every mission, the
+       `_sky` panel of [`plot_astrometry_model`](@ref), drawn by the same code.
+
+Saves `models/rv_phasefold_astrom_sky_K<k>.<fmt>` and, when there are two or
+more missions, `..._K<k>_<mission>` with the bottom panel zoomed on the most
+precise one (as `astrometry_model_K<k>_sky_<mission>`). Needs RV data and IAD;
+returns an empty `Figure`, saving nothing, without them.
+"""
+function plot_rv_phasefold_astrom_sky(chains, params, data;
+                                      planet_idx::Int = 1,
+                                      color_by = :instrument,
+                                      output::Union{Nothing, String} = nothing,
+                                      fmt::Symbol = :png,
+                                      save_pdf::Bool = false,
+                                      figsize = (1000, 1750),
+                                      n_draws::Int = ASTROM_PHASEFOLD_N_DRAWS,
+                                      credmass::Real = 0.85,
+                                      subtract_gp::Bool = true,
+                                      robust_ylim::Bool = false,
+                                      ylim_instruments = nothing,
+                                      ylim_exclude = DEFAULT_YLIM_EXCLUDE,
+                                      inst_palette = :cool,
+                                      orbit_frame::Real = 1.5,
+                                      bf_cutoff::Real = 5.0,
+                                      normal_point_gap::Real = 0.0,
+                                      psi_tol::Real = 0.02,
+                                      n_track::Int = 1200,
+                                      bin::Bool = false,
+                                      mission_names = nothing)
+    color_by = Symbol(color_by)   # a job config passes a String
+    color_by in (:instrument, :bjd) || throw(ArgumentError(
+        "color_by must be :instrument or :bjd, got :$color_by"))
+    _check_orbit_frame(orbit_frame)
+    n_rv(data) > 0 || return Figure()
+    S = _astrometry_model_scene(chains, params, data, planet_idx;
+                                bf_cutoff, normal_point_gap, psi_tol, n_track,
+                                mission_names)
+    S === nothing && return Figure()
+    insts = collect(1:S.n_inst)
+    frame_all  = _am_wide_frame(S, orbit_frame)
+    frame_zoom = S.zoom == 0 ? nothing : _am_sky_frame(S, [S.zoom]; bars = true)
+    base = output === nothing ? nothing :
+           joinpath(output, "models", "rv_phasefold_astrom_sky_K$(planet_idx)")
+    output === nothing || mkpath(joinpath(output, "models"))
+    save_fig(fig, suffix) = base === nothing ? nothing :
+        _save_plot("$(base)$(suffix).$fmt", fig; save_pdf = save_pdf, px_per_unit = 3)
+
+    with_theme(nereus_theme()) do
+        fig = Figure(; size = figsize)
+        # The fold is computed once; the zoom variant swaps the sky panel only.
+        plot_rv_phasefold(chains, params, data; planet = planet_idx,
+                          n_draws, credmass, subtract_gp, robust_ylim,
+                          ylim_instruments, ylim_exclude, inst_palette, color_by,
+                          bin, _into = (fig, fig[1, 1]))
+        ax = _am_sky_axis(fig[2, 1])
+        _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
+                      linewidth = _am_wide_linewidth(S))
+        leg = _am_legend!(fig[3, 1], ax; nbanks = 2)
+        rowsize!(fig.layout, 1, Makie.Relative(0.40))
+        save_fig(fig, "")
+        if S.zoom != 0 && base !== nothing
+            # A fresh figure: deleting and redrawing the sky axis in place left
+            # the RV panel blank in the saved zoom variant.
+            fz = Figure(; size = figsize)
+            plot_rv_phasefold(chains, params, data; planet = planet_idx,
+                              n_draws, credmass, subtract_gp, robust_ylim,
+                              ylim_instruments, ylim_exclude, inst_palette, color_by,
+                              bin, _into = (fz, fz[1, 1]))
+            axz = _am_sky_axis(fz[2, 1])
+            _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
+            _am_legend!(fz[3, 1], axz; nbanks = 2)
+            rowsize!(fz.layout, 1, Makie.Relative(0.40))
+            save_fig(fz, "_" * _mission_slug(S.names[S.zoom]))
+        end
+        fig
+    end
+end
+
+"""
     plot_epoch_astrometry_orbit(chains, params, data; planet_idx=1,
                                 output=nothing, fmt=:png, save_pdf=false,
                                 figsize=nothing, orbit_frame=1.5, bf_cutoff=5.0,
-                                normal_point_gap=0.01, psi_tol=0.02,
+                                normal_point_gap=0.0, psi_tol=0.02,
                                 n_track=1200, mission_names=nothing)
 
 The astrometric orbit of an epoch-astrometry target (Hipparcos IAD, Gaia DR4
@@ -504,7 +610,7 @@ function plot_epoch_astrometry_orbit(chains, params, data;
                                      figsize = nothing,
                                      orbit_frame::Real = 1.5,
                                      bf_cutoff::Real = 5.0,
-                                     normal_point_gap::Real = 0.01,
+                                     normal_point_gap::Real = 0.0,
                                      psi_tol::Real = 0.02,
                                      n_track::Int = 1200,
                                      mission_names = nothing)

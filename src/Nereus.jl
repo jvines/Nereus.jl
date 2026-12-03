@@ -34,6 +34,7 @@ module Nereus
 const PY_API_VERSION = 4
 
 include("constants.jl")
+include("timebase.jl")     # one time format: full BJD_TDB, conversions on read
 include("threading.jl")   # thread-slot helpers: chunk-keyed scratch, _nthread_slots()
 include("kepler.jl")
 include("orbit.jl")
@@ -211,6 +212,9 @@ export
     ew_to_sesinw, ew_to_esinw,
     mo_to_tp, tp_to_mo, tc_to_tp, tp_to_tc, phic_to_tc, tc_to_phic,
     anchor_to_tp, anchor_to_tc,
+    # Time base (full BJD_TDB)
+    to_bjd, require_bjd, is_full_bjd, mjd_to_bjd, hjd_to_bjd, tcb_to_tdb, fits_time_format,
+    load_lightcurve_fits, TIME_FORMATS,
     # Transit
     transit_flux, transit_flux_uniform,
     kipping_q_to_u, kipping_u_to_q,
@@ -268,7 +272,8 @@ export
     RelAstromData, HGCAData, IADData, GOSTData, G23HData, GaiaDR3Data,
     n_relast, n_iad, n_gost, n_g23h,
     n_iad_inst, n_relast_inst, merge_iad, merge_relast, iad_for_inst,
-    clip_transit_outliers,
+    clip_transit_outliers, bin_transits, clip_outlier_transits, prepare_iad,
+    exclude_transits,
     jyear_to_mjd, mjd_epochs,
     relastrom_log_likelihood, hgca_log_likelihood,
     iad_log_likelihood, gost_log_likelihood, iad_sigma_eff,
@@ -392,6 +397,7 @@ export
     plot_detrending, plot_transit_phasefold, plot_posteriors_lp,
     plot_orbit_skyplane, plot_pm_residuals, plot_rv_astrom_phasefold,
     plot_iad_residuals, plot_epoch_astrometry_orbit, plot_astrometry_model,
+    plot_rv_phasefold_astrom_sky,
     plot_relastrom_timeseries, plot_relastrom_residuals,
     plot_g23h_residuals, plot_pm_anomaly,
     plot_ttv_diagram, plot_ttv_diagram_multipanel, plot_transit_overlay,

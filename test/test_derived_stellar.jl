@@ -63,6 +63,7 @@ end
     rng = MersenneTwister(5)
     t = sort!(200 .* rand(rng, 40))
     rv = 15 .* sin.(2π .* t ./ 12.3) .+ randn(rng, 40)
+    t = t .+ 2_460_000.0                       # full BJD_TDB; the phase above is unchanged
     pri = Dict("P_k1" => UniformPrior(12.29, 12.31), "K_k1" => UniformPrior(14.9, 15.1))
     r = fit_rv(Dict("SIM" => (t = t, rv = rv, rv_err = fill(1.0, 40)));
                planets = 1, priors = pri, M_s = 1.0, R_s = 1.0, T_eff = 5800.0,

@@ -13,8 +13,10 @@ using Random
 
 Random.seed!(11)
 const _ER_N = 60
-const _ER_T = sort!(400 .* rand(_ER_N))
-const _ER_RV = 40.0 .* sin.(2π .* _ER_T ./ 4.23) .+ 1.5 .* randn(_ER_N)
+const _ER_T0 = 2_460_000.0   # full BJD_TDB; the phase runs on the relative grid
+const _ER_TR = sort!(400 .* rand(_ER_N))
+const _ER_T = _ER_T0 .+ _ER_TR
+const _ER_RV = 40.0 .* sin.(2π .* _ER_TR ./ 4.23) .+ 1.5 .* randn(_ER_N)
 
 _er_target(rv = _ER_RV) = build_target(
     planets = (b = (P = LogUniformPrior(4.0, 4.5), K = LogUniformPrior(10.0, 90.0),

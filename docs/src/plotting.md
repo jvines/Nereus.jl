@@ -28,6 +28,7 @@ produced.
     "orbit_skyplane", "relastrom_timeseries", "relastrom_residuals",
     "hgca_pm_residuals", "g23h_residuals", "iad_residuals",
     "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly", "rv_astrom_phasefold",
+    "rv_phasefold_astrom_sky",
     "activity_gp_latent", "activity_gp_decomposition",
     "corner", "trace", "histograms", "posteriors",
     "transdim_occupancy",
@@ -60,6 +61,7 @@ produced.
 | `g23h_residuals`           | `data.g23h`                     | `plot_g23h_residuals`           | `models/g23h_residuals.png` |
 | `pm_anomaly`               | `data.gost`                     | `plot_pm_anomaly` (per planet)  | `models/pm_anomaly_K*.png` |
 | `rv_astrom_phasefold`      | RV **and** astrometry           | `plot_rv_astrom_phasefold` (per planet)| `models/rv_astrom_phasefold_K*.png` |
+| `rv_phasefold_astrom_sky`  | RV **and** `data.iad`           | `plot_rv_phasefold_astrom_sky` (per planet)| `models/rv_phasefold_astrom_sky_K*.png` (+ `_<mission>` zoom) |
 | `activity_gp_latent`       | an `ActivityGP` noise model     | `plot_activity_gp_latent`       | `activity_gp_latent.png` |
 | `activity_gp_decomposition`| an `ActivityGP` noise model     | `plot_activity_gp_decomposition`| `activity_gp_decomposition.png` |
 | `corner`                   | any chain                       | `plot_corners`                  | `corner_K*.png` (one per planet), `corner_noise.png` |
@@ -138,6 +140,7 @@ The selection logic (`_dispatch_plot(..., "auto", ...)`):
   `data.hgca` → `hgca_pm_residuals`;
   `data.g23h` → `g23h_residuals`; `data.gost` → `pm_anomaly`.
 - RV **and** astrometry → `rv_astrom_phasefold`.
+- RV **and** IAD → `rv_phasefold_astrom_sky`.
 - any `*_RM` planet mode → `rm_anomaly`.
 - any `ActivityGP` noise model → `activity_gp_latent`,
   `activity_gp_decomposition`.
@@ -319,6 +322,10 @@ posterior-sampled orbits (`n_draws=0` ⇒ no fan, the default). The host
 star sits at the origin (star glyph); periastron (red diamond) is
 annotated; the x-axis is reversed (north up, east left). `bf_cutoff`
 default `5.0`. No-ops if `data.relastrom` is `nothing`.
+A companion with no relAST rows (e.g. an RV + IAD planet) is drawn as the
+**stellar reflex orbit** about the barycentre, the quantity the epoch astrometry
+measures, read in μas when it is under 1 mas; `plot_rv_astrom_phasefold` does
+the same in its sky panel.
 
 ### `plot_relastrom_timeseries(chains, params, data; n_draws, planet_idx, output, fmt, save_pdf, figsize, bf_cutoff)`
 
@@ -475,6 +482,22 @@ by phase (`NEREUS_CMAP`), each RV epoch overplotted at its phase
 position, with relAST data as black errorbar points. Requires RV and
 (relAST or HGCA) astrometry. `run_job` loops planets →
 `models/rv_astrom_phasefold_K<k>.png`.
+
+### `plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx, color_by, n_draws, output, fmt, save_pdf, figsize, ...)`
+
+Per astrometric companion `k` of an RV + epoch-astrometry (IAD) fit.
+Top: the `plot_rv_phasefold` fold of companion `k` (other signals
+subtracted, 1/2/3σ bands and median of `n_draws = 2500` draws, residuals).
+Bottom: the sky-plane orbit with every mission's binned abscissae, i.e. the
+`astrometry_model_K<k>_sky` panel, drawn by the same code.
+`color_by` picks the RV point colouring: `:instrument` (default; pastel
+`cool` samples, one per instrument, with a legend) or `:bjd` (the `cool`
+colormap over the observation BJD, with a colorbar). In a job config set it in
+`output.plot_kwargs` (`"color_by": "bjd"`); `plot_rv_phasefold` takes the same
+option, so it applies to the plain RV fold too. Writes
+`models/rv_phasefold_astrom_sky_K<k>.png` and, with two or more missions,
+`models/rv_phasefold_astrom_sky_K<k>_<mission>.png` with the sky panel zoomed
+on the most precise mission.
 
 ---
 

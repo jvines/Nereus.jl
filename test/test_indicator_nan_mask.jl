@@ -22,7 +22,7 @@ const _NM_N = 30
 function _nm_raw(; seed = 20261124)
     rng = MersenneTwister(seed)
     n = _NM_N
-    t = sort(2000.0 .+ 200 .* rand(rng, n))
+    t = sort(2_452_000.0 .+ 200 .* rand(rng, n))
     inst = [isodd(i) ? 1 : 2 for i in 1:n]
     rv = 3 .* randn(rng, n); rv_err = 1 .+ rand(rng, n)
     chans = ("bis", "halpha", "fwhm")
@@ -483,7 +483,7 @@ end
     p = _nm_params(d, [agp]); pinf = _nm_params(dinf, [agp])
     th = _nm_theta(p; over = _NM_AGP_OVER)
     thinf = _nm_copy!(Theta{Float64}(pinf), th)
-    tp = collect(range(2000.0, 2200.0; length = 40))
+    tp = collect(range(2_452_000.0, 2_452_200.0; length = 40))
 
     a = Nereus._activity_gp_rv_mean_at_theta(th, d, tp, agp)
     b = Nereus._activity_gp_rv_mean_at_theta(thinf, dinf, tp, agp)
