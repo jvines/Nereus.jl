@@ -169,6 +169,11 @@ always contains the frame of the zoom panel, so the box drawn for the zoom lies
 inside it even when the orbit is smaller than the zoom mission's error bars.
 """
 function _am_wide_frame(S, orbit_frame::Real)
+    # With Gaia epoch astrometry in the fit the axes follow Gaia and the orbit,
+    # never Hipparcos: the Hipparcos lines run off the edge, drawn in full.
+    if S.zoom != 0 && startswith(S.names[S.zoom], "Gaia")
+        return _am_sky_frame(S, [S.zoom]; bars = true)
+    end
     full = _am_sky_frame(S, 1:S.n_inst; bars = false)
     f = _orbit_square(S.x_t, S.y_t, orbit_frame)
     f[2] - f[1] >= full[2] - full[1] && return full
@@ -215,12 +220,13 @@ lines bury neither a sub-mas orbit nor Gaia's abscissae nor the sense of motion.
 EVERY sky panel of both figures comes through here. That is the point: an
 abscissa looks the same wherever it is drawn.
 """
-# Legend entry for a mission's sky points: the points are transit means formed
-# for the plot; say so, with how many records the fit used, so an unbinned fit
-# is not read as a binned one.
+# Legend entry for a mission's sky points: Gaia data are epoch astrometry
+# ("Gaia epoch astrometry"), Hipparcos data are IAD ("Hipparcos IAD").
+# `output.astrometry_names[mission]` overrides.
 function _am_iad_label(S, m)
-    n_pt = count(==(m), S.np.inst)
-    "$(S.names[m]) IAD ($(n_pt))"
+    nm = S.names[m]
+    haskey(ASTROMETRY_NAMES[], nm) && return ASTROMETRY_NAMES[][nm]
+    startswith(nm, "Gaia") ? replace(nm, "Gaia" => "Gaia epoch astrometry"; count = 1) : "$(nm) IAD"
 end
 
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,

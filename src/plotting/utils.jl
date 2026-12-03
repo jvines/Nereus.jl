@@ -1767,3 +1767,10 @@ function _angle_units!(axes::AbstractVector; dims = :y, label)
     end
     return _angle_units!(entries...)
 end
+
+# Legend names come from the job config, never from code: `output.instrument_names`
+# (RV instrument key => legend name) and `output.astrometry_names` (mission =>
+# legend name, missions "Hipparcos"/"Gaia"). Without an entry the key is shown as is.
+const INSTRUMENT_NAMES = Ref(Dict{String,String}())
+const ASTROMETRY_NAMES = Ref(Dict{String,String}())
+_inst_display(ins) = get(INSTRUMENT_NAMES[], String(ins), String(ins))
