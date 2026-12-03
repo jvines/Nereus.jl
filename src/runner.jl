@@ -2802,6 +2802,8 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     # toggle through `output.plot_kwargs` per-plot. An explicit
     # `plot_kwargs.save_pdf` still wins (per-plot override).
     save_pdf_global = Bool(_get(out_cfg, :save_pdf; default = false))
+    INSTRUMENT_NAMES[] = Dict{String,String}(String(k) => String(v) for (k, v) in
+                                             _get(out_cfg, :instrument_names; default = Dict()))
     haskey(plot_kwargs, :save_pdf) || (plot_kwargs[:save_pdf] = save_pdf_global)
     # Display binning is OFF by default: every plot draws the data it fitted.
     # `output.bin_plots = true` turns it on for every figure that can bin (RV and

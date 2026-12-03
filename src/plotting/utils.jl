@@ -1768,6 +1768,31 @@ function _angle_units!(axes::AbstractVector; dims = :y, label)
     return _angle_units!(entries...)
 end
 
-# Legend name of an RV instrument: the Gaia RVS epoch RVs are keyed `GAIA_RVS`
-# in the data; legends call them "Gaia RVS". Other instrument keys are shown as given.
-_inst_display(ins) = String(ins) == "GAIA_RVS" ? "Gaia RVS" : String(ins)
+# Legend name of an RV instrument. Data keys carry survey and bookkeeping tags
+# (FEROS_EXPRESS, MINERVA_AUSTRALIS_POST, CORALIE_14__RELATIVE); legends name the
+# instrument: "FEROS", "MINERVA-Australis (post)", "CORALIE-14 (relative)",
+# "Gaia RVS". `output.instrument_names` (key => name) overrides any of them.
+const INSTRUMENT_NAMES = Ref(Dict{String,String}())
+const _INST_BASE = Dict("GAIA_RVS" => "Gaia RVS", "MINERVA_AUSTRALIS" => "MINERVA-Australis",
+                        "CORALIE_07_TERRA" => "CORALIE-07", "CORALIE_07" => "CORALIE-07",
+                        "CORALIE_14" => "CORALIE-14", "AAT_UCLES" => "UCLES (AAT)")
+const _SURVEY_TAGS = ("_EXPRESS", "_PPPS", "_CHEPS")
+function _inst_display(ins)
+    key = String(ins)
+    haskey(INSTRUMENT_NAMES[], key) && return INSTRUMENT_NAMES[][key]
+    base, tag = occursin("__", key) ? Tuple(split(key, "__"; limit = 2)) : (key, "")
+    base = String(base); notes = String[]
+    isempty(tag) || push!(notes, lowercase(tag))
+    for t in _SURVEY_TAGS
+        endswith(base, t) && (base = base[1:end-length(t)])
+    end
+    for (suf, note) in (("_PRE", "pre"), ("_POST", "post"))
+        endswith(base, suf) && (base = base[1:end-length(suf)]; pushfirst!(notes, note))
+    end
+    m = match(r"^(.*)_([A-Z]+)(\d{4})$", base)
+    if m !== nothing && !haskey(_INST_BASE, base)
+        base = m.captures[1]; pushfirst!(notes, titlecase(lowercase(m.captures[2])) * "+" * m.captures[3])
+    end
+    name = get(_INST_BASE, base, replace(base, "_" => " "))
+    isempty(notes) ? name : name * " (" * join(notes, ", ") * ")"
+end
