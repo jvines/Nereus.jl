@@ -798,6 +798,7 @@ const _UNIT_FORMS = Dict{String, Tuple{String, String}}(
     "g/cm3" => ("g\\,cm\$^{-3}\$", "\\mathrm{g\\,cm^{-3}}"),
     "deg" => ("deg", "\\mathrm{deg}"), "rad" => ("rad", "\\mathrm{rad}"),
     "mas" => ("mas", "\\mathrm{mas}"), "μas" => ("\$\\mu\$as", "\\mu\\mathrm{as}"),
+    "mag" => ("mag", "\\mathrm{mag}"),
     "AU" => ("AU", "\\mathrm{AU}"), "d" => ("d", "\\mathrm{d}"),
     "hr" => ("hr", "\\mathrm{hr}"), "yr" => ("yr", "\\mathrm{yr}"), "dex" => ("dex", "\\mathrm{dex}"),
     "K" => ("K", "\\mathrm{K}"), "BJD" => ("BJD", "\\mathrm{BJD}"),
