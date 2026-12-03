@@ -532,10 +532,11 @@ rather than a single number trusted.
     "save_chains":  true,                  // chains.nc
     "save_summary": true,                  // summary.json
     "save_pdf":     false,                 // emit a .pdf next to every .png (global toggle)
-    "bin_plots":    false,                 // display binning for every figure that can bin (RV/transit phase folds, astrometry sky plots); default OFF = every point drawn
+    "bin_plots":    false,                 // display binning of the RV/transit phase folds; default OFF = every point drawn
     "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
-    "bin_gap":      0.01,                  // astrometry normal-point gap (days) when bin_plots is true
-    "instrument_names": {},                // legend name per RV instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key
+    "bin_gap":      0.01,                  // epoch-astrometry normal-point gap (days): one line per Gaia FoV transit / Hipparcos orbit (default 0.01); 0 = every abscissa
+    "instrument_names": {},                // legend name per RV instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key (the Gaia RVS epoch RVs: "Gaia")
+    "gaia_rv_alpha": null,                 // opacity of the Gaia RVS markers in the RV plots (error bars at half), e.g. 0.5; unset: opaque like every instrument
     "astrometry_names": {},                // legend name per astrometry mission, e.g. {"Gaia": "Gaia epoch astrometry"}; default: "Hipparcos IAD", "Gaia epoch astrometry"
 
     // VALID plot names (src/runner.jl:321-336, _KNOWN_PLOTS). Each no-ops when
@@ -556,7 +557,7 @@ rather than a single number trusted.
       // Astrometry
       "orbit_skyplane", "relastrom_timeseries", "relastrom_residuals",
       "hgca_pm_residuals", "g23h_residuals", "iad_residuals",
-      "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly", "rv_astrom_phasefold",
+      "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly",
       "rv_phasefold_astrom_sky",
       // ActivityGP
       "activity_gp_latent", "activity_gp_decomposition",   // only when an ActivityGP is configured

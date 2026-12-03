@@ -120,31 +120,47 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         @test loose.σ[g] ≈ 0.08 / sqrt(9)
     end
 
-    @testset "default draws every IAD record; legend names the data" begin
+    @testset "default: one line per Gaia FoV transit; legend names the data" begin
+        # The Gaia set has 40 field-of-view transits of 9 CCD abscissae each.
         target, _, chains = _two_mission_target()
         S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+        @test count(==(2), S.iad.inst) == 9 * 40
+        @test count(==(2), S.np.inst) == 40
+        @test all(==(9), S.np.size[S.np.inst .== 2])
+        # Hipparcos: one line per satellite orbit (its records a few 1e-3 rad apart)
+        @test count(==(1), S.np.inst) == length(unique(S.iad.t[S.iad.inst .== 1]))
         for m in 1:2
-            @test count(==(m), S.np.inst) == count(==(m), S.iad.inst)
             lab = Nereus._am_iad_label(S, m)
             @test !occursin("binned", lab)
             @test !occursin("(", lab)
             @test lab in ("Hipparcos IAD", "Gaia epoch astrometry")
         end
+        # the figures take the same default
+        for f in (Nereus.plot_astrometry_model, Nereus.plot_epoch_astrometry_orbit,
+                  Nereus.plot_rv_phasefold_astrom_sky)
+            @test :normal_point_gap in Base.kwarg_decl(first(methods(f)))
+        end
+        @test Nereus.IAD_NORMAL_POINT_GAP > 0
+        # a Gaia-only fit: one line per transit too
+        g, _, gch = _two_mission_target(gaia_only = true)
+        Sg = Nereus._astrometry_model_scene(gch, g.params, g.data, 1)
+        @test length(Sg.np.t) == 40 && all(==(9), Sg.np.size)
     end
 
-    @testset "binning is an explicit option" begin
+    @testset "every CCD abscissa on request (normal_point_gap = 0)" begin
         target, _, chains = _two_mission_target()
         S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1;
-                                           normal_point_gap = 0.01, psi_tol = 0.02)
-        n_rec = count(==(1), S.iad.inst)
-        @test count(==(1), S.np.inst) < n_rec
+                                           normal_point_gap = 0.0)
+        for m in 1:2
+            @test count(==(m), S.np.inst) == count(==(m), S.iad.inst)
+        end
         # the phase folds bin only on request
         for f in (Nereus.plot_rv_phasefold, Nereus.plot_pm_phasefold,
                   Nereus.plot_transit_phasefold, Nereus.plot_rv_phasefold_astrom_sky)
-             :bin in Base.kwarg_decl(first(methods(f)))
+            @test :bin in Base.kwarg_decl(first(methods(f)))
         end
         kw = Nereus._kw_for(Nereus.plot_rv_phasefold, Dict{Symbol,Any}(:bin => true, :bin_target => 9))
-         kw.bin === true && kw.bin_target == 9
+        @test kw.bin === true && kw.bin_target == 9
     end
 
     @testset "what is drawn is the likelihood's O−C" begin
@@ -180,45 +196,76 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         within(f, z) = f[1] <= z[1] && z[2] <= f[2] && f[3] <= z[3] && z[4] <= f[4]
         extent(S) = max(maximum(S.x_t) - minimum(S.x_t), maximum(S.y_t) - minimum(S.y_t))
 
+        # the model orbit and the barycentre in view with `m` orbit extents to spare
+        orbit_in(f, S, m) = let ext = extent(S), d = m * ext
+            all(f[1] + d <= x <= f[2] - d && f[3] + d <= y <= f[4] - d
+                for (x, y) in zip([S.x_t; 0.0], [S.y_t; 0.0]))
+        end
         target, _, chains = _two_mission_target()
         S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+        @test S.names == ["Hipparcos", "Gaia"] && S.names[S.zoom] == "Gaia"
+
+        # Gaia in the fit (the zoom mission): the frame follows the orbit as in a
+        # Gaia-only fit. The whole model orbit is in view with margin, the frame
+        # is never wider than the orbit square or the Gaia centres need, and
+        # Hipparcos does not set it (its lines run off the edge).
+        for of in (1.5, 2.5, 1e6)
+            f = Nereus._am_wide_frame(S, of)
+            @test f[2] - f[1] ≈ f[4] - f[3]                   # square
+            @test orbit_in(f, S, Nereus._AM_ORBIT_MARGIN * (1 - 1e-9))
+            gfr = Nereus._am_sky_frame(S, [S.zoom]; bars = false)
+            ofr = Nereus._orbit_square(S.x_t, S.y_t, of)
+            @test f[2] - f[1] <= max(min(gfr[2] - gfr[1], ofr[2] - ofr[1]),
+                                     (1 + 2 * Nereus._AM_ORBIT_MARGIN) * extent(S)) * (1 + 1e-9)
+        end
         f = Nereus._am_wide_frame(S, 2.5)
-        @test f[2] - f[1] ≈ f[4] - f[3]                       # square
-        @test f[2] - f[1] ≈ 2.5 * extent(S)
-        @test all(inside(f, x, y) for (x, y) in zip(S.x_t, S.y_t))
-        @test inside(f, 0.0, 0.0)                             # the barycentre
-        @test within(f, Nereus._am_sky_frame(S, [S.zoom]; bars = true))
+        @test f[2] - f[1] < Nereus._am_sky_frame(S, 1:S.n_inst; bars = false)[2] -
+                            Nereus._am_sky_frame(S, 1:S.n_inst; bars = false)[1]
         hip_out = count(g -> S.np.inst[g] == 1 && !inside(f, S.xn[g], S.yn[g]),
                         eachindex(S.np.t))
         @test hip_out > 0
+        # a Gaia frame tighter than the orbit is widened to hold it: Gaia centres
+        # bunched on one side of the orbit never cut the rest of it off
+        Scut = merge(S, (x_t = S.x_t .* 3, y_t = S.y_t .* 3))
+        fc = Nereus._am_wide_frame(Scut, 1e6)
+        @test orbit_in(fc, Scut, Nereus._AM_ORBIT_MARGIN * (1 - 1e-9))
+        # a non-detection: the orbit far smaller than Gaia's scatter is framed on
+        # the orbit, `orbit_frame` extents across
+        tinyg = merge(S, (x_t = S.x_t .* 1e-3, y_t = S.y_t .* 1e-3))
+        ftg = Nereus._am_wide_frame(tinyg, 2.5)
+        @test ftg[2] - ftg[1] ≈ 2.5 * extent(tinyg)
+        @test orbit_in(ftg, tinyg, 0.7)
 
-        # It never zooms OUT further than the abscissae need, whatever the
-        # allowance: a huge one gives the frame that holds every centre.
-        @test Nereus._am_wide_frame(S, 1e6) == Nereus._am_sky_frame(S, 1:S.n_inst; bars = false)
+        # the zoom panel (b) on Gaia: the same orbit frame, not Gaia's CCD scatter
+        @test Nereus._am_zoom_frame(S, 2.5) == Nereus._am_wide_frame(S, 2.5)
+        @test orbit_in(Nereus._am_zoom_frame(tinyg, 2.5), tinyg, 0.7)
 
-        # One mission whose abscissae sit on the orbit: all of them stay in.
+        # A Gaia-only fit: the same rule, one mission.
         g, _, gch = _two_mission_target(gaia_only = true)
         Sg = Nereus._astrometry_model_scene(gch, g.params, g.data, 1)
         fg = Nereus._am_wide_frame(Sg, 2.5)
-        @test all(inside(fg, x, y) for (x, y) in zip(Sg.xn, Sg.yn))
+        @test orbit_in(fg, Sg, Nereus._AM_ORBIT_MARGIN * (1 - 1e-9))
+        @test Nereus._am_gaia_frame_mission(Sg) == 1
+        Sgc = merge(Sg, (x_t = Sg.x_t .* 3, y_t = Sg.y_t .* 3))
+        @test orbit_in(Nereus._am_wide_frame(Sgc, 1e6), Sgc, Nereus._AM_ORBIT_MARGIN * (1 - 1e-9))
+        @test Nereus._am_zoom_frame(Sg, 2.5) === nothing
 
-        # A non-detection: the orbit is far smaller than the zoom mission's
-        # error bars. The wide panel must still contain the zoom's frame, or
-        # the box it draws for (b) would lie outside itself.
-        tiny = merge(S, (x_t = S.x_t .* 1e-3, y_t = S.y_t .* 1e-3))
+        # No Gaia (Hipparcos and another mission): the frame is a square
+        # `orbit_frame` orbit extents on a side, never wider than every centre
+        # needs, and holds the frame of the zoom panel.
+        Sh = merge(S, (names = ["Hipparcos", "HST"],))
+        fh = Nereus._am_wide_frame(Sh, 2.5)
+        @test fh[2] - fh[1] ≈ fh[4] - fh[3]
+        @test fh[2] - fh[1] ≈ 2.5 * extent(Sh)
+        @test all(inside(fh, x, y) for (x, y) in zip(Sh.x_t, Sh.y_t))
+        @test inside(fh, 0.0, 0.0)
+        @test within(fh, Nereus._am_sky_frame(Sh, [Sh.zoom]; bars = true))
+        @test Nereus._am_wide_frame(Sh, 1e6) == Nereus._am_sky_frame(Sh, 1:Sh.n_inst; bars = false)
+        @test Nereus._am_zoom_frame(Sh, 2.5) == Nereus._am_sky_frame(Sh, [Sh.zoom]; bars = true)
+        tiny = merge(Sh, (x_t = Sh.x_t .* 1e-3, y_t = Sh.y_t .* 1e-3))
         ft = Nereus._am_wide_frame(tiny, 2.5)
         @test within(ft, Nereus._am_sky_frame(tiny, [tiny.zoom]; bars = true))
         @test ft[2] - ft[1] ≈ ft[4] - ft[3]
-
-        # A Gaia mission in the fit: the frame follows the orbit, as in a
-        # Gaia-only fit, and neither Hipparcos nor far Gaia CCDs set it.
-        Sgaia = merge(S, (names = ["Hipparcos", "Gaia"],))
-        fga = Nereus._am_wide_frame(Sgaia, 2.5)
-        gfr = Nereus._am_sky_frame(Sgaia, [Sgaia.zoom]; bars = false)
-        @test fga[2] - fga[1] <= gfr[2] - gfr[1] + 1e-12
-        tinyg = merge(tiny, (names = ["Hipparcos", "Gaia"],))
-        ftg = Nereus._am_wide_frame(tinyg, 2.5)
-        @test ftg[2] - ftg[1] ≈ 2.5 * extent(tinyg)
 
         # The keyword reaches the figure.
         out = mktempdir()

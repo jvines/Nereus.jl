@@ -74,7 +74,7 @@ collated error message if any is wrong — see `_validate_config` in
   `nested_dynamic`, `pa`, `smc`, `nuts`, `ofti`, `ensemble`, `ess` (`map` is
   not available through `run_job`).
 - **`output.plots`**: `rv_timeseries`, `rv_components`, `rv_phasefold`,
-  `pm_timeseries`, `pm_phasefold`, `rv_astrom_phasefold`,
+  `pm_timeseries`, `pm_phasefold`,
   `orbit_skyplane`, `iad_residuals`, `epoch_astrometry_orbit`,
   `astrometry_model`,
   `hgca_pm_residuals`,
@@ -319,7 +319,7 @@ cfg = Dict(
      "n_temps" => 8, "n_walkers" => 60, "n_steps" => 3500, "n_burnin" => 2000,
      "show_progress" => false)),
   "output" => Dict("plots" => ["orbit_skyplane", "relastrom_residuals",
-                               "relastrom_timeseries", "rv_astrom_phasefold",
+                               "relastrom_timeseries", "rv_phasefold",
                                "corner"]),
 )
 

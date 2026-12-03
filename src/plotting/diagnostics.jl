@@ -158,7 +158,16 @@ end
 # vanished: a dim core over what looked like empty space. Non-finite
 # log-posteriors are left out; a parameter whose draws do not vary has no width
 # to bin, so it stays a column of points.
-function _lnp_density!(ax, x::AbstractVector, y::AbstractVector)
+function _lnp_density!(ax, x::AbstractVector, y::AbstractVector; cbar = nothing)
+    p = _lnp_density_plot!(ax, x, y)
+    # The hexbin's colour scale, on the right: draws per hexagon, log10, `cool`.
+    # A scatter (one value on an axis) has none.
+    (cbar !== nothing && p isa Hexbin) &&
+        Colorbar(cbar, p; label = "Draws per bin")   # log10, from the hexbin
+    return p
+end
+
+function _lnp_density_plot!(ax, x::AbstractVector, y::AbstractVector)
     ok = isfinite.(x) .& isfinite.(y)
     x, y = x[ok], y[ok]
     isempty(x) && return nothing
@@ -221,7 +230,7 @@ function plot_posteriors(chains, params;
             # Full posterior
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1]; xlabel=name, ylabel="Posterior")
-            _lnp_density!(ax, samp, lp)
+            _lnp_density!(ax, samp, lp; cbar = fig[1, 2])
             _keep_fig!(figs, name, fig)
             if output !== nothing
                 mkpath(joinpath(output, "posteriors"))
@@ -234,7 +243,7 @@ function plot_posteriors(chains, params;
             if count(cherry_mask) > 10
                 fig2 = Figure(; size=figsize)
                 ax2 = Axis(fig2[1, 1]; xlabel=name, ylabel="Posterior")
-                _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask])
+                _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask]; cbar = fig2[1, 2])
                 if output !== nothing
                     _save_plot(joinpath(output, "posteriors",
                                 "inference_$name.$fmt"), fig2;

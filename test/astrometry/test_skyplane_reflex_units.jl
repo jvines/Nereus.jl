@@ -1,4 +1,4 @@
-# Sky panels of `plot_orbit_skyplane` and `plot_rv_astrom_phasefold` draw the
+# The sky panel of `plot_orbit_skyplane` draws the
 # star's reflex for a companion with no relAST (what IAD measures: tens of μas
 # for a Jupiter) and keep the companion's relative orbit (tens of mas) when it
 # has relAST. The axis unit follows: μas for the reflex, mas for the relative.
@@ -53,8 +53,7 @@ _skyax(fig) = first(a for a in fig.content if a isa Axis && occursin("ΔRA", _rs
 @testset "sky panels: stellar reflex in μas without relAST, relative orbit in mas with it" begin
     for (relast, unit) in ((false, "μas"), (true, "mas"))
         target, chains = _reflex_target(; relast)
-        for fig in (plot_orbit_skyplane(chains, target.params, target.data),
-                    plot_rv_astrom_phasefold(chains, target.params, target.data; n_draws = 10))
+        for fig in (plot_orbit_skyplane(chains, target.params, target.data),)
             ax = _skyax(fig)
             @test occursin("($unit)", _rstr(ax.xlabel[]))
             @test occursin("($unit)", _rstr(ax.ylabel[]))

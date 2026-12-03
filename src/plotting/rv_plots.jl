@@ -32,7 +32,8 @@ function plot_rv_timeseries(chains, params, data;
                              robust_ylim::Bool=false,
                              ylim_instruments=nothing,
                              ylim_exclude=DEFAULT_YLIM_EXCLUDE,
-                             inst_palette=:cool)
+                             inst_palette=:cool,
+                             gaia_rv_alpha=nothing)
     inst_palette = _inst_palette(inst_palette)
     with_theme(nereus_theme()) do
         fig = Figure(; size=figsize)
@@ -134,6 +135,7 @@ function plot_rv_timeseries(chains, params, data;
         frame_y = Float64[]; frame_e = Float64[]
         frame_r = Float64[]; frame_raw = Float64[]
         frame_t = Float64[]; frame_i = Int[]
+        frame_model = Float64[]     # the model curves drawn
         inst_ok = _ylim_keep_inst(collect(1:length(inst_names)), params;
                                   ylim_instruments, ylim_exclude)
 
@@ -182,12 +184,13 @@ function plot_rv_timeseries(chains, params, data;
                 append!(frame_y, raw_i); append!(frame_e, err_i); append!(frame_r, res_i)
                 append!(frame_t, t_i); append!(frame_i, fill(i, length(t_i)))
                 mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
-                errorbars!(ax, t_i, raw_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax, t_i, raw_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black, label=_inst_display(ins))
-                errorbars!(ax_r, t_i, res_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax_r, t_i, res_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black)
+                ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
+                errorbars!(ax, t_i, raw_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax, t_i, raw_i; color=mc, alpha=ma, marker=mk, markersize=12,
+                         strokewidth=2.0, strokecolor=(:black, ma), label=_inst_display(ins))
+                errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=12,
+                         strokewidth=2.0, strokecolor=(:black, ma))
             end
 
             # Component curves: each planet (gray when single, else along :cool),
@@ -197,9 +200,9 @@ function plot_rv_timeseries(chains, params, data;
                 for (j, k) in enumerate(pidx)
                     col = np_draw <= 1 ? NEREUS_COLORS.kep :
                           cgrad(NEREUS_CMAP)[(j - 0.5) / np_draw]
-                    lines!(ax, t_dense .- tmin, kep_dense[j];
-                           color=col, linewidth=MODEL_LW,
-                           label="planet $(('a' + k))")    # star='a', first planet='b'
+                    _ts_model_line!(ax, t_dense .- tmin, kep_dense[j], col;
+                                    label="planet $(('a' + k))")    # star='a', first planet='b'
+                    append!(frame_model, kep_dense[j])
                 end
             end
             trend_dense !== nothing &&
@@ -210,9 +213,11 @@ function plot_rv_timeseries(chains, params, data;
                 lines!(ax, t_dense .- tmin, act_dense;
                        color=NEREUS_COLORS.gp, linewidth=MODEL_LW, label="activity")
             ncomp = np_draw + (act_dense !== nothing ? 1 : 0) + (trend_dense !== nothing ? 1 : 0)
-            (show_total && ncomp >= 2) &&
-                lines!(ax, t_dense .- tmin, total_dense;
-                       color=NEREUS_COLORS.model, linewidth=MODEL_LW + 0.6, label="total")
+            if show_total && ncomp >= 2
+                _ts_model_line!(ax, t_dense .- tmin, total_dense, NEREUS_COLORS.model;
+                                linewidth = RV_TS_MODEL_LW + 0.5, label = "total")
+                append!(frame_model, total_dense)
+            end
         else
             # === Legacy decorrelation view (raw vs activity-decorrelated) =====
             raw_labeled = false
@@ -235,13 +240,14 @@ function plot_rv_timeseries(chains, params, data;
                              label = raw_labeled ? nothing : "raw RV")
                     raw_labeled = true
                 end
-                errorbars!(ax, t_i, dec_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax, t_i, dec_i; color=mc, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black,
+                ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
+                errorbars!(ax, t_i, dec_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax, t_i, dec_i; color=mc, alpha=ma, marker=mk, markersize=12,
+                         strokewidth=2.0, strokecolor=(:black, ma),
                          label = has_activity ? "$(_inst_display(ins)) (decorr.)" : _inst_display(ins))
 
-                errorbars!(ax_r, t_i, res_i, err_i; color=mc, linewidth=ERRBAR_LW)
-                scatter!(ax_r, t_i, res_i; color=mc, marker=mk, markersize=12,
+                errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
+                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=12,
                          strokewidth=2.0, strokecolor=:black)
             end
             if show_keplerian
@@ -252,9 +258,9 @@ function plot_rv_timeseries(chains, params, data;
                 # residuals below are taken about.
                 kep_dense = compute_rv_model_on_grid(theta_med, data, t_dense;
                                                      include_trend = true)
-                lines!(ax, t_dense .- tmin, kep_dense;
-                       color = NEREUS_COLORS.kep, linewidth = MODEL_LW,
-                       label = has_trend ? "Keplerian + trend" : "Keplerian")
+                _ts_model_line!(ax, t_dense .- tmin, kep_dense, NEREUS_COLORS.kep;
+                                label = has_trend ? "Keplerian + trend" : "Keplerian")
+                append!(frame_model, kep_dense)
             end
         end
 
@@ -270,7 +276,12 @@ function plot_rv_timeseries(chains, params, data;
                 tellheight=true, tellwidth=false,
                 nbanks=2)
 
-        # Y-frame: every point drawn, with its error bar (`_frame_all_ylims!`).
+        # Y-frame from the data: the points of the instruments that set the
+        # limits (not the Gaia RVS epoch RVs by default) with their error bars,
+        # and only instruments within 10x the best median error, less any point
+        # whose error is over 3x its instrument's median (one
+        # wild point must not flatten the series), and the model curves drawn;
+        # the residual panel likewise. Points outside are clipped, unmarked.
         # `robust_ylim` keeps the zoom that keeps single-instrument outliers
         # (FEROS at the right edge in HD 18599) out of the frame: quantiles on
         # dense data, every point but 5-robust-sigma outliers on a sparse one
@@ -282,8 +293,10 @@ function plot_rv_timeseries(chains, params, data;
                              keep = _ylim_keep_inst(data.rv_inst, params;
                                                     ylim_instruments, ylim_exclude))
         else
-            _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e; extra = frame_raw,
-                              keep = inst_ok[frame_i])
+            sel = inst_ok[frame_i]
+            keep = sel .& _precise_points(frame_e, frame_i; among = sel)
+            _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e;
+                              extra = vcat(frame_raw, frame_model), keep = keep)
         end
 
         if output !== nothing
@@ -295,6 +308,46 @@ function plot_rv_timeseries(chains, params, data;
     end
 end
 
+
+# The model curves of the RV time series: thin and translucent, under the
+# points, so a short-period Keplerian over a long baseline (a solid comb at full
+# opacity) lets the data show through.
+const RV_TS_MODEL_ALPHA = 0.45
+const RV_TS_MODEL_LW = 1.2
+function _ts_model_line!(ax, x, y, col; linewidth = RV_TS_MODEL_LW, kw...)
+    p = lines!(ax, x, y; color = (col, RV_TS_MODEL_ALPHA), linewidth = linewidth, kw...)
+    translate!(p, 0, 0, -1)
+    return p
+end
+
+"""
+    _precise_points(err, inst; factor = 3, inst_factor = 10, among = trues) -> Vector{Bool}
+
+The points that set an RV time series' y-limits, among the points `among` (those
+of the instruments that set them): those of an instrument whose median error is
+at most `inst_factor` times that of the most precise such instrument (so the
+Gaia RVS epochs, ~100x HARPS, are out whatever their name in the config, unless
+they are the ones asked for), less any point whose error is over `factor` times its own
+instrument's median (a bad night, a low-S/N spectrum).
+"""
+function _precise_points(err::AbstractVector{<:Real}, inst::AbstractVector{<:Integer};
+                         factor::Real = 3, inst_factor::Real = 10,
+                         among::AbstractVector{Bool} = trues(length(err)))
+    out = falses(length(err))
+    med = Dict{Int, Float64}()
+    for i in unique(inst)
+        e = [abs(err[j]) for j in eachindex(err) if inst[j] == i && isfinite(err[j]) && among[j]]
+        isempty(e) || (med[i] = median(e))
+    end
+    isempty(med) && return out
+    best = minimum(values(med))
+    for (j, i) in enumerate(inst)
+        haskey(med, i) || continue
+        med[i] <= inst_factor * max(best, eps()) || continue
+        out[j] = isfinite(err[j]) && abs(err[j]) <= factor * med[i]
+    end
+    return out
+end
 
 """
     plot_rv_components(chains, params, data; output=nothing, fmt=:png, ...)
@@ -538,7 +591,7 @@ function plot_rv_phasefold(chains, params, data;
                             fmt::Symbol=:png,
                             save_pdf::Bool=false,
                             figsize=FIG_RV_FOLD,
-                            n_draws::Int=ASTROM_PHASEFOLD_N_DRAWS,
+                            n_draws::Int=RV_FOLD_N_DRAWS,
                             bf_cutoff::Real=10.0,
                             credmass::Real=0.85,
                             subtract_gp::Bool=true,
@@ -549,6 +602,7 @@ function plot_rv_phasefold(chains, params, data;
                             color_by=:instrument,
                             bin::Bool=false,
                             bin_target::Int=12,
+                            gaia_rv_alpha=nothing,
                             _into=nothing)
     inst_palette = _inst_palette(inst_palette)
     color_by = Symbol(color_by)   # a job config passes a String
@@ -584,44 +638,21 @@ function plot_rv_phasefold(chains, params, data;
         # glue the residual panel to the main one: they share the x axis
         rowgap!(ga, 0)
 
-        # For trans-dim chains, condition on the **winning** model: only
-        # samples with N_p == modal_np, its modal live slots and the modal
-        # noise pattern. A slot that is not live in it is skipped with a
-        # warning below -- by slot, not by `k > modal_np`.
-        chain_names = Set(names(chains, :parameters))
-        if :n_planets in chain_names
-            np_all = _draws(chains, :n_planets)
-            modal_np = _mode_int_local(np_all)
-            active_idx = findall(np_all .== modal_np)
-            if isempty(active_idx)
-                @warn "No samples with N_p == $modal_np, skipping"
-                return fig
-            end
-            td_state = winning_td_state(chains, params, active_idx, modal_np)
-            # Condition the plotted draw on the WINNING noise configuration
-            # (not the global max-lp overfitter). See winning_config_idx.
-            active_idx = winning_config_idx(chains, params, active_idx, td_state)
-            theta_med = Theta{Float64}(params; td=td_state)
-        else
-            active_idx = 1:_n_flat_draws(chains)
-            theta_med = Theta{Float64}(params)
+        # Reference model and band draws (`_fold_reference`)
+        # (`_fold_reference`): the draws of the winning model and noise
+        # configuration of a trans-dim chain (every draw otherwise), cut to the
+        # joint credible region of this planet's orbit -- not an lp window, which
+        # on a high-d chain keeps either the MAP sliver (fake-tight) or the whole
+        # degenerate tail -- and their max-lp draw. That draw de-trends the data
+        # (the marginal-median theta is jointly inconsistent and mis-subtracts
+        # the OTHER planets: b at K=141 leaked ±several m/s into small-planet
+        # folds), gives the residuals and is the line.
+        ref = _fold_reference(chains, params, planet; credmass = credmass)
+        if ref === nothing
+            @warn "No samples with the modal planet count, skipping"
+            return fig
         end
-        # Band draw pool = the JOINT credible region of this planet's orbital
-        # params (NOT an lp cutoff): keep the central `credmass` of draws in
-        # (P,K,sesinw,secosw), which excludes the prior-driven e→1 tail whose
-        # periastron spikes otherwise wash the median and fray the band. The
-        # old lp-cutoff (bf_cutoff) is a fixed window in ln p — on a high-d chain it
-        # either keeps the MAP sliver (fake-tight) or, opened up, the whole
-        # degenerate tail (useless). See `_credible_region_pool`.
-        top_idx = _credible_region_pool(chains, params, planet; credmass=credmass)
-        let cut = _sorted_intersect(active_idx, top_idx)   # empty: keep winners
-            isempty(cut) || (active_idx = cut)
-        end
-
-        # Max-lp reference theta: the marginal-median theta is jointly
-        # inconsistent and mis-subtracts the OTHER planets (b at K=141
-        # leaking ±several m/s artifacts into small-planet folds).
-        set_theta_best_lp!(theta_med, chains, params, active_idx)
+        theta_med, active_idx = ref
         # Is this SLOT live in the winning model? Not `planet ≤ modal_np`:
         # after a death mid-list the live slots are not 1:modal_np, and that
         # test folded a parked slot while skipping a live one.
@@ -631,13 +662,13 @@ function plot_rv_phasefold(chains, params, data;
             return fig
         end
 
-        P = planet_P(theta_med, planet)
-        # Fold around the planet's own inferior-CONJUNCTION epoch (the
-        # constrained phase λ = Mo + ω), NOT periastron and NOT data.t_ref.
-        # Periastron (ω) is ill-determined at low/moderate e, so folding there
-        # decoheres the per-draw band; conjunction is fixed by λ. Data and band
-        # MUST share this reference to overlay.
-        t0 = _planet_Tc(theta_med, data, planet)
+        # Fold around the planet's inferior CONJUNCTION (the constrained phase
+        # λ = Mo + ω), NOT periastron, which ω sets and is ill-determined at
+        # low/moderate e. The data and the band share this origin.
+        ph_fine = collect(range(-0.5, 0.5; length=1000))
+        fb = _fold_band(chains, params, data, theta_med, planet, active_idx, ph_fine;
+                        n_draws = n_draws)
+        P, t0 = fb.P, fb.t0
 
         # Subtract other planets + gamma + trend
         preds_all, _ = rv_predictions(theta_med, data)
@@ -692,29 +723,13 @@ function plot_rv_phasefold(chains, params, data;
             end
         end
 
-        # CI bands on 10K phase grid (using active samples only)
-        # 1000 phase points is visually smooth for a fold curve; the budget
-        # goes into `n_draws` instead, so the empirical percentile band is
-        # well-sampled (smooth) rather than MC-hairy at the 3σ edge.
-        ph_fine = collect(range(-0.5, 0.5; length=1000))
-        t_fine = t0 .+ ph_fine .* P
-        # Fold each draw at its OWN period (phase-aligned) rather than on the
-        # reference-period time grid t_fine — otherwise a broad period
-        # posterior decoheres the per-draw curves into a kinky median + frayed
-        # band (see compute_ci_bands).
-        # The band samples the credible pool above (`pool`), not
-        # compute_ci_bands' own lp cut. The pool is passed as indices: copying
-        # it out as a sub-chain cost every column at 85% of the draws.
-        ci = compute_ci_bands(chains, params, data, t_fine;
-                               planet=planet, n_draws=n_draws,
-                               pool=active_idx,
-                               fold_phase=ph_fine, fold_t0=t0)
-
-        # Nested 1σ/2σ/3σ predictive bands (lightest→darkest), concentric
-        # with the model line below (which is the pointwise median = the
-        # band's own centre). The periastron-referenced fold (compute_ci_bands)
-        # keeps the per-draw curves phase-aligned, so the quantiles are smooth
-        # rather than the eccentric-spike noise they were on a fixed-period grid.
+        # The 1/2/3σ bands: the credible draws evaluated at the real times of
+        # the reference cycle centred on the data (`_fold_band`), the spread of
+        # the models where the data are. Not each draw re-folded on its own
+        # conjunction and period: with a broad period, draws that agree at the
+        # data disagree at a common phase, and that band was many times wider
+        # than the models' spread at the data.
+        ci = fb.band
         band!(ax, ph_fine, ci.lo3, ci.hi3; color=(NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
         band!(ax, ph_fine, ci.lo2, ci.hi2; color=(NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
         band!(ax, ph_fine, ci.lo1, ci.hi1; color=(NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
@@ -736,15 +751,18 @@ function plot_rv_phasefold(chains, params, data;
         leg_elems = Any[]; leg_names = String[]
         for (i, ins) in enumerate(inst_names)
             mask = (data.rv_inst .== i) .& keep
+            ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
 
+            # Error bars as plot_rv_timeseries draws them: opaque, in the
+            # point's own colour, under the marker (Gaia RVS translucent).
             errorbars!(ax, phases_data[mask], rv_folded[mask],
                         data.rv_err[mask];
-                        color=(:gray, 0.15), linewidth=1.0)
+                        pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
             scatter!(ax, phases_data[mask], rv_folded[mask];
                       pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
-                      strokewidth=1.5, strokecolor=:black,
-                      alpha=data_alpha)
+                      strokewidth=1.5, strokecolor=(:black, ma),
+                      alpha=min(data_alpha, ma))
             push!(leg_elems, MarkerElement(;
                       color = color_by === :bjd ? (:white, 0.9) :
                               inst_color(i, length(inst_names); palette=inst_palette),
@@ -754,12 +772,12 @@ function plot_rv_phasefold(chains, params, data;
 
             errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
-                        color=(:gray, 0.15), linewidth=1.0)
+                        pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
             scatter!(ax_r, phases_data[mask], residuals[mask];
                       pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
-                      strokewidth=1.5, strokecolor=:black,
-                      alpha=data_alpha)
+                      strokewidth=1.5, strokecolor=(:black, ma),
+                      alpha=min(data_alpha, ma))
         end
         color_by === :bjd && Colorbar(ga[1:2, 2]; colormap = NEREUS_CMAP,
                                       limits = tlim, label = "BJD",
@@ -771,8 +789,12 @@ function plot_rv_phasefold(chains, params, data;
         # mean, which matters exactly when the fold is hard to read.
         # The bins are made of the points that set the y-limits: a Gaia RVS
         # epoch RV (150 m/s) would give a bin an error bar that spans the figure.
+        # Whatever their name, an instrument 10x less precise than the best of
+        # those that set the limits does not set them either (every point of
+        # the others does, a lone one the model misses included).
         ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
                                         ylim_instruments, ylim_exclude)
+        ykeep = ykeep .& _precise_points(data.rv_err, data.rv_inst; factor = Inf, among = ykeep)
         xb = Float64[]; yb = Float64[]; eb = Float64[]
         if bin && count(ykeep) > 50
             xb, yb, eb = bin_phasefold(phases_data[ykeep], rv_folded[ykeep];
@@ -794,12 +816,10 @@ function plot_rv_phasefold(chains, params, data;
                       strokewidth=2, strokecolor=:black)
         end
 
-        # Model line = the pointwise predictive median (the band's own centre),
-        # so the line and the 1/2/3σ bands are concentric and hug. The
-        # periastron-referenced fold keeps draws phase-aligned, so this median
-        # is smooth (no kinks); the best-lp orbit can be (e,ω)-atypical and sit
-        # phase-shifted off the band centre, which read as a "weird" band.
-        lines!(ax, ph_fine, ci.median;
+        # Model line = the reference (max-lp) model the points are de-trended
+        # with and the residuals are computed against, on the same times as
+        # the band. The pointwise median of the draws is no one model.
+        lines!(ax, ph_fine, fb.line;
                 color=:black, linewidth=3)
 
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line,
@@ -830,16 +850,16 @@ function plot_rv_phasefold(chains, params, data;
                 # of the points out of view whatever their scatter -- seven
                 # of 33 on a jitter-dominated hot-Jupiter fold.
                 inl = _fold_inliers(res_k)
-                zlo = min(_fmin(fold_k[inl]), _fmin(ci.median))
-                zhi = max(_fmax(fold_k[inl]), _fmax(ci.median))
+                zlo = min(_fmin(fold_k[inl]), _fmin(fb.line))
+                zhi = max(_fmax(fold_k[inl]), _fmax(fb.line))
                 rmax = _fmax(abs.(res_k[inl]))
                 rpad = 1.4      # the extreme marker clears the frame
             else
                 fold_fin = filter(isfinite, fold_k)
                 isempty(fold_fin) && (fold_fin = [0.0])
-                zlo = min(quantile(fold_fin, 0.10), _fmin(ci.median),
+                zlo = min(quantile(fold_fin, 0.10), _fmin(fb.line),
                           _fmin(yb .- eb))
-                zhi = max(quantile(fold_fin, 0.90), _fmax(ci.median),
+                zhi = max(quantile(fold_fin, 0.90), _fmax(fb.line),
                           _fmax(yb .+ eb))
                 res_fin = filter(isfinite, res_k)
                 rmax = isempty(res_fin) ? 0.0 :
@@ -855,9 +875,9 @@ function plot_rv_phasefold(chains, params, data;
         else
             _frame_all_ylims!(ax, ax_r, rv_folded[ykeep], residuals[ykeep],
                               data.rv_err[ykeep];
-                              extra = vcat(ci.median, yb .- eb, yb .+ eb,
+                              extra = vcat(fb.line, yb .- eb, yb .+ eb,
                                            _band_extra(rv_folded[ykeep], data.rv_err[ykeep],
-                                                       vcat(ci.median, yb .- eb, yb .+ eb), ci)))
+                                                       vcat(fb.line, yb .- eb, yb .+ eb), ci)))
         end
 
 

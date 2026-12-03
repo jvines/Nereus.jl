@@ -1,0 +1,500 @@
+# The RV phase fold draws the model the data are fitted with and, as its band,
+# the family of the posterior's Keplerians.
+#
+# The band was once each draw re-folded from a time grid, then the spread of the
+# draws' predictions at the data carried to the phase grid by a kernel; both
+# drew lumpy envelopes with bulges and kinks. Now each draw's own single-planet
+# Keplerian is evaluated on a fixed phase grid, laid from the reference's apastron
+# longitude (laid from its own conjunction, an eccentric orbit whose conjunction
+# is on the periastron plunge drew a wall), and the band is the percentiles
+# across draws. The line
+# is the max-lp model, folded on its conjunction.
+#
+# RV error bars are drawn as plot_rv_timeseries draws them: opaque, in the
+# point's colour, for every instrument.
+
+using Nereus, Test, Random, MCMCChains, Statistics
+using CairoMakie: Axis
+const _FMk = Nereus.CairoMakie.Makie
+
+_fb_axes(fig) = [c for c in fig.content if c isa Axis]
+_fb_xlab(ax) = string(ax.xlabel[])
+_fb_ys(p, k) = [pt[2] for pt in p[k][]]
+_fb_xs(p) = [pt[1] for pt in p[1][]]
+
+# A relative orbit with RVs, HGCA and relAST: the companion of a joint fit.
+function _fb_joint_target(; seed = 4, a = 4.0, M_sec = 0.001, σ = 0.05, plx = 20.0, nd = 400)
+    rng = MersenneTwister(seed)
+    pl = (a = LogUniformPrior(0.005, 40.0), M_sec = LogUniformPrior(0.0005, 0.5),
+          sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
+          inc = SinePrior(), Omega = UniformPrior(0.0, 2pi), Mo = UniformPrior(0.0, 2pi))
+    P_d = 365.25 * sqrt(a^3 / (1.0 + M_sec))
+    t_rv = sort(55000.0 .+ 4 * P_d .* rand(rng, 24))
+    rvdat = (t = t_rv .+ 2_400_000.5, rv = 5 .* sin.(2π .* t_rv ./ P_d) .+ randn(rng, 24),
+             rv_err = fill(1.0, 24))
+    hg = HGCAData(; epochs = mjd_epochs((1991.25, 2004.0, 2016.0)),
+                  pmra = (0.0, 0.0, 0.0), pmdec = (0.0, 0.0, 0.0),
+                  sigma_pmra = (0.5, 0.02, 0.05), sigma_pmdec = (0.5, 0.02, 0.05),
+                  plx = plx, plx_err = 0.05, hip_id = 1)
+    mk(relast) = build_target(M_pri = 1.0, planets = (b = pl,),
+                              rv = (X = (data = rvdat, sigma = LogUniformPrior(0.1, 10.0)),),
+                              relAST = relast, hgca = hg, plx = NormalPrior(plx, 0.05), M_s = 1.0)
+    truth = Dict("a_k1" => a, "M_sec_k1" => M_sec, "sesinw_k1" => 0.3, "secosw_k1" => 0.2,
+                 "inc_k1" => 1.1, "Omega_k1" => 2.0, "Mo_k1" => 1.0, "plx" => plx)
+    t0 = mk(RelAstromData(t = [55000.0, 55001.0], ra_off = [0.0, 0.0], dec_off = [0.0, 0.0],
+                          ra_err = [σ, σ], dec_err = [σ, σ]))
+    θ = Theta{Float64}(t0.params)
+    for (k, v) in truth
+        set_param!(θ, k, v)
+    end
+    orb, _ = Nereus._planet_orbit(θ, 1, 1.0, plx, t0.data.t_ref)
+    tr = sort(55000.0 .+ 4 * P_d .* rand(rng, 12))
+    off = [Nereus.relastrom_offset(orb, t) for t in tr]
+    target = mk(RelAstromData(t = tr, ra_off = [o[1] + σ * randn(rng) for o in off],
+                              dec_off = [o[2] + σ * randn(rng) for o in off],
+                              ra_err = fill(σ, 12), dec_err = fill(σ, 12)))
+    nm = target.params.layout.unfrozen_names
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        arr[i, 1:end-1, 1] = [get(truth, x, 1.0) * (1 + 0.01 * randn(rng)) for x in nm]
+        arr[i, end, 1] = -10.0 - 0.01 * i + (i == 7 ? 20.0 : 0.0)   # draw 7 is the max-lp one
+    end
+    return target, Chains(arr, vcat(Symbol.(nm), :lp)), nm, arr
+end
+
+# A single planet whose period the data hardly constrain: they cover a third of
+# a cycle around conjunction, and the draws keep that conjunction while their
+# periods spread over ±30%.
+function _fb_broad_period()
+    rng = MersenneTwister(9)
+    P0, Tc0 = 3000.0, 2_455_000.0
+    t = sort(Tc0 .+ (rand(rng, 30) .- 0.5) .* (P0 / 3))
+    data = Data(; t_rv = t, rv = zeros(30), rv_err = fill(2.0, 30), rv_inst = ones(Int, 30))
+    params = Params(; parametrization = ParametrizationConfig(time = :Tc), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    nd = 3000
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        v = Dict("P_k1" => P0 * (1 + 0.15 * randn(rng)), "K_k1" => 40.0 * (1 + 0.02 * randn(rng)),
+                 "sesinw_k1" => 0.01 * randn(rng), "secosw_k1" => 0.01 * randn(rng),
+                 "Tc_k1" => Tc0 + 5 * randn(rng), "gamma_HARPS" => 3 * randn(rng), "sigma_HARPS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -randexp(rng)
+    end
+    chains = Chains(arr, vcat(Symbol.(nm), :lp))
+    θ = Theta{Float64}(params)
+    for (j, x) in enumerate(nm)
+        set_param!(θ, x, arr[1, j, 1])
+    end
+    data.rv .= rv_predictions(θ, data)[1] .+ 2 .* randn(rng, 30)
+    return params, data, chains
+end
+
+
+# An eccentric companion like HD 205577: e ≈ 0.85 with its conjunction on the
+# periastron plunge (ω ≈ 1.86 rad) and a period the data leave broad. The max-lp
+# draw is the central one.
+function _fb_eccentric(; nd = 6000)
+    rng = MersenneTwister(5)
+    P0, Tc0, e0, w0, K0 = 1000.0, 2_455_000.0, 0.85, 1.86, 300.0
+    t = sort(Tc0 .+ (rand(rng, 40) .- 0.5) .* P0)
+    data = Data(; t_rv = t, rv = zeros(40), rv_err = fill(5.0, 40), rv_inst = ones(Int, 40))
+    params = Params(; parametrization = ParametrizationConfig(time = :Tc), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        z = i == 1 ? zeros(5) : randn(rng, 5)
+        e = clamp(e0 + 0.04 * z[3], 0.6, 0.97)
+        w = w0 + 0.05 * z[4]
+        v = Dict("P_k1" => P0 * (1 + 0.1 * z[1]), "K_k1" => K0 * (1 + 0.05 * z[2]),
+                 "sesinw_k1" => sqrt(e) * sin(w), "secosw_k1" => sqrt(e) * cos(w),
+                 "Tc_k1" => Tc0 + 2 * z[5], "gamma_HARPS" => 0.0, "sigma_HARPS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -sum(abs2, z) / 2
+    end
+    chains = Chains(arr, vcat(Symbol.(nm), :lp))
+    θ = Theta{Float64}(params)
+    for (j, x) in enumerate(nm)
+        set_param!(θ, x, arr[1, j, 1])
+    end
+    data.rv .= rv_predictions(θ, data)[1] .+ 5 .* randn(rng, 40)
+    return params, data, chains
+end
+
+
+# A period posterior with two modes, 30% near 2400 d and 70% near 3800 d, the
+# max-lp draw in the first (HD 205577's shape); `bimodal = false` puts every
+# draw in the first.
+function _fb_bimodal(; bimodal = true)
+    rng = MersenneTwister(13)
+    Tc0 = 2_455_000.0
+    t = sort(Tc0 .+ (rand(rng, 40) .- 0.5) .* 1500)
+    data = Data(; t_rv = t, rv = zeros(40), rv_err = fill(5.0, 40), rv_inst = ones(Int, 40))
+    params = Params(; parametrization = ParametrizationConfig(time = :Tc), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    nd = 5000
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        hi = bimodal && i > 1 && rand(rng) < 0.7
+        z = i == 1 ? zeros(4) : randn(rng, 4)
+        P = (hi ? 3800.0 : 2400.0) * (1 + 0.02 * z[1])
+        e, w = 0.5 + 0.02 * z[2], 1.0 + 0.05 * z[3]
+        v = Dict("P_k1" => P, "K_k1" => 100.0, "sesinw_k1" => sqrt(e) * sin(w),
+                 "secosw_k1" => sqrt(e) * cos(w), "Tc_k1" => Tc0 + 2 * z[4],
+                 "gamma_HARPS" => 0.0, "sigma_HARPS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -sum(abs2, z) / 2 - (hi ? 1.0 : 0.0)
+    end
+    chains = Chains(arr, vcat(Symbol.(nm), :lp))
+    θ = Theta{Float64}(params)
+    for (j, x) in enumerate(nm)
+        set_param!(θ, x, arr[1, j, 1])
+    end
+    data.rv .= rv_predictions(θ, data)[1] .+ 5 .* randn(rng, 40)
+    return params, data, chains, arr, nm
+end
+
+@testset "RV fold bands and line" begin
+    @testset "plot_rv_phasefold: the line is the max-lp model, phase 0 at its conjunction" begin
+        target, chains, nm, arr = _fb_joint_target()
+        params, data = target.params, target.data
+        fA = plot_rv_phasefold(chains, params, data; n_draws = 2000)
+        axA = first(_fb_axes(fA))
+        lineA = only(p for p in axA.scene.plots if p isa _FMk.Lines && length(p[1][]) == 1000)
+        xA, yA = _fb_xs(lineA), _fb_ys(lineA, 1)
+        @test Nereus._fold_band_pool(chains, params, 1)[1] ==
+              Nereus._fold_reference(chains, params, 1)[2]
+        θ7 = Theta{Float64}(params)
+        for (j, x) in enumerate(nm)
+            set_param!(θ7, x, arr[7, j, 1])
+        end
+        @test 7 in Nereus._fold_band_pool(chains, params, 1)[1]
+        P7 = planet_P(θ7, 1)
+        t0 = Nereus._fold_epoch(θ7, data, 1)
+        @test yA ≈ Nereus.compute_rv_model_planet(θ7, data, t0 .+ xA .* P7, 1)
+        # the points sit at their phase from that conjunction
+        sA = [p for p in axA.scene.plots if p isa _FMk.Scatter]
+        xs = sort(reduce(vcat, [_fb_xs(p) for p in sA]))
+        @test xs ≈ sort(Nereus.phase_fold(data.t_rv, P7, t0))
+    end
+
+    @testset "band: each draw's own Keplerian on a fixed phase grid, smooth" begin
+        params, data, chains = _fb_broad_period()
+        θ, pool = Nereus._fold_reference(chains, params, 1; credmass = 0.85)
+        ph = collect(range(-0.5, 0.5; length = 1000))
+        # the reference draw alone: the band is the line (the line is a member
+        # of the family, laid on the grid as every draw is)
+        lp = vec(chains[:lp].data)
+        iref = pool[argmax(lp[pool])]
+        fb1 = Nereus._fold_band(chains, params, data, θ, 1, [iref], ph; n_draws = 10)
+        @test fb1.band.median ≈ fb1.line && fb1.band.lo3 ≈ fb1.line && fb1.band.hi3 ≈ fb1.line
+        # another draw: its own curve, from the reference's apastron longitude
+        i2 = pool[1] == iref ? pool[2] : pool[1]
+        θ2 = Nereus._theta_from_chain_row(chains, params, i2)
+        e0, w0 = planet_e_w(θ, 1)
+        P0, t00 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
+        ta0 = Nereus._time_at_true_longitude(Nereus._planet_Tp(θ, data, 1), P0, e0, w0, π + w0, t00)
+        φa = mod((ta0 - t00) / P0 + 0.5, 1) - 0.5
+        e2, w2 = planet_e_w(θ2, 1); P2 = planet_P(θ2, 1)
+        ta2 = Nereus._time_at_true_longitude(Nereus._planet_Tp(θ2, data, 1), P2, e2, w2, π + w0,
+                                             Nereus._planet_Tc(θ2, data, 1) + φa * P2)
+        c2 = Nereus.compute_rv_model_planet(θ2, data, ta2 .+ (ph .- φa) .* P2, 1)
+        fb2 = Nereus._fold_band(chains, params, data, θ, 1, [i2], ph; n_draws = 10)
+        @test fb2.band.median ≈ c2
+        # the line is the reference model; the band is centred on the family
+        Random.seed!(1)
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 3000)
+        P, t0 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
+        @test fb.line ≈ Nereus.compute_rv_model_planet(θ, data, t0 .+ ph .* P, 1)
+        @test all(fb.band.lo3 .<= fb.band.median .<= fb.band.hi3)
+        # roughness: no bulges or kinks beyond the curvature of the median curve
+        d2(y) = maximum(abs.(diff(diff(y))))
+        rmed = d2(fb.band.median)
+        for k in (:lo1, :hi1, :lo2, :hi2)
+            @test d2(getfield(fb.band, k)) <= 3 * rmed
+        end
+        # the same on the joint fixture, through the plot, with every draw
+        # (6000; on 400 the percentile noise alone reached 4x the line's curvature)
+        target, jchains, _, _ = _fb_joint_target(; nd = 6000)
+        fig = plot_rv_phasefold(jchains, target.params, target.data)
+        ax = first(_fb_axes(fig))
+        bands = [p for p in ax.scene.plots if p isa _FMk.Band]
+        @test length(bands) == 3
+        line = only(p for p in ax.scene.plots if p isa _FMk.Lines && length(p[1][]) == 1000)
+        rl = d2(_fb_ys(line, 1))
+        for b in bands, side in 1:2
+            @test d2(_fb_ys(b, side)) <= 3 * rl
+        end
+    end
+
+    @testset "band draws: 100000 distinct, all of the pool when fewer" begin
+        @test Nereus.RV_FOLD_N_DRAWS == 100_000
+        pool = collect(11:2:5000)
+        @test Nereus._fold_draws(pool, 10_000) == pool
+        d = Nereus._fold_draws(pool, 1000, Random.MersenneTwister(2))
+        @test length(d) == 1000 && allunique(d) && issubset(d, pool) && issorted(d)
+    end
+
+    @testset "band: continuous for an eccentric orbit, the line inside it" begin
+        params, data, chains = _fb_eccentric()
+        θ, pool = Nereus._fold_reference(chains, params, 1)
+        ph = collect(range(-0.5, 0.5; length = 1000))
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = Nereus.RV_FOLD_N_DRAWS)
+        jump(y) = maximum(abs.(diff(y)))
+        jl = jump(fb.line)
+        # no bound steps between adjacent phases more than twice what the curve
+        # does. A smooth family can be steeper than the line where its more
+        # eccentric draws plunge (up to 1.8x here, at 5100 to 42500 draws); the
+        # wall was steeper still (2.4x here, 14x on HD 205577).
+        for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
+            @test jump(getfield(fb.band, k)) <= 2 * jl
+        end
+        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        # the criterion catches the wall: every draw laid from its own conjunction
+        sel = Nereus._given_band_pool(chains, params, 1, pool)
+        M = reduce(vcat, [begin
+                θd = Nereus._theta_from_chain_row(chains, params, i)
+                Nereus.compute_rv_model_planet(θd, data,
+                    Nereus._planet_Tc(θd, data, 1) .+ ph .* planet_P(θd, 1), 1)'
+            end for i in sel[1:3:end]])
+        lo2c = [quantile(view(M, :, j), 0.0228) for j in axes(M, 2)]
+        @test jump(lo2c) > 2 * jl
+    end
+
+    @testset "band: a multimodal period posterior gives the band of the line's mode" begin
+        params, data, chains, arr, nm = _fb_bimodal()
+        Pcol = arr[:, findfirst(==("P_k1"), nm), 1]
+        all_idx = collect(1:size(arr, 1))
+        pm = Nereus._fold_period_mode(chains, params, 1, all_idx, 2400.0)
+        lowmode = findall(<(3100), Pcol)
+        @test pm.info["multimodal"] && pm.info["n_modes"] == 2
+        @test sort(pm.idx) == lowmode
+        @test isapprox(pm.info["fraction_used"], length(lowmode) / length(Pcol); atol = 1e-12)
+        @test 0.2 < pm.info["fraction_used"] < 0.4
+        lo, hi = only(pm.info["other_modes"])["P_range"]
+        @test 3500 < lo < 3800 < hi < 4100
+        @test only(pm.info["other_modes"])["fraction"] ≈ 1 - pm.info["fraction_used"]
+        # the fold: its band is the band of the line's mode alone
+        θ, pool = Nereus._fold_reference(chains, params, 1)
+        @test planet_P(θ, 1) ≈ 2400.0
+        ph = collect(range(-0.5, 0.5; length = 400))
+        Random.seed!(7)
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 4000)
+        @test fb.mode["multimodal"]
+        sub = Nereus._fold_period_mode(chains, params, 1, Nereus._given_band_pool(chains, params, 1, pool),
+                                       planet_P(θ, 1)).idx
+        @test all(<(3100), Pcol[sub])
+        # the band is the mode's alone: as narrow as the band of the mode's draws
+        Random.seed!(7)
+        fbs = Nereus._fold_band(chains, params, data, θ, 1, sub, ph; n_draws = 4000)
+        @test !fbs.mode["multimodal"]
+        w(b) = median(b.hi2 .- b.lo2)
+        @test isapprox(w(fb.band), w(fbs.band); rtol = 0.1)
+        pool2 = Nereus._given_band_pool(chains, params, 1, pool)
+        @test isapprox(fb.mode["fraction_used"], mean(Pcol[pool2] .< 3100); atol = 0.03)
+        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        # every draw of the pool when it holds fewer than n_draws: the band of the
+        # whole pool, split in place, is exactly the band of the mode's draws
+        fba = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 10^6)
+        fbm = Nereus._fold_band(chains, params, data, θ, 1, sub, ph; n_draws = 10^6)
+        for k in (:median, :lo1, :hi1, :lo2, :hi2, :lo3, :hi3)
+            @test getfield(fba.band, k) == getfield(fbm.band, k)
+        end
+        s = Nereus._fold_mode_summary(chains, params, data)
+        @test s["K1"]["multimodal"] && isapprox(s["K1"]["fraction_used"], fb.mode["fraction_used"]; atol = 0.03)
+        # the plot's split is the one summary.json reports (same seeded draws)
+        fbd = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = Nereus.RV_FOLD_N_DRAWS)
+        @test fbd.mode == s["K1"]
+        # a unimodal posterior: every draw, as before
+        params1, data1, chains1, arr1, _ = _fb_bimodal(; bimodal = false)
+        pm1 = Nereus._fold_period_mode(chains1, params1, 1, collect(1:size(arr1, 1)), 2400.0)
+        @test !pm1.info["multimodal"] && pm1.info["fraction_used"] == 1.0
+        @test pm1.idx == collect(1:size(arr1, 1))
+    end
+
+    @testset "Gaia RVS in the RV plots: out of the fold's y-limits, named Gaia, translucent on request" begin
+        rng = MersenneTwister(31)
+        n = 60
+        t = sort(2_457_000.0 .+ 400 .* rand(rng, n))
+        inst = [i <= 15 ? 2 : 1 for i in 1:n]                       # 2 = Gaia, unknown name
+        err = [i == 2 ? 80.0 : 1.5 for i in inst]
+        data = Data(; t_rv = t, rv = zeros(n), rv_err = err, rv_inst = inst)
+        params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                        planet_modes = [RV_ONLY],
+                        instruments = InstrumentConfig(rv = ["HARPS", "GaiaDR4"]),
+                        data = data, M_s = 1.0)
+        v = Dict("P_k1" => 17.0, "K_k1" => 20.0, "sesinw_k1" => 0.0, "secosw_k1" => 0.0,
+                 "Mo_k1" => 0.3, "gamma_HARPS" => 0.0, "gamma_GaiaDR4" => 0.0,
+                 "sigma_HARPS" => 0.5, "sigma_GaiaDR4" => 0.5)
+        θ = Theta{Float64}(params)
+        for (k, x) in v
+            set_param!(θ, k, x)
+        end
+        data.rv .= rv_predictions(θ, data)[1] .+ [i == 2 ? 150.0 : 1.5 for i in inst] .* randn(rng, n)
+        nm = params.layout.unfrozen_names
+        arr = zeros(60, length(nm) + 1, 1)
+        for i in 1:60
+            arr[i, 1:end-1, 1] = [v[x] * (1 + 1e-3 * randn(rng)) for x in nm]
+            arr[i, end, 1] = -0.1 * i
+        end
+        chains = Chains(arr, vcat(Symbol.(nm), :lp))
+        fig = plot_rv_phasefold(chains, params, data; n_draws = 200)
+        ax = first(_fb_axes(fig))
+        lo, hi = ax.limits[][2]
+        # the limits come from HARPS and the model, whatever Gaia's name
+        @test lo > -60 && hi < 60
+        @test any(r -> !(lo <= r <= hi), data.rv[inst .== 2])        # Gaia off-scale ...
+        # ... is not marked at the edges: every point is drawn as itself
+        @test sum(length(p[1][]) for p in ax.scene.plots if p isa _FMk.Scatter) == n
+        # default legend name
+        @test Nereus._inst_display("GAIA_RVS") == "Gaia"
+        @test Nereus._inst_display("Gaia RVS") == "Gaia"
+        @test Nereus._is_gaia_rv("GAIA_RVS") && Nereus._is_gaia_rv("Gaia") && !Nereus._is_gaia_rv("HARPS")
+        # opaque by default; translucent (markers 0.5, error bars 0.25) on request
+        @test Nereus._gaia_alphas("Gaia", nothing) == (1.0, 1.0)
+        @test Nereus._gaia_alphas("Gaia", true) == (0.5, 0.25)
+        @test Nereus._gaia_alphas("HARPS", 0.5) == (1.0, 1.0)
+        params2 = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                         planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS", "Gaia"]),
+                         data = data, M_s = 1.0)
+        nm2 = params2.layout.unfrozen_names
+        v2 = Dict(replace(k, "GaiaDR4" => "Gaia") => x for (k, x) in v)
+        arr2 = zeros(60, length(nm2) + 1, 1)
+        for i in 1:60
+            arr2[i, 1:end-1, 1] = [v2[x] for x in nm2]
+            arr2[i, end, 1] = -0.1 * i
+        end
+        chains2 = Chains(arr2, vcat(Symbol.(nm2), :lp))
+        for (f, kw) in ((plot_rv_phasefold, (; n_draws = 100)), (plot_rv_timeseries, (;)))
+            for (ga, want) in ((nothing, (1.0, 1.0)), (0.5, (0.5, 0.25)))
+                fg = f(chains2, params2, data; kw..., gaia_rv_alpha = ga)
+                for axx in _fb_axes(fg)[1:2]
+                    eb = [p for p in axx.scene.plots if p isa _FMk.Errorbars]
+                    sc = [p for p in axx.scene.plots if p isa _FMk.Scatter && length(p[1][]) == 15]
+                    @test length(eb) == 2
+                    ebg = only(p for p in eb if length(p[1][]) == 15)
+                    ebh = only(p for p in eb if length(p[1][]) == n - 15)
+                    @test ebg.alpha[] ≈ want[2] && ebh.alpha[] == 1.0
+                    @test only(sc).alpha[] ≈ min(want[1], f === plot_rv_phasefold ? 0.9 : 1.0)
+                end
+            end
+        end
+    end
+
+    @testset "default plot set: no rv_astrom_phasefold" begin
+        target, jchains, _, _ = _fb_joint_target()
+        kinds = Nereus._auto_plot_kinds(jchains, target.params, target.data)
+        @test "rv_phasefold" in kinds
+        @test !("rv_astrom_phasefold" in kinds)
+        @test !("rv_astrom_phasefold" in Nereus._KNOWN_PLOTS)
+        @test !isdefined(Nereus, :plot_rv_astrom_phasefold)
+        # a config that asks for it fails, naming the plots that replace it
+        err = try
+            Nereus._validate_config(Dict{String, Any}("output" => Dict{String, Any}("plots" => ["rv_astrom_phasefold"])))
+            nothing
+        catch e
+            sprint(showerror, e)
+        end
+        @test err !== nothing && occursin("rv_astrom_phasefold` was removed", err)
+        @test all(occursin(r, err) for r in ("rv_phasefold", "astrometry_model", "rv_phasefold_astrom_sky"))
+        @test_throws ArgumentError Nereus._dispatch_plot("rv_astrom_phasefold", jchains, target.params,
+                                                         target.data, mktempdir(), Dict{Symbol, Any}())
+    end
+
+    @testset "RV error bars: opaque, every instrument" begin
+        opaque(p) = begin
+            c = p.color[]
+            a = p.alpha[]
+            ok_c = c isa AbstractVector{<:Real} ? true :
+                   c isa AbstractVector ? all(x -> _FMk.to_color(x).alpha == 1, c) :
+                   _FMk.to_color(c).alpha == 1
+            ok_c && a == 1 && p.linewidth[] == Nereus.ERRBAR_LW
+        end
+        # two instruments
+        rng = MersenneTwister(2)
+        n = 30
+        t = sort(2_455_000.0 .+ 300 .* rand(rng, n))
+        inst = [isodd(i) ? 1 : 2 for i in 1:n]
+        data = Data(; t_rv = t, rv = 10 .* sin.(2π .* t ./ 23) .+ randn(rng, n),
+                    rv_err = fill(1.5, n), rv_inst = inst)
+        params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                        planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["A", "B"]),
+                        data = data, M_s = 1.0)
+        nm = params.layout.unfrozen_names
+        v = Dict("P_k1" => 23.0, "K_k1" => 10.0, "sesinw_k1" => 0.0, "secosw_k1" => 0.1,
+                 "Mo_k1" => 0.3, "gamma_A" => 0.0, "gamma_B" => 0.0, "sigma_A" => 0.5, "sigma_B" => 0.5)
+        arr = zeros(50, length(nm) + 1, 1)
+        for i in 1:50
+            arr[i, 1:end-1, 1] = [v[x] * (1 + 1e-3 * randn(rng)) for x in nm]
+            arr[i, end, 1] = -0.1 * i
+        end
+        chains = Chains(arr, vcat(Symbol.(nm), :lp))
+        figs = ("timeseries" => plot_rv_timeseries(chains, params, data),
+                "phasefold" => plot_rv_phasefold(chains, params, data; n_draws = 100),
+                "phasefold bjd" => plot_rv_phasefold(chains, params, data; n_draws = 100,
+                                                     color_by = :bjd))
+        for (name, fig) in figs
+            for ax in _fb_axes(fig)[1:2]             # data and residual panels
+                eb = [p for p in ax.scene.plots if p isa _FMk.Errorbars]
+                @test length(eb) == 2                # one per instrument
+                @test sum(length(p[1][]) for p in eb) == n
+                @test all(opaque, eb)
+            end
+        end
+    end
+
+    @testset "rv_timeseries: translucent model, y-frame from the precise data" begin
+        # a 0.79 d planet over 3000 d: the model is a solid comb at full opacity
+        rng = MersenneTwister(21)
+        n = 80
+        t = sort(2_457_000.0 .+ 3000 .* rand(rng, n))
+        inst = [i <= 20 ? 3 : (isodd(i) ? 1 : 2) for i in 1:n]          # 3 = Gaia, under a name the default exclusion does not know
+        err = [i == 3 ? 60.0 : 1.5 for i in inst]
+        err[25] = 40.0                                                   # one wild HARPS point
+        data = Data(; t_rv = t, rv = zeros(n), rv_err = err, rv_inst = inst)
+        params = Params(; parametrization = ParametrizationConfig(time = :Mo), max_kplanet = 1,
+                        planet_modes = [RV_ONLY],
+                        instruments = InstrumentConfig(rv = ["HARPS", "ESPRESSO", "GaiaDR4"]),
+                        data = data, M_s = 1.0)
+        v = Dict("P_k1" => 0.79, "K_k1" => 20.0, "sesinw_k1" => 0.0, "secosw_k1" => 0.0,
+                 "Mo_k1" => 0.3, "gamma_HARPS" => 0.0, "gamma_ESPRESSO" => 0.0, "gamma_GaiaDR4" => 0.0,
+                 "sigma_HARPS" => 0.5, "sigma_ESPRESSO" => 0.5, "sigma_GaiaDR4" => 0.5)
+        θ = Theta{Float64}(params)
+        for (k, x) in v
+            set_param!(θ, k, x)
+        end
+        data.rv .= rv_predictions(θ, data)[1] .+ [i == 3 ? 70.0 : 1.5 for i in inst] .* randn(rng, n)
+        data.rv[25] -= 120.0
+        nm = params.layout.unfrozen_names
+        arr = zeros(20, length(nm) + 1, 1)
+        for i in 1:20
+            arr[i, 1:end-1, 1] = [v[x] for x in nm]
+            arr[i, end, 1] = -0.1 * i
+        end
+        chains = Chains(arr, vcat(Symbol.(nm), :lp))
+        fig = plot_rv_timeseries(chains, params, data)
+        ax, ax_r = _fb_axes(fig)[1:2]
+        kep = only(p for p in ax.scene.plots if p isa _FMk.Lines)
+        c = _FMk.to_color(kep.color[])
+        @test c.alpha <= 0.5 && kep.linewidth[] <= 1.5
+        lo, hi = ax.limits[][2]
+        precise = [i != 3 && j != 25 for (j, i) in enumerate(inst)]
+        model = rv_predictions(θ, data)[1]
+        @test all(lo .<= data.rv[precise] .- err[precise]) && all(data.rv[precise] .+ err[precise] .<= hi)
+        @test lo >= -40 && hi <= 40                 # neither Gaia nor the wild point sets it
+        @test !(lo <= data.rv[25] <= hi)            # clipped, not framed
+        rlo, rhi = ax_r.limits[][2]
+        res = data.rv .- model
+        @test all(rlo .<= res[precise] .- err[precise]) && all(res[precise] .+ err[precise] .<= rhi)
+        @test rhi <= 20
+        # every point is drawn as itself; nothing stands in at the edges
+        @test sum(length(p[1][]) for p in ax.scene.plots if p isa _FMk.Scatter) == n
+        @test Nereus._precise_points(err, inst) == precise
+    end
+end

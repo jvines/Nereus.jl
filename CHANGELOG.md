@@ -28,17 +28,72 @@ git history (`git log --first-parent develop`).
   concatenation copies. Resumed runs release the checkpoint draw buffers after restoring state. Draw order,
   chain layouts, burn-in trimming and evidence are unchanged.
 
+### Removed
+
+- **`plot_rv_astrom_phasefold` and the `rv_astrom_phasefold` plot** (an RV fold over a model-only sky panel with the RV
+  epochs on it and no astrometric data). A config whose `output.plots` asks for it fails validation with a message
+  naming its replacements: `rv_phasefold` (`RV_phasefold_K*`), `astrometry_model` (`astrometry_model_K*` and its
+  variants) and `rv_phasefold_astrom_sky` (`rv_phasefold_astrom_sky_K*`).
+
+- **`omega_p_deg`** is no longer reported. It was the companion's argument of periastron, `omega_deg` + 180°, so it
+  carried nothing new and was mistaken for a 180° disagreement with orvara and Exo-Striker. `omega_deg` is the
+  star's argument of periastron (the RV convention, as in orvara and Exo-Striker); the companion's is ω + 180°.
+
 ### Fixed (plots)
+
+- **The epoch-astrometry figures draw one line per Gaia field-of-view transit by default, as documented.**
+  `plot_astrometry_model`, `plot_epoch_astrometry_orbit` and `rv_phasefold_astrom_sky` defaulted to
+  `normal_point_gap = 0`, which merges nothing: every Gaia CCD was its own line (584 for HIP 107122, framed on
+  ±0.5 mas of CCD scatter around a 21 µas orbit). The default is now `IAD_NORMAL_POINT_GAP` = 0.01 d with
+  `psi_tol` = 0.02 rad: Gaia's 8-9 CCDs of a transit become one line, Hipparcos keeps one per satellite orbit, and
+  the O−C panels still show every abscissa in grey under the binned ones. `normal_point_gap = 0` (or
+  `output.bin_gap = 0`) draws every CCD. `output.bin_gap` now sets the gap whether or not `bin_plots` is on.
+  With Gaia as the zoom mission, panel (b) and the `_gaia` variant of `rv_phasefold_astrom_sky` are framed on
+  the orbit like panel (a), not on Gaia's CCD scatter.
+- **With Gaia epoch astrometry in the fit, the sky panel never cuts the model orbit.** The frame follows the orbit as
+  in a Gaia-only fit (the orbit square, or the frame of the Gaia centres when that is tighter); a Gaia frame that
+  would cut part of the orbit is widened so the whole orbit and the barycentre are in view with 5 % of its extent to
+  spare.
+- **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
+  (and so of `rv_phasefold_astrom_sky`) is the max-lp draw of the credible region, the model the points are de-trended
+  with and the residuals are computed against (it was the pointwise median of the draws, which is no model); phase 0
+  is its conjunction. The 1/2/3σ band is the family of Keplerians of 100000 credible draws, all of them when fewer (it was 2500, and the
+  edges showed draw noise): each draw's own single-planet curve on a fixed grid of 1000 phases, laid from the true
+  longitude of the reference's apastron, and the percentiles across draws at each phase. Nothing is folded from a
+  time grid, binned or interpolated in phase (that drew lumpy envelopes with bulges and kinks). Laid from each draw's
+  conjunction, an eccentric orbit whose conjunction falls on the periastron plunge (HD 205577, e = 0.87) drew a wall
+  at phase 0: the 2σ edge stepped 834 m/s between adjacent phases, against 58 m/s for the curve; laid from apastron
+  it steps 26 m/s.
+  When the period posterior of the credible draws is multimodal, the band is made of the draws in the line's (max-lp)
+  period mode only, and the fraction used and the other modes' period ranges go to the run log and to `summary.json`
+  (`fold_band_mode`); a unimodal posterior is unchanged. HD 205577 has modes near 2400 and 3800 d, the max-lp draw
+  in the first: the band of both sat away from the line and the data.
+- **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD
+  colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase folds
+  (data and residuals), the activity-GP decomposition (both panels; the top one had none), the posterior-predictive
+  residuals and the RV-activity correlations. They were 15-30% grey and invisible.
+- **`rv_timeseries` is readable for a short-period planet over a long baseline**: the model curves are thin and
+  translucent, under the points (a 0.79 d Keplerian over ten years was a solid grey block), and both panels' y-limits
+  come from the points of the instruments that set them (not Gaia by default, under `Gaia` or `GAIA_RVS`), of
+  instruments within 10x the best median error (whatever their name), less any point whose error is over 3x its
+  instrument's median, and the model. Points outside are clipped, unmarked.
+- **The Gaia RVS epoch RVs never set the y-limits of `RV_phasefold` and of the RV panel of `rv_phasefold_astrom_sky`**
+  (and its mission variants) by default, whatever their name: the limits come from the other instruments, within 10x
+  the best median error, with the model line and band. Off-scale Gaia points are not drawn and not marked.
+- **The Gaia RVS epoch RVs are named `Gaia` in the legends** (`GAIA_RVS`, `Gaia RVS`) unless `output.instrument_names`
+  names them.
 
 - **Multi-walker PDF traces use one raster per figure.** With `output.save_pdf = true`, each walker allocated
   a separate axis-sized bitmap during PDF export, exhausting memory on large ensembles. Every walker is still
   drawn, thinned to at most 1500 points, with the same opacity and line width; PNG traces are unchanged.
 
-### Removed
+### Added (plots)
 
-- **`omega_p_deg`** is no longer reported. It was the companion's argument of periastron, `omega_deg` + 180°, so it
-  carried nothing new and was mistaken for a 180° disagreement with orvara and Exo-Striker. `omega_deg` is the
-  star's argument of periastron (the RV convention, as in orvara and Exo-Striker); the companion's is ω + 180°.
+- **`output.gaia_rv_alpha`** (unset by default: opaque): the opacity of the Gaia RVS markers in `rv_timeseries`,
+  `RV_phasefold` and the RV panel of `rv_phasefold_astrom_sky`, data and residual panels, their error bars at half of
+  it (0.5 gives 0.25), so they do not dominate. Every other instrument keeps opaque error bars in the point colour.
+- **The log-posterior density figures (`plot_posteriors`, full and `inference_`, and `plot_posteriors_lp`) carry a
+  colourbar**, `Draws per bin` on the log10 `cool` scale of the hexbins; a parameter drawn as points has none.
 
 ### Added (samplers)
 

@@ -289,17 +289,9 @@ end
         end
     end
 
-    @testset "plot_rv_astrom_phasefold and plot_orbit_skyplane: sky unit follows the orbit" begin
+    @testset "plot_orbit_skyplane: sky unit follows the orbit" begin
         for (a, unit) in ((0.02, "μas"), (4.0, "mas"))
             target, chains = _units_target2(a, 0.001; kind = :rel, σ = 0.01)
-            fig = plot_rv_astrom_phasefold(chains, target.params, target.data;
-                                           n_draws = 5)
-            sky = first(x for x in _axes(fig) if occursin("ΔRA", _xlab(x)))
-            @test _xlab(sky) == "ΔRA·cos δ ($unit)" && _ylab(sky) == "Δδ ($unit)"
-            @test _clean_ticks(sky, :x) && _clean_ticks(sky, :y)
-            @test !any(x -> occursin("(μas)", _ylab(x)) || occursin("(mas)", _ylab(x)),
-                       [x for x in _axes(fig) if x !== sky])      # RV panel untouched
-
             fig = plot_orbit_skyplane(chains, target.params, target.data)
             sky = only(_axes(fig))
             @test _xlab(sky) == "ΔRA·cos δ ($unit)" && _ylab(sky) == "Δδ ($unit)"
@@ -312,35 +304,3 @@ end
     end
 end
 
-# The black model line of plot_rv_astrom_phasefold is the median of the draws
-# its bands are made of, so it lies inside the 1σ band at every phase.
-# It used to be the single max-lp draw, which sat off-centre (and out of the
-# narrow band wherever that draw was atypical).
-@testset "plot_rv_astrom_phasefold: model line is inside and centred in the bands" begin
-    target, _ = _units_target2(4.0, 0.001; kind = :rel, σ = 0.05)
-    nm = target.params.layout.unfrozen_names
-    rng = MersenneTwister(11)
-    base = Dict("a_k1" => 4.0, "M_sec_k1" => 0.001, "sesinw_k1" => 0.3,
-                "secosw_k1" => 0.2, "inc_k1" => 1.1, "Omega_k1" => 2.0,
-                "Mo_k1" => 1.0, "plx" => 20.0)
-    nd = 300
-    arr = zeros(nd, length(nm) + 1, 1)
-    for i in 1:nd
-        arr[i, 1:end-1, 1] = [get(base, x, 1.0) * (1 + (i == 1 ? 0.08 : 0.01) * randn(rng))
-                              for x in nm]
-        arr[i, end, 1] = i == 1 ? 0.0 : -10.0 - i      # the offbeat draw is the max-lp one
-    end
-    chains = Chains(arr, vcat(Symbol.(nm), :lp))
-    fig = plot_rv_astrom_phasefold(chains, target.params, target.data; n_draws = 200)
-    ax = first(a for a in _axes(fig) if occursin("Phase", _xlab(a)))
-    Mk = Nereus.CairoMakie.Makie
-    bands = [p for p in ax.scene.plots if p isa Mk.Band]
-    line = only(p for p in ax.scene.plots if p isa Mk.Lines && length(p[1][]) == 800)
-    y = [pt[2] for pt in line[1][]]
-    @test length(bands) == 3
-    ys(b, k) = [pt[2] for pt in b[k][]]
-    lo1, hi1 = ys(bands[3], 1), ys(bands[3], 2)           # drawn last = 1σ
-    lo3, hi3 = ys(bands[1], 1), ys(bands[1], 2)
-    @test all(lo3 .<= lo1 .<= y .<= hi1 .<= hi3)
-    @test Nereus.ASTROM_PHASEFOLD_N_DRAWS <= 2500        # not the 20000 that took minutes
-end

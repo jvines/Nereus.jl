@@ -144,6 +144,14 @@ function run_job(cfg::AbstractDict)
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
+        # the period mode each RV fold's band is made of (a multimodal period
+        # posterior: the line's mode only), for the text to report
+        try
+            fbm = _fold_mode_summary(chains, params, data)
+            isempty(fbm) || (summary["fold_band_mode"] = fbm)
+        catch err
+            @warn "fold_band_mode not computed" exception = err
+        end
         # figures manifest: scan the rendered plots/ tree → logical_name → path,
         # where logical_name is the path relative to plots/ without extension
         # (e.g. "models/RV_phasefold_K1", "transdim/occupancy",
@@ -397,10 +405,15 @@ const _SAMPLERS_REQUIRE_TD  = Set(("transdim_pt_emcee", "rjmcmc", "moms",
 const _KNOWN_BIRTH_STRATEGIES = ("PriorBirth", "InformedBirth",
                                   "JointInformedBirth", "DonorBirth",
                                   "MoMSBirth")
+# Plot names that no longer exist, with what replaces them: a config asking for
+# one fails validation with this message rather than as an unknown name.
+const _REMOVED_PLOTS = Dict(
+    "rv_astrom_phasefold" => "use rv_phasefold (RV_phasefold_K*), astrometry_model " *
+        "(astrometry_model_K*) and rv_phasefold_astrom_sky (rv_phasefold_astrom_sky_K*)")
 const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
                                 "rv_activity_corr",
                                 "pm_timeseries", "pm_phasefold",
-                                "rv_astrom_phasefold", "orbit_skyplane",
+                                "orbit_skyplane",
                                 "iad_residuals", "epoch_astrometry_orbit",
                                 "astrometry_model", "rv_phasefold_astrom_sky",
                                 "hgca_pm_residuals",
@@ -688,6 +701,10 @@ function _validate_config(cfg::AbstractDict)
         out = _get(cfg, :output)
         if _has(out, :plots)
             for p in _get(out, :plots)
+                if String(p) in keys(_REMOVED_PLOTS)
+                    push!(errs, "output.plot=`$p` was removed: " * _REMOVED_PLOTS[String(p)])
+                    continue
+                end
                 String(p) in _KNOWN_PLOTS || push!(errs,
                     "unknown output.plot=`$p` (known: $(join(_KNOWN_PLOTS, ", ")))")
             end
@@ -2801,7 +2818,6 @@ function _auto_plot_kinds(chains, params, data; result = nothing)
     data.hgca     !== nothing && push!(kinds, "hgca_pm_residuals")
     data.g23h     !== nothing && push!(kinds, "g23h_residuals")
     data.gost     !== nothing && push!(kinds, "pm_anomaly")
-    (n_rv(data) > 0 && has_astrometry(data)) && push!(kinds, "rv_astrom_phasefold")
     (n_rv(data) > 0 && data.iad !== nothing) && push!(kinds, "rv_phasefold_astrom_sky")
     n_phot(data) > 0 && append!(kinds, ["ttv_oc", "transit_overlay"])
     isempty(data.transit_times) || push!(kinds, "ttv_oc")
@@ -2878,15 +2894,19 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     ASTROMETRY_NAMES[] = Dict{String,String}(String(k) => String(v) for (k, v) in
                                              _get(out_cfg, :astrometry_names; default = Dict()))
     haskey(plot_kwargs, :save_pdf) || (plot_kwargs[:save_pdf] = save_pdf_global)
-    # Display binning is OFF by default: every plot draws the data it fitted.
-    # `output.bin_plots = true` turns it on for every figure that can bin (RV and
-    # transit phase folds, the astrometry sky plots); `output.bin_target` (points
-    # per phase bin) and `output.bin_gap` (astrometry normal-point gap, days)
-    # size the bins. A per-plot `plot_kwargs` entry still wins.
+    # Gaia RVS markers translucent (error bars at half) only when asked for
+    (!haskey(plot_kwargs, :gaia_rv_alpha) && _has(out_cfg, :gaia_rv_alpha)) &&
+        (plot_kwargs[:gaia_rv_alpha] = _get(out_cfg, :gaia_rv_alpha))
+    # Display binning of the phase folds is OFF by default: every plot draws the
+    # data it fitted. `output.bin_plots = true` turns it on for the RV and transit
+    # phase folds; `output.bin_target` (points per phase bin) sizes the bins. The
+    # epoch-astrometry figures always draw one line per Gaia FoV transit and per
+    # Hipparcos orbit (`IAD_NORMAL_POINT_GAP`); `output.bin_gap` (days) sets that
+    # gap, 0 draws every abscissa. A per-plot `plot_kwargs` entry still wins.
+    (!haskey(plot_kwargs, :normal_point_gap) && _has(out_cfg, :bin_gap)) &&
+        (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap)))
     if Bool(_get(out_cfg, :bin_plots; default = false))
         haskey(plot_kwargs, :bin) || (plot_kwargs[:bin] = true)
-        haskey(plot_kwargs, :normal_point_gap) ||
-            (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap; default = 0.01)))
         bt = _get(out_cfg, :bin_target; default = nothing)
         (bt === nothing || haskey(plot_kwargs, :bin_target)) || (plot_kwargs[:bin_target] = Int(bt))
     end
@@ -3111,13 +3131,6 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             has_pm(params.config.planet_modes[k]) || return nothing
             plot_pm_phasefold(chains, params, data; planet = k, output = out_dir,
                 _kw_for(plot_pm_phasefold, kw; except = (:output, :filename, :planet))...)
-        end
-    elseif name == "rv_astrom_phasefold"
-        (n_rv(data) > 0 && has_astrometry(data)) || return nothing
-        return _per_planet("rv_astrom_phasefold", "models/rv_astrom_phasefold_K*.png", out_dir,
-                           params.config.max_kplanet) do k
-            plot_rv_astrom_phasefold(chains, params, data; planet_idx = k, output = out_dir,
-                _kw_for(plot_rv_astrom_phasefold, kw; except = (:output, :filename, :planet_idx))...)
         end
     elseif name == "orbit_skyplane"
         # The orbit is traced from the CHAINS -- _theta_from_chain_row ->
@@ -3344,6 +3357,8 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             end
         end
         return produced
+    elseif name in keys(_REMOVED_PLOTS)
+        throw(ArgumentError("plot `$name` was removed: " * _REMOVED_PLOTS[name]))
     else
         @warn "Unknown plot kind: $name"
         return nothing
