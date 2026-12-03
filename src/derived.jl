@@ -202,7 +202,8 @@ incident_flux_earth(L_s::Real, a_au::Real) = L_s / a_au^2
     tsm(R_p_earth, M_p_earth, R_s, T_eq, J_mag) -> TSM
 
 Transmission Spectroscopy Metric (Kempton+ 2018, PASP, 130, 114401).
-Scale factor depends on R_p range.
+Scale factor depends on R_p range (Table 1); the 1.15 factor is extended
+above 10 Earth radii. `T_eq` must use zero albedo and full redistribution.
 """
 function tsm(R_p_earth::Real, M_p_earth::Real, R_s::Real,
              T_eq::Real, J_mag::Real)
@@ -223,21 +224,33 @@ end
     esm(T_day, T_eff, R_p_jup, R_s, K_mag; epsilon=1.0) -> ESM
 
 Emission Spectroscopy Metric (Kempton+ 2018).
-T_day = dayside temperature (K), default from T_eq * 1.1.
+Supply T_day = 1.10 times the zero-albedo, full-redistribution T_eq (K).
 """
 function esm(T_day::Real, T_eff::Real, R_p_jup::Real, R_s::Real,
              K_mag::Real; epsilon::Real=1.0)
-    # B_7.5(T) ∝ Planck at 7.5μm
-    lambda = 7.5e-4  # 7.5 μm in cm
-    h = 6.626e-27    # erg s
-    c = 2.998e10      # cm/s
-    k_B = 1.381e-16  # erg/K
-    B(T) = 2h * c^2 / lambda^5 / (exp(h * c / (lambda * k_B * T)) - 1)
-
+    # The wavelength-dependent prefactor cancels. Exact SI constants and
+    # expm1 retain precision in the Rayleigh-Jeans limit.
+    hc_over_lambda_k = 6.62607015e-34 * 299792458 / (7.5e-6 * 1.380649e-23)
+    planck_ratio = expm1(hc_over_lambda_k / T_eff) / expm1(hc_over_lambda_k / T_day)
     R_p_cm = R_p_jup * _RJ
     R_s_cm = R_s * _RS
-    return 4.29e6 * epsilon * B(T_day) / B(T_eff) * (R_p_cm / R_s_cm)^2 *
+    return 4.29e6 * epsilon * planck_ratio * (R_p_cm / R_s_cm)^2 *
            10^(-K_mag / 5)
+end
+
+function _spectroscopy_metrics!(derived, rs, teff, J_mag, K_mag)
+    (teff === nothing || rs === nothing || !haskey(derived, "a_Rs") ||
+     !haskey(derived, "radius_jup") || (J_mag === nothing && K_mag === nothing)) && return derived
+    # Kempton's temperature is independent of the albedo used for the
+    # separately reported Teq. Recompute per draw, preserving stellar errors.
+    teq0 = equilibrium_temperature.(teff, derived["a_Rs"]; Ab=0.0)
+    if J_mag !== nothing && haskey(derived, "radius_earth") && haskey(derived, "mass_earth")
+        derived["TSM"] = tsm.(derived["radius_earth"], derived["mass_earth"], rs, teq0, J_mag)
+    end
+    if K_mag !== nothing && haskey(derived, "radius_jup")
+        derived["ESM"] = esm.(1.10 .* teq0, teff, derived["radius_jup"], rs, K_mag)
+    end
+    return derived
 end
 
 # =====================================================================
@@ -1307,19 +1320,7 @@ function compute_derived(chains, params::Params;
             end
         end
 
-        # TSM / ESM
-        if haskey(derived, "radius_earth") && haskey(derived, "mass_earth") &&
-           haskey(derived, "Teq") && rs !== nothing && J_mag !== nothing
-            tsm_val = tsm.(derived["radius_earth"], derived["mass_earth"],
-                           rs, derived["Teq"], J_mag)
-            derived["TSM"] = tsm_val
-        end
-        if haskey(derived, "Teq") && haskey(derived, "radius_jup") &&
-           teff !== nothing && rs !== nothing && K_mag !== nothing
-            T_day = derived["Teq"] .* 1.1  # rough dayside
-            esm_val = esm.(T_day, teff, derived["radius_jup"], rs, K_mag)
-            derived["ESM"] = esm_val
-        end
+        _spectroscopy_metrics!(derived, rs, teff, J_mag, K_mag)
 
         push!(results, DerivedParams("planet_$k", derived))
     end

@@ -681,7 +681,7 @@ function fit_rv(rv; planets = 1, engine = nothing, transdim = nothing,
     tgt = _target_from([ch], planets; gaia_dr4, gaia_dr4_report = g4,
                        trend_order, noise_models = noise, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_rv", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, gaia_dr4 = g4, menu = isempty(menu) ? nothing : menu[1])
+                   star, photometry_specs=(ch,), gaia_dr4 = g4, menu = isempty(menu) ? nothing : menu[1])
 end
 
 """
@@ -994,7 +994,7 @@ function fit_astrometry(; iad = nothing, hgca = nothing, gost = nothing,
     tgt = _target_from([ch], planets; iad_reports = reps, gaia_report = greps,
                        gaia_dr4, gaia_dr4_report = g4, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_astrometry", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
+                   star, photometry_specs=(ch,), gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1045,7 +1045,7 @@ function fit_joint(channels...; planets = 1, use_rho_s::Bool = false,
                        gaia_report = greps, gaia_dr4, gaia_dr4_report = g4,
                        use_rho_s, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_joint", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
+                   star, photometry_specs=channels, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1414,7 +1414,9 @@ _cfg_priors(p::AbstractDict) =
 # config twin into `model`. Anything else is refused by name: a run_job config
 # takes every option.
 const _CFG_STAR_KW  = (:M_s, :R_s, :T_eff, :J_mag, :K_mag, :Ab,
-                       :sigma_M_s, :sigma_R_s, :sigma_T_eff)
+                       :sigma_M_s, :sigma_R_s, :sigma_T_eff,
+                       :distance_pc, :trend_sep_arcsec, :separation_epoch,
+                       :gaia_id, :name, :hip_id, :ra_deg, :dec_deg, :photometry_offline)
 const _CFG_MODEL_KW = (:stability, :phot_trend_order, :sharing, :ttv_backend)
 
 # The noise, planet-mode and indicator options of a job config, given as
@@ -1551,12 +1553,13 @@ end
 # them, and handed to `_finish`.
 const _STAR_DERIVED_KEYS = (:T_eff, :J_mag, :K_mag, :Ab,
                             :sigma_M_s, :sigma_R_s, :sigma_T_eff,
-                            :distance_pc, :trend_sep_arcsec, :separation_epoch)
+                            :distance_pc, :trend_sep_arcsec, :separation_epoch,
+                            :gaia_id, :name, :hip_id, :ra_deg, :dec_deg, :photometry_offline)
 function _split_star_kwargs(kwargs)
     star = Dict{Symbol,Any}(k => v for (k, v) in pairs(kwargs)
                             if k in _STAR_DERIVED_KEYS)
     rest = (; (k => v for (k, v) in pairs(kwargs)
-               if !(k in _STAR_DERIVED_KEYS))...)
+               if !(k in _STAR_DERIVED_KEYS) || k in (:gaia_id, :name))...)
     return star, rest
 end
 
@@ -1724,7 +1727,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
                  transdim = nothing, plots = nothing, plot_kwargs = nothing,
                  save_pdf::Bool = false, star = Dict{Symbol,Any}(),
                  iad_outliers = nothing, gaia = nothing, menu = nothing,
-                 gaia_dr4 = nothing)
+                 gaia_dr4 = nothing, photometry_specs=())
     t0 = time()
     # `Stopping` and `stop_file` are folded into the engine's own options below,
     # once the engine is known; a field the engine cannot honour throws.
@@ -1807,6 +1810,11 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
         "elapsed_sec" => time() - t0,
     )
     merge!(summary, extra)
+    chains === nothing || (st = _resolve_photometry_star(st, target.params, target.data;
+        specs=(photometry_specs..., gaia_dr4)))
+    if hasproperty(st, :photometry)
+        get!(summary, "star", Dict{String,Any}())["photometry"] = st.photometry
+    end
     # What `clip_outliers` took out of the data, so a client that never sees
     # the Julia log still sees how many abscissae went, and which.
     (iad_outliers === nothing || isempty(iad_outliers)) ||
@@ -1814,7 +1822,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
     (gaia_dr4 === nothing || isempty(gaia_dr4)) || (summary["gaia_dr4"] = gaia_dr4[1])
     # Where the parallax prior came from, when it was looked up.
     (gaia === nothing || isempty(gaia)) ||
-        (summary["star"] = Dict{String,Any}("gaia" => _gaia_summary(gaia[1])))
+        (get!(summary, "star", Dict{String,Any}())["gaia"] = _gaia_summary(gaia[1]))
     # Run health, per engine. Harvested from whatever the engine actually
     # returned plus, where the chain structure supports it, R-hat and ESS --
     # which pt_emcee has always computed for the progress bar and thrown away.

@@ -18,6 +18,170 @@ using FITSIO
 import NCDatasets
 using NCDatasets: defDim, defVar, dimnames
 
+export fetch_2mass_photometry
+
+"""
+    fetch_2mass_photometry(; gaia_id, name, hip_id, ra_deg, dec_deg,
+                            offline=false, force_refetch=false, cache_dir, http_get)
+
+Fetch the target's measured 2MASS J and Ks magnitudes through Gaia DR3's
+published best-neighbour crossmatch. Identity precedence is Gaia DR3 ID,
+name, HIP, then a unique Gaia source within 1 arcsec of ICRS J2016 coordinates.
+Reuses the Gaia TAP transport, Simbad name resolver and JSON cache. Missing
+bands and upper limits return `nothing`; ambiguous matches throw. `offline`
+uses cached resolutions and photometry only. The science-output layer catches
+lookup errors, warns once and preserves user-supplied magnitudes.
+"""
+function fetch_2mass_photometry(; gaia_id=nothing, name=nothing, hip_id=nothing,
+                                ra_deg=nothing, dec_deg=nothing,
+                                offline::Bool=_gaia_offline_default(), force_refetch::Bool=false,
+                                cache_dir::AbstractString=nereus_cache_dir("gaia"),
+                                http_get=nothing)
+    mkpath(cache_dir)
+    # Optional post-processing must not inherit the parallax prior's long
+    # retry policy. Bound all name-resolution and catalogue requests together.
+    started = time()
+    get_http = function (url, query)
+        offline && error("2MASS cache miss in offline mode")
+        http_get !== nothing && return http_get(url, query)
+        remaining = 120.0 - (time() - started)
+        remaining > 0 || error("2MASS lookup timed out")
+        return _tap_get(url, query; timeout=min(60.0, remaining), retries=1)
+    end
+    sid = if gaia_id !== nothing
+        _parse_gaia_id(gaia_id)
+    elseif name !== nothing || hip_id !== nothing
+        nm = name === nothing ? "HIP $(Int(hip_id))" : String(name)
+        if occursin(r"^\s*(?:Gaia\s+DR3\s+)?\d+\s*$"i, nm)
+            _parse_gaia_id(nm)
+        else
+            _gaia_name_to_id(nm, cache_dir, force_refetch, get_http, false)
+        end
+    elseif ra_deg !== nothing && dec_deg !== nothing
+        ra, dec = Float64(ra_deg), Float64(dec_deg)
+        (isfinite(ra) && isfinite(dec) && 0 <= ra < 360 && -90 <= dec <= 90) ||
+            error("2MASS coordinates require 0 <= ra_deg < 360 and -90 <= dec_deg <= 90")
+        key = bytes2hex(sha1("icrs2016=$ra,$dec"))[1:16]
+        path = joinpath(cache_dir, "coords_$(key).json")
+        if isfile(path) && !force_refetch
+            Int(JSON3.read(read(path, String))[:source_id])
+        else
+            q = "SELECT TOP 2 source_id FROM gaiadr3.gaia_source WHERE " *
+                "1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', $ra, $dec, $(1/3600)))"
+            rows = _tap_rows(get_http(GAIA_TAP_URL, q))
+            length(rows) == 1 || error("coordinates have no unique Gaia DR3 match within 1 arcsec")
+            id = _parse_gaia_id(only(rows)[1])
+            write(path, JSON3.write((; source_id=id, ra_deg=ra, dec_deg=dec)))
+            id
+        end
+    else
+        error("target identity missing; supply gaia_id, name, hip_id or ra_deg/dec_deg")
+    end
+    path = joinpath(cache_dir, "tmass_dr3_$(sid).json")
+    result(d) = (; source_id=Int(d[:source_id]), designation=String(d[:designation]),
+        J_mag=d[:J_mag] === nothing ? nothing : Float64(d[:J_mag]),
+        K_mag=d[:K_mag] === nothing ? nothing : Float64(d[:K_mag]))
+    if isfile(path) && !force_refetch
+        return result(JSON3.read(read(path, String)))
+    end
+    q = "SELECT x.source_id, t.designation, t.j_m, t.ks_m, t.j_msigcom, t.ks_msigcom " *
+        "FROM gaiadr3.tmass_psc_xsc_best_neighbour AS x " *
+        "JOIN gaiadr3.tmass_psc_xsc_join AS j " *
+        "ON x.clean_tmass_psc_xsc_oid = j.clean_tmass_psc_xsc_oid " *
+        "JOIN gaiadr1.tmass_original_valid AS t ON j.original_psc_source_id = t.designation " *
+        "WHERE x.source_id = $sid"
+    rows = _tap_rows(get_http(GAIA_TAP_URL, q))
+    length(rows) == 1 || error("Gaia DR3 $sid has no unique 2MASS point-source match")
+    r = only(rows)
+    length(r) == 6 && _parse_gaia_id(r[1]) == sid || error("invalid 2MASS response")
+    # A null uncertainty marks an upper limit, not a measured magnitude.
+    mag(v, e) = v isa Real && isfinite(v) && e isa Real && isfinite(e) && e > 0 ? Float64(v) : nothing
+    p = (; source_id=sid, designation=String(r[2]),
+          J_mag=mag(r[3], r[5]), K_mag=mag(r[4], r[6]))
+    write(path, JSON3.write(p))
+    return p
+end
+
+function _resolve_metric_photometry(J_mag, K_mag; gaia_id=nothing, name=nothing,
+                                    hip_id=nothing, ra_deg=nothing, dec_deg=nothing,
+                                    data=nothing, specs=(), kw...)
+    provenance = Dict{String,Any}()
+    for (key, value) in (("J_mag", J_mag), ("K_mag", K_mag))
+        value === nothing || (provenance[key] = Dict("value"=>value, "source"=>"user"))
+    end
+    if J_mag === nothing || K_mag === nothing
+        try
+            # Inference and its conversions are optional too. Keep them in
+            # the same fail-soft boundary as network/cache access, and never
+            # inspect optional target metadata when both bands are supplied.
+            identity = _metric_identity(; gaia_id, name, hip_id, ra_deg, dec_deg, data, specs)
+            p = fetch_2mass_photometry(; identity..., kw...)
+            for (key, band, value) in (("J_mag", "J", p.J_mag), ("K_mag", "Ks", p.K_mag))
+                if !haskey(provenance, key) && value !== nothing
+                    provenance[key] = Dict("value"=>value, "source"=>"2MASS", "band"=>band,
+                        "source_id"=>p.source_id, "designation"=>p.designation)
+                end
+            end
+            all(k -> haskey(provenance, k), ("J_mag", "K_mag")) ||
+                error("2MASS has no measured magnitude in a required band")
+        catch err
+            err isa InterruptException && rethrow()
+            reason = sprint(showerror, err)
+            provenance["lookup_error"] = reason
+            @warn "TSM/ESM: 2MASS photometry unavailable; skipping metrics with missing magnitudes. Supply star.J_mag / star.K_mag to override. $reason"
+        end
+    end
+    value(key) = haskey(provenance, key) ? Float64(provenance[key]["value"]) : nothing
+    return (; J_mag=value("J_mag"), K_mag=value("K_mag"), provenance)
+end
+
+function _metric_identity(; gaia_id=nothing, name=nothing, hip_id=nothing,
+                           ra_deg=nothing, dec_deg=nothing, data=nothing, specs=())
+    # Reuse a target identity already carried by astrometric catalogue data.
+    if gaia_id === nothing && name === nothing && hip_id === nothing &&
+       ra_deg === nothing && dec_deg === nothing && data !== nothing
+        for key in (:hgca, :g23h)
+            d = hasproperty(data, key) ? getproperty(data, key) : nothing
+            if d !== nothing && hasproperty(d, :hip_id) && d.hip_id > 0
+                hip_id = d.hip_id
+                break
+            end
+        end
+    end
+    # Raw catalogue references carry identifiers that the parsed scan arrays
+    # intentionally do not. These are photometry fallbacks only: inferred
+    # identities must not start selecting a different parallax prior.
+    if gaia_id === nothing && name === nothing && hip_id === nothing &&
+       ra_deg === nothing && dec_deg === nothing
+        ids, hips, coords = Set{Int}(), Set{Int}(), Set{Tuple{Float64,Float64}}()
+        function visit(x)
+            if x isa AbstractVector || x isa Tuple
+                foreach(visit, x)
+            elseif x isa AbstractDict
+                id = _get(x, :dr3_source_id; default=nothing)
+                id === nothing || push!(ids, _parse_gaia_id(id))
+                h = _get(x, :hip_id; default=_get(x, :hip; default=nothing))
+                h === nothing || push!(hips, Int(h))
+                ra, dec = _get(x, :ra_deg), _get(x, :dec_deg)
+                (ra === nothing || dec === nothing) || push!(coords, (Float64(ra), Float64(dec)))
+                for key in (:gaia_dr4, :iad, :hgca, :g23h, :gost, :hip_scans)
+                    visit(_get(x, key; default=nothing))
+                end
+            end
+        end
+        visit(specs)
+        # Never choose one arbitrarily from conflicting catalogue references.
+        if length(ids) == 1
+            gaia_id = only(ids)
+        elseif isempty(ids) && length(hips) == 1
+            hip_id = only(hips)
+        elseif isempty(ids) && isempty(hips) && length(coords) == 1
+            ra_deg, dec_deg = only(coords)
+        end
+    end
+    return (; gaia_id, name, hip_id, ra_deg, dec_deg)
+end
+
 """
     load_tess_lc(csv_path; trim_window=nothing) -> NamedTuple
 

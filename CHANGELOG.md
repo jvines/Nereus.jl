@@ -5,6 +5,11 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Added (derived parameters)
+
+- **TSM and ESM by default.** Missing stellar J / Ks magnitudes are fetched from the Gaia DR3–2MASS crossmatch and cached; user values take precedence per band. Identify the target by Gaia DR3 ID, HIP, name or coordinates. `photometry_offline = true` uses cached data only. Lookup failure warns once and leaves unavailable metrics out of the result. Science tables and JSON record dimensionless metrics and per-band provenance in `run_info.photometry`.
+- **Kempton temperature convention.** TSM and ESM use zero-albedo, full-redistribution equilibrium temperatures independently of the reported `Teq` albedo. ESM uses `T_day = 1.10 Teq` and the 7.5 μm Planck ratio. The last TSM factor, 1.15, is extended above 10 Earth radii. Published reference values and radius-bin boundaries are covered by regression tests.
+
 ### Fixed (samplers)
 
 - **Parallel-tempering draw finalisation uses one output array.** `pt_emcee`, `transdim_pt_emcee` and
