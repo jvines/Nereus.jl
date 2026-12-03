@@ -936,8 +936,11 @@ const ASTROM_PHASEFOLD_N_DRAWS = 2500
 Two-panel joint diagnostic for an RV+astrometry fit:
 
   Top: RV phase-folded on planet `planet_idx`'s period (other planets
-       and per-instrument γ subtracted), with the posterior median
-       Keplerian curve and an `n_draws` posterior fan.
+       and per-instrument γ subtracted), with the max-lp Keplerian the
+       points are de-trended with and the 1/2/3σ bands of `n_draws`
+       credible draws, both as `plot_rv_phasefold` draws them
+       (`_fold_band`), with phase 0 at inferior conjunction (periastron
+       dotted).
 
   Bottom: Sky-plane companion track over one orbital period, colour-
        coded by orbital phase (0–1, NEREUS_CMAP). Each RV epoch
@@ -993,12 +996,23 @@ function plot_rv_astrom_phasefold(chains, params, data;
                        aspect = DataAspect())
         _flip_xaxis!(ax_sky)
 
-        # Reference theta = max-lp draw (EMPEROR best-fit) among the draws in
-        # which this companion exists, with its trans-dim active set: a real
-        # smooth model ON the posterior ridge (see `_planet_draw`).
-        drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
-        drawn === nothing && return Figure()
-        theta_med, active_idx = drawn
+        # Reference theta and band draws, the same as plot_rv_phasefold's
+        # (`_fold_reference`): the max-lp draw of the credible draws of the
+        # winning model, which de-trends the data and is the line, so the two
+        # RV folds of one model draw the same curve and band. A companion that
+        # is not live in the winning model of a trans-dim chain falls back to
+        # the max-lp draw among the draws in which it exists (`_planet_draw`).
+        ref = _fold_reference(chains, params, planet_idx; credmass = credmass)
+        if ref !== nothing && (ref[1].td === nothing || planet_idx in planet_indices(ref[1]))
+            theta_med, band_idx = ref
+        else
+            drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
+            drawn === nothing && return Figure()
+            theta_med, present = drawn
+            band_idx = _sorted_intersect(present,
+                           _credible_region_pool(chains, params, planet_idx; credmass = credmass))
+            isempty(band_idx) && (band_idx = present)
+        end
         P_med = _orbit_period_days(theta_med, planet_idx)
         if !(isfinite(P_med) && P_med > 0)
             @warn "Best-fit period not finite; aborting joint phase-fold"
@@ -1010,6 +1024,11 @@ function plot_rv_astrom_phasefold(chains, params, data;
         time_kind = params.config.parametrization.time
         tp_med = anchor_to_tp(time_kind, t_anc, P_med, e_med, ω_med, data.t_ref,
                               params.config.parametrization.t_ref_c)
+        # Phase 0 = inferior conjunction of the reference orbit, as in
+        # plot_rv_phasefold, so the RV panels of the two folds are the same in
+        # phase, band and line. (Periastron was the origin here: the two folds
+        # of one fit sat up to half a cycle apart and read as mirrored.)
+        tc_med = _fold_epoch(theta_med, data, planet_idx)
 
         # ---- TOP: RV phase fold ----------------------------------
         # Data de-trend (other planets + γ + trend) and the black curve
@@ -1027,60 +1046,33 @@ function plot_rv_astrom_phasefold(chains, params, data;
                 channel_gp_mean_at(theta_med, residuals_full,
                                     data.rv_err .^ 2,
                                     data.t_rv, data.t_rv,
-                                    data.rv_inst, :rv)
+                                    data.rv_inst, :rv; data = data)
             catch err
                 @warn "GP cleaning failed in astrom phasefold" exception=err
                 nothing
             end
             gp_at_data !== nothing && (rv_folded = rv_folded .- gp_at_data)
         end
-        # Phase fold on tp so phase=0 = periastron (consistent with
-        # bottom panel's colour key).
-        # x axis runs [-0.5, 0.5] with periastron CENTRED at 0. `phases_rv01`
-        # keeps the original [0,1) phase for the colour mapping, which is shared
-        # with the sky panel's colour key (0 = periastron) — only the RV panel's
-        # horizontal placement is re-centred.
-        phases_rv01 = mod.((data.t_rv .- tp_med) ./ P_med, 1.0)
-        phases_rv   = mod.(phases_rv01 .+ 0.5, 1.0) .- 0.5
+        # x axis runs [-0.5, 0.5] with conjunction at 0, the points placed as
+        # plot_rv_phasefold places them (`phase_fold`). `phases_rv01` is the
+        # same phase in [0, 1), for the colours shared with the sky panel's
+        # key (0 = conjunction).
+        phases_rv   = phase_fold(data.t_rv, P_med, tc_med)
+        phases_rv01 = mod.(phases_rv, 1.0)
 
-        # Posterior uncertainty: 1/2/3σ CI BANDS, identical in construction to
-        # plot_rv_phasefold, so the two RV folds of the same target agree.
-        #
-        # This used to be a spaghetti fan of `n_draws` individual lines. Two
-        # problems: (a) it disagreed visually with plot_rv_phasefold's bands for
-        # no reason, and (b) the draw pool came from `_top_lp_draw_pool`, which
-        # is a silent NO-OP on any chain without an `:lp` column (Pigeons PT
-        # chains have none) — so the fan quietly included the whole degenerate
-        # tail, and near-face-on draws with K→0 rendered as flat lines pinned at
-        # zero. `_credible_region_pool` is parameter-based and doesn't depend on
-        # `lp` existing.
+        # Posterior uncertainty: 1/2/3σ bands and the line, from the same code
+        # as plot_rv_phasefold's (`_fold_band`): the credible draws evaluated
+        # at the real times of the reference cycle centred on the data, with
+        # phase 0 at conjunction: the same as plot_rv_phasefold's. (A spaghetti fan from an lp window was here once:
+        # an lp window is a no-op on a chain with no `:lp`, and fake-tight on
+        # one with it.)
         ph_fine = collect(range(-0.5, 0.5; length = 800))
-        cred_idx = _credible_region_pool(chains, params, planet_idx;
-                                          credmass = credmass)
-        ci_band = nothing
-        band_idx = _sorted_intersect(active_idx, cred_idx)
-        isempty(band_idx) && (band_idx = collect(active_idx))
-        if !isempty(band_idx)
-            # The band samples `band_idx` (`pool`), passed as indices rather
-            # than copied out as a sub-chain of every column.
-            # PHASE ORIGIN. compute_ci_bands ignores fold_t0 and references
-            # every draw to ITS OWN inferior conjunction Tc (deliberately — λ is
-            # well determined where periastron is not). This panel, however,
-            # folds the data and the black model curve on PERIASTRON tp_med. Ask
-            # for the grid shifted by Δ = (Tc − Tp)/P so the returned band comes
-            # back on the panel's periastron axis; without this the band sits a
-            # constant ~Δ in phase away from the curve it is meant to bracket.
-            Δφ = (_planet_Tc(theta_med, data, planet_idx) - tp_med) / P_med
-            ci = compute_ci_bands(chains, params, data,
-                                   tp_med .+ ph_fine .* P_med;
-                                   planet = planet_idx, n_draws = n_draws,
-                                   pool = band_idx,
-                                   fold_phase = ph_fine .- Δφ, fold_t0 = tp_med)
-            ci_band = ci
-            band!(ax_rv, ph_fine, ci.lo3, ci.hi3; color = (NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
-            band!(ax_rv, ph_fine, ci.lo2, ci.hi2; color = (NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
-            band!(ax_rv, ph_fine, ci.lo1, ci.hi1; color = (NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
-        end
+        fb = _fold_band(chains, params, data, theta_med, planet_idx, band_idx, ph_fine;
+                        n_draws = n_draws)
+        ci_band = fb.band
+        band!(ax_rv, ph_fine, ci_band.lo3, ci_band.hi3; color = (NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
+        band!(ax_rv, ph_fine, ci_band.lo2, ci_band.hi2; color = (NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
+        band!(ax_rv, ph_fine, ci_band.lo1, ci_band.hi1; color = (NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
 
         inst_names = params.config.instruments.rv_names
         # SB2: the astrometric reflex pairs with the PRIMARY (star A) RV — show
@@ -1090,9 +1082,11 @@ function plot_rv_astrom_phasefold(chains, params, data;
         for (i, ins) in enumerate(inst_names)
             mask = (data.rv_inst .== i) .& sb2_pri
             count(mask) == 0 && continue
+            # Opaque, in the point's phase colour, under the marker.
             errorbars!(ax_rv, phases_rv[mask], rv_folded[mask],
                         data.rv_err[mask];
-                        color = (:gray, 0.3), linewidth = 1.0)
+                        color = phases_rv01[mask], colormap = NEREUS_CMAP,
+                        colorrange = (0.0, 1.0), linewidth = ERRBAR_LW)
             scatter!(ax_rv, phases_rv[mask], rv_folded[mask];
                       color = phases_rv01[mask],
                       colormap = NEREUS_CMAP,
@@ -1103,17 +1097,15 @@ function plot_rv_astrom_phasefold(chains, params, data;
                       label = _inst_display(ins))
         end
 
-        # Best-fit Keplerian curve (smooth, on-ridge by construction)
-        t_fine = tp_med .+ ph_fine .* P_med
-        model_fine = compute_rv_model_planet(theta_med, data, t_fine,
-                                               planet_idx)
-        # The line is the pointwise median of the draws the band is made of, on
-        # the same phase grid and frame (periastron), so it is inside and
-        # centred in the band; the max-lp curve only when there is no band. The
-        # data above are folded on the max-lp orbit.
-        line_fine = ci_band === nothing ? model_fine : ci_band.median
+        # The line: the reference (max-lp) model the points are de-trended
+        # with, on the band's times (`_fold_band`).
+        line_fine = fb.line
         lines!(ax_rv, ph_fine, line_fine;
                 color = :black, linewidth = 2.5)
+        # Periastron of the reference orbit: a dotted tick, not the origin.
+        ph_peri = only(phase_fold([tp_med], P_med, tc_med))
+        vlines!(ax_rv, [ph_peri]; color = (:black, 0.5), linestyle = :dot,
+                linewidth = 1.5, label = "periastron")
 
         xlims!(ax_rv, -0.5, 0.5)
         # Y-frame: the points of the instruments that set the limits (not the
@@ -1124,8 +1116,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             yk = _ylim_keep_inst(data.rv_inst, params; ylim_instruments, ylim_exclude) .&
                  (_is_sb2_data(data) ? (data.rv_comp .== 1) : trues(length(data.t_rv)))
             vals = rv_folded[yk]; errs = data.rv_err[yk]
-            extra = ci_band === nothing ? line_fine :
-                    vcat(line_fine, _band_extra(vals, errs, line_fine, ci_band))
+            extra = vcat(line_fine, _band_extra(vals, errs, line_fine, ci_band))
             lo = filter(isfinite, vcat(vals .- errs, extra))
             hi = filter(isfinite, vcat(vals .+ errs, extra))
             if !isempty(lo) && maximum(hi) > minimum(lo)
@@ -1136,11 +1127,9 @@ function plot_rv_astrom_phasefold(chains, params, data;
         # Per-instrument legend for the RV panel (marker shapes are the only
         # way to tell instruments apart; the figure-level legend below only
         # carries the sky-panel entries).
-        # Upper-LEFT. The fold is periastron-referenced, so the curve climbs out
-        # of its minimum at phase 0 and the top-left corner is the one region
-        # both the model and the data reliably avoid. :rb put the legend on top
-        # of the phase≈0.95 data cluster and clipped its text at the axis edge.
-        length(inst_names) > 0 && axislegend(ax_rv; merge = true, position = :lt,
+        # In the emptiest corner of the fold, as plot_rv_phasefold places it.
+        length(inst_names) > 0 && axislegend(ax_rv; merge = true,
+                                              position = _best_legend_corner(phases_rv, rv_folded),
                                               framevisible = false,
                                               labelsize = 12)
 
@@ -1157,7 +1146,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
             # Colour-coded orbit track (sample at fine phase grid).
             n_track = 600
             ph_track = collect(range(0.0, 1.0; length = n_track))
-            t_track = tp_med .+ ph_track .* P_med
+            t_track = tc_med .+ ph_track .* P_med
             Δra_t  = Vector{Float64}(undef, n_track)
             Δdec_t = Vector{Float64}(undef, n_track)
             @inbounds for (j, t) in enumerate(t_track)
@@ -1225,7 +1214,7 @@ function plot_rv_astrom_phasefold(chains, params, data;
         Colorbar(fig[1:2, 2];
                   colormap = NEREUS_CMAP,
                   limits = (0.0, 1.0),
-                  label = "Orbital phase (0 = periastron)",
+                  label = "Orbital phase (0 = conjunction)",
                   labelsize = 18, ticklabelsize = 14)
 
         Legend(fig[3, 1:2], ax_sky;

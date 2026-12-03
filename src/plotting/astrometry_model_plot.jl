@@ -476,8 +476,8 @@ end
 Companion `planet_idx` of an RV + epoch-astrometry fit in one figure.
 
   Top: the RV phase fold of [`plot_rv_phasefold`](@ref), drawn by it -- other
-       signals subtracted, the 1/2/3σ bands and median of `n_draws` posterior
-       draws, residuals below. `color_by = :instrument` (default) gives every
+       signals subtracted, the 1/2/3σ bands of `n_draws` posterior draws and
+       the max-lp model, residuals below. `color_by = :instrument` (default) gives every
        instrument its pastel `cool` colour and a legend entry; `color_by = :bjd`
        colours the points by BJD on the `cool` colormap, with a colorbar.
 

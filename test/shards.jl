@@ -268,6 +268,7 @@ const TEST_UNITS = [
     (name = "test_plot_corners_split.jl", seconds = 33, files = ["test_plot_corners_split.jl"]),
     (name = "test_font_probe.jl", seconds = 0, files = ["test_font_probe.jl"]),
     (name = "test_rv_fold_ylims.jl", seconds = 14, files = ["test_rv_fold_ylims.jl"]),
+    (name = "test_rv_fold_band.jl", seconds = 40, files = ["test_rv_fold_band.jl"]),
     (name = "test_periodogram_plot_limits.jl", seconds = 1, files = ["test_periodogram_plot_limits.jl"]),
     (name = "test_rv_timeseries_plot.jl", seconds = 7, files = ["test_rv_timeseries_plot.jl"]),
     (name = "test_rv_ylim_exclude.jl", seconds = 20, files = ["test_rv_ylim_exclude.jl"]),

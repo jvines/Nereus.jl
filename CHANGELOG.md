@@ -3,6 +3,28 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+### Fixed (plots)
+
+- **The RV phase folds draw the model the data are fitted with, and the spread of the posterior's predictions of the
+  points as plotted.** `plot_rv_phasefold` and the RV panel of `plot_rv_astrom_phasefold` (and so
+  `rv_phasefold_astrom_sky`) draw as the line the max-lp model the points are de-trended with and the residuals are
+  computed against (it was the pointwise median of the draws, which is no model). The band evaluates every draw at the
+  real times of the orbital cycle centred on the data (it re-folded each draw on its own conjunction and period), and
+  shifts each draw's planet curve by its own γ, trend and other-signal differences from the reference at the points
+  near each phase: those are what the plotted points are relative to. The planet curve alone traded against the
+  instrument offsets: for a long-period eccentric companion (HD 205577) it spread by ~200 m/s at the data while the
+  predictions of the points spread by 5-20 m/s. The astrometric fold took its band from an lp window instead
+  (fake-tight). Both folds now use the same reference draw and band draws (the credible region of the winning model).
+- **`plot_rv_astrom_phasefold` puts phase 0 at inferior conjunction**, as `plot_rv_phasefold` does, not at periastron:
+  the RV panels of the two are the same in phase, band and line. Periastron is a dotted line on the RV panel; the sky
+  panel's colours and colorbar are the phase from conjunction (`Orbital phase (0 = conjunction)`).
+- **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD or
+  phase colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase
+  folds (data and residuals), the astrometric RV fold, the activity-GP decomposition (both panels; the top one had
+  none), the posterior-predictive residuals and the RV-activity correlations. They were 15-30% grey and invisible.
+
 ## 0.9.18
 
 ### Changed (Gaia DR4)

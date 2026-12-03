@@ -1,6 +1,7 @@
 # Plotting utilities: phase folding, CI computation, binning, model evaluation.
 
 using Statistics: mean, median, median!, std, quantile, quantile!
+using LinearAlgebra: mul!
 import CodecZlib                  # `_save_png`'s image data
 
 """
@@ -1209,6 +1210,180 @@ function _credible_region_pool(chains, params, planet::Int; credmass::Real=0.95)
     return isempty(pool) ? collect(1:n_flat) : pool
 end
 
+"""
+    _fold_band_pool(chains, params, planet; credmass = 0.85) -> (pool, td_state)
+
+The posterior draws behind the bands of every RV phase fold of `planet`
+(`plot_rv_phasefold` and the RV panel of `plot_rv_astrom_phasefold`), so the
+two folds of the same model draw the same bands. For a trans-dimensional chain:
+the draws of the winning model and noise configuration (`winning_config_idx`);
+otherwise every draw. Then the joint credible region of this planet's orbit
+(`_credible_region_pool`); if that leaves nothing, the winners. `pool` is empty
+only when no draw has the modal planet count. `td_state` is `nothing` for a
+fixed-dimension chain.
+"""
+function _fold_band_pool(chains, params, planet::Int; credmass::Real = 0.85)
+    td_state = nothing
+    if :n_planets in Set(names(chains, :parameters))
+        np_all = _draws(chains, :n_planets)
+        modal_np = _mode_int_local(np_all)
+        active = findall(np_all .== modal_np)
+        isempty(active) && return Int[], nothing
+        td_state = winning_td_state(chains, params, active, modal_np)
+        active = winning_config_idx(chains, params, active, td_state)
+    else
+        active = collect(1:_n_flat_draws(chains))
+    end
+    cut = _sorted_intersect(active, _credible_region_pool(chains, params, planet; credmass = credmass))
+    return (isempty(cut) ? active : cut), td_state
+end
+
+"""
+    _fold_reference(chains, params, planet; credmass = 0.85) -> (theta, pool) or nothing
+
+The reference model of every RV phase fold of `planet` and the draws behind its
+band: `pool` from `_fold_band_pool`, and `theta` its max-lp draw
+(`set_theta_best_lp!`; the medians of the pool on a chain with no `:lp`) with
+that draw's trans-dim active set. The data are de-trended with `theta`, the
+residuals are computed against it and the fold's line is its curve, so the line
+is the model the points and residuals refer to. `nothing` when no draw has the
+modal planet count.
+"""
+function _fold_reference(chains, params, planet::Int; credmass::Real = 0.85)
+    pool, td_state = _fold_band_pool(chains, params, planet; credmass = credmass)
+    isempty(pool) && return nothing
+    theta = td_state === nothing ? Theta{Float64}(params) : Theta{Float64}(params; td = td_state)
+    set_theta_best_lp!(theta, chains, params, pool)
+    return theta, pool
+end
+
+"""
+    _fold_epoch(theta, data, planet) -> t0
+
+The epoch of phase 0 of every RV fold of `planet` on the orbit of `theta`: the
+inferior conjunction nearest the error-weighted mean epoch of the RV data.
+Conjunction, not periastron: it is set by the constrained phase λ = Mo + ω,
+periastron by ω alone, ill-determined at low or moderate e. The data fold to
+the same phases from any conjunction or periastron of the orbit; the band is
+evaluated in the cycle centred on this one (`_fold_band`), the cycle the data
+constrain.
+"""
+function _fold_epoch(theta, data, planet::Int)
+    P = planet_P(theta, planet)
+    t0 = _planet_Tc(theta, data, planet)
+    wt = [isfinite(s) && s > 0 ? 1 / s^2 : 0.0 for s in data.rv_err]
+    (sum(wt) > 0 && isfinite(P) && P > 0) || return Float64(t0)
+    tm = sum(wt .* data.t_rv) / sum(wt)
+    return Float64(t0 + round((tm - t0) / P) * P)
+end
+
+# Phase width of the kernel that carries a draw's offsets at the data to the
+# phases between them (`_fold_band`).
+const _FOLD_OFFSET_KERNEL = 0.03
+
+"""
+    _fold_band(chains, params, data, theta, planet, pool, ph; n_draws)
+      -> (; t0, P, t, band, line)
+
+The 1/2/3σ band and the line of an RV phase fold of `planet`, on the phases `ph`
+of the reference orbit `theta` (`_fold_reference`) from its conjunction `t0`
+(`_fold_epoch`). `line` is the curve of `theta`, the model the folded points
+are de-trended with and the residuals are computed against.
+
+The band is the spread of the posterior's predictions of the points AS
+PLOTTED. A point is drawn as its RV minus the reference's γ, trend and other
+signals, at its phase of the reference orbit; a draw predicts it as its own
+planet curve at the point's time plus the difference of its own γ, trend and
+other signals from the reference's. The draw's curve in the drawn cycle
+(below) at the point's phase differs from that prediction by `o_dj`: by the
+offsets, and, for a point in another cycle, by how far the draw's orbit has
+drifted from the reference's between the two. The planet curve alone is no
+prediction of the points: with partial phase coverage the
+Keplerian and the γ of each instrument trade off, and for a long-period
+eccentric companion (HD 205577) the planet curves of the credible draws spread
+by ~200 m/s at the data while their predictions of the points spread by
+5-20 m/s. One offset per draw does not fix it, since each instrument's γ moves
+differently, nor does it reach points two cycles away when the period is
+broad. So each draw's curve at phase φ is shifted by the weighted mean of
+its `o_dj` at the points near φ (Gaussian kernel of width
+`_FOLD_OFFSET_KERNEL` in phase, weights 1/σ²; far from every point the nearest
+points' offsets).
+
+Every draw is evaluated at the same real times `t = t0 + ph·P`, `P` the
+reference period, in the orbital cycle centred on the data -- not re-folded on
+its own conjunction and period, which compares the draws at a common phase of
+their own orbits rather than where the data are, while the data are folded
+once, on the reference orbit.
+
+`plot_rv_phasefold` and `plot_rv_astrom_phasefold` both draw this and fold the
+data on `t0` and `P`, so the RV panels of the two are the same in phase, band
+and line. `n_draws` draws are taken at random from `pool` (those with a finite
+`:lp` in which `planet` exists, `_given_band_pool`); a draw with a non-finite
+point is left out.
+"""
+function _fold_band(chains, params, data, theta, planet::Int, pool, ph::AbstractVector;
+                    n_draws::Int)
+    P = Float64(planet_P(theta, planet))
+    t0 = _fold_epoch(theta, data, planet)
+    t = t0 .+ ph .* P
+    line = compute_rv_model_planet(theta, data, t, planet)
+    ng = length(t)
+    pool = _given_band_pool(chains, params, planet, pool)
+    isempty(pool) && return (; t0, P, t, band = _nan_bands(ng), line)
+
+    # The points a draw's offsets are read at: finite, positive errors; for an
+    # SB2 the primary's lines only (the planet is in the primary's).
+    use = [isfinite(data.rv[j]) && isfinite(data.rv_err[j]) && data.rv_err[j] > 0
+           for j in eachindex(data.t_rv)]
+    _is_sb2_data(data) && (use .&= data.rv_comp .== 1)
+    jd = findall(use)
+    nuis_ref = rv_predictions(theta, data)[1] .- compute_rv_model_planet(theta, data, data.t_rv, planet)
+    # Kernel weights, grid point x point, each row normalised; and each point's
+    # time in the drawn cycle, `t0 + φ·P`.
+    Kn = zeros(ng, length(jd))
+    φd = phase_fold(data.t_rv[jd], P, t0)
+    tc_d = t0 .+ φd .* P
+    if !isempty(jd)
+        w = 1 ./ data.rv_err[jd] .^ 2
+        h = _FOLD_OFFSET_KERNEL
+        for g in 1:ng
+            d2 = [(mod(ph[g] - φd[k] + 0.5, 1.0) - 0.5)^2 for k in eachindex(φd)]
+            d2min = minimum(d2)
+            @inbounds for k in eachindex(φd)
+                Kn[g, k] = w[k] * exp(-0.5 * (d2[k] - d2min) / h^2)
+            end
+            Kn[g, :] ./= sum(view(Kn, g, :))
+        end
+    end
+
+    draw_idx = pool[rand(1:length(pool), min(n_draws, length(pool)))]
+    tdc  = _td_cols(chains, params)
+    cols = _chain_cols(chains, params)
+    models = Matrix{Float64}(undef, length(draw_idx), ng)
+    o = Vector{Float64}(undef, length(jd))
+    δ = Vector{Float64}(undef, ng)
+    n_ok = 0
+    for idx in draw_idx
+        θd = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
+        m = compute_rv_model_planet(θd, data, t, planet)
+        if !isempty(jd)
+            pa = rv_predictions(θd, data)[1]
+            md = compute_rv_model_planet(θd, data, tc_d, planet)
+            @inbounds for (k, j) in enumerate(jd)
+                o[k] = pa[j] - md[k] - nuis_ref[j]
+            end
+            all(isfinite, o) || continue
+            mul!(δ, Kn, o)
+            m .+= δ
+        end
+        all(isfinite, m) || continue
+        n_ok += 1
+        models[n_ok, :] = m
+    end
+    band = n_ok == 0 ? _nan_bands(ng) : _band_quantiles(models, n_ok)
+    return (; t0, P, t, band, line)
+end
+
 # `f` of the phase anchor `c`, into `out`: `c` itself in radians (Mo, phic), or
 # 2π c / P for a time anchor (Tp, `P` given).
 function _phase_trig!(out, f, c, P)
@@ -1379,7 +1554,12 @@ function compute_ci_bands(chains, params, data, t_grid;
     # lets draws whose period differs from the reference complete ≠1 cycle over
     # the window → the per-draw curves decohere → kinky median + frayed band
     # whenever the period posterior is broad. Requires planet !== nothing.
-    fold = fold_phase !== nothing && planet !== nothing
+    # The RV phase folds do NOT use it: a draw folded on its own orbit is
+    # compared to the others at a common phase, not where the data are, and
+    # for a broad period that band is many times the spread of the models at
+    # the data. They evaluate every draw at the real times of the cycle
+    # centred on the data instead (`_fold_band`).
+    fold =fold_phase !== nothing && planet !== nothing
     n_grid = fold ? length(fold_phase) : length(t_grid)
 
     # One grid and one curve, reused by every draw: per draw they were three
