@@ -104,7 +104,7 @@ function _ppc_residual_axis!(fig, row::Int,
         any(mask) || continue
         col = inst_color(ii, n_inst)
         errorbars!(ax, t[mask], resid[mask], sigma[mask];
-                    color = col, whiskerwidth = 0)
+                    color = col, linewidth = ERRBAR_LW)
         scatter!(ax, t[mask], resid[mask];
                   color = col, marker = inst_marker(ii),
                   markersize = 7, strokewidth = 0.4,
