@@ -5,6 +5,12 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Fixed (plots)
+
+- **Multi-walker PDF traces use one raster per figure.** With `output.save_pdf = true`, each walker allocated
+  a separate axis-sized bitmap during PDF export, exhausting memory on large ensembles. Every walker is still
+  drawn, thinned to at most 1500 points, with the same opacity and line width; PNG traces are unchanged.
+
 ### Removed
 
 - **`omega_p_deg`** is no longer reported. It was the companion's argument of periastron, `omega_deg` + 180°, so it

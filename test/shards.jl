@@ -291,9 +291,10 @@ const TEST_UNITS = [
     (name = "test_activity_phase.jl", seconds = 40, files = ["test_activity_phase.jl"]),
     (name = "test_plot_trace_thinning.jl", seconds = 2, files = ["test_plot_trace_thinning.jl"]),
     (name = "test_plot_posteriors_thinning.jl", seconds = 3, files = ["test_plot_posteriors_thinning.jl"]),
-    # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws.
-    # Measured locally (arm64), on its own in a fresh process.
-    (name = "test_plot_memory.jl", seconds = 111, files = ["test_plot_memory.jl"]),
+    # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws,
+    # plus 200-walker PNG + PDF traces at 2.1M draws. The original 111 s was
+    # measured locally (arm64); allow 30 s for the added trace regression.
+    (name = "test_plot_memory.jl", seconds = 141, files = ["test_plot_memory.jl"]),
     (name = "test_plot_precompile_workload.jl", seconds = 26, files = ["test_plot_precompile_workload.jl"]),
     (name = "test_fit_precompile_workload.jl", seconds = 15, files = ["test_fit_precompile_workload.jl"]),
     (name = "test_nonfinite_draws.jl", seconds = 25, files = ["test_nonfinite_draws.jl"]),
