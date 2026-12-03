@@ -1,7 +1,6 @@
 # Plotting utilities: phase folding, CI computation, binning, model evaluation.
 
 using Statistics: mean, median, median!, std, quantile, quantile!
-using LinearAlgebra: mul!
 import CodecZlib                  # `_save_png`'s image data
 
 """
@@ -1214,8 +1213,7 @@ end
     _fold_band_pool(chains, params, planet; credmass = 0.85) -> (pool, td_state)
 
 The posterior draws behind the bands of every RV phase fold of `planet`
-(`plot_rv_phasefold` and the RV panel of `plot_rv_astrom_phasefold`), so the
-two folds of the same model draw the same bands. For a trans-dimensional chain:
+(`plot_rv_phasefold`). For a trans-dimensional chain:
 the draws of the winning model and noise configuration (`winning_config_idx`);
 otherwise every draw. Then the joint credible region of this planet's orbit
 (`_credible_region_pool`); if that leaves nothing, the winners. `pool` is empty
@@ -1277,49 +1275,24 @@ function _fold_epoch(theta, data, planet::Int)
     return Float64(t0 + round((tm - t0) / P) * P)
 end
 
-# Phase width of the kernel that carries a draw's offsets at the data to the
-# phases between them (`_fold_band`).
-const _FOLD_OFFSET_KERNEL = 0.03
-
 """
     _fold_band(chains, params, data, theta, planet, pool, ph; n_draws)
       -> (; t0, P, t, band, line)
 
-The 1/2/3σ band and the line of an RV phase fold of `planet`, on the phases `ph`
-of the reference orbit `theta` (`_fold_reference`) from its conjunction `t0`
-(`_fold_epoch`). `line` is the curve of `theta`, the model the folded points
-are de-trended with and the residuals are computed against.
+The 1/2/3σ band and the line of the RV phase fold of `planet`, on the fixed
+phase grid `ph` (conjunction = 0). `line` is the curve of the reference orbit
+`theta` (`_fold_reference`) at `t = t0 + ph·P`, `t0` its conjunction nearest
+the data (`_fold_epoch`): the model the folded points are de-trended with and
+the residuals are computed against.
 
-The band is the spread of the posterior's predictions of the points AS
-PLOTTED. A point is drawn as its RV minus the reference's γ, trend and other
-signals, at its phase of the reference orbit; a draw predicts it as its own
-planet curve at the point's time plus the difference of its own γ, trend and
-other signals from the reference's. The draw's curve in the drawn cycle
-(below) at the point's phase differs from that prediction by `o_dj`: by the
-offsets, and, for a point in another cycle, by how far the draw's orbit has
-drifted from the reference's between the two. The planet curve alone is no
-prediction of the points: with partial phase coverage the
-Keplerian and the γ of each instrument trade off, and for a long-period
-eccentric companion (HD 205577) the planet curves of the credible draws spread
-by ~200 m/s at the data while their predictions of the points spread by
-5-20 m/s. One offset per draw does not fix it, since each instrument's γ moves
-differently, nor does it reach points two cycles away when the period is
-broad. So each draw's curve at phase φ is shifted by the weighted mean of
-its `o_dj` at the points near φ (Gaussian kernel of width
-`_FOLD_OFFSET_KERNEL` in phase, weights 1/σ²; far from every point the nearest
-points' offsets).
-
-Every draw is evaluated at the same real times `t = t0 + ph·P`, `P` the
-reference period, in the orbital cycle centred on the data -- not re-folded on
-its own conjunction and period, which compares the draws at a common phase of
-their own orbits rather than where the data are, while the data are folded
-once, on the reference orbit.
-
-`plot_rv_phasefold` and `plot_rv_astrom_phasefold` both draw this and fold the
-data on `t0` and `P`, so the RV panels of the two are the same in phase, band
-and line. `n_draws` draws are taken at random from `pool` (those with a finite
-`:lp` in which `planet` exists, `_given_band_pool`); a draw with a non-finite
-point is left out.
+The band is the family of Keplerians of the posterior: each draw's own
+single-planet curve (other planets, trends, γ and activity out, as in the data
+fold) at `Tc_d + φ·P_d`, its own conjunction and period, for every φ of `ph`,
+and the percentiles across draws at each φ. Nothing is folded from a time grid,
+binned or interpolated in phase, so the band is as smooth as a Keplerian.
+`n_draws` draws are taken at random from `pool` (those with a finite `:lp` in
+which `planet` exists, `_given_band_pool`); a draw with a non-finite value is
+left out.
 """
 function _fold_band(chains, params, data, theta, planet::Int, pool, ph::AbstractVector;
                     n_draws::Int)
@@ -1330,52 +1303,19 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     ng = length(t)
     pool = _given_band_pool(chains, params, planet, pool)
     isempty(pool) && return (; t0, P, t, band = _nan_bands(ng), line)
-
-    # The points a draw's offsets are read at: finite, positive errors; for an
-    # SB2 the primary's lines only (the planet is in the primary's).
-    use = [isfinite(data.rv[j]) && isfinite(data.rv_err[j]) && data.rv_err[j] > 0
-           for j in eachindex(data.t_rv)]
-    _is_sb2_data(data) && (use .&= data.rv_comp .== 1)
-    jd = findall(use)
-    nuis_ref = rv_predictions(theta, data)[1] .- compute_rv_model_planet(theta, data, data.t_rv, planet)
-    # Kernel weights, grid point x point, each row normalised; and each point's
-    # time in the drawn cycle, `t0 + φ·P`.
-    Kn = zeros(ng, length(jd))
-    φd = phase_fold(data.t_rv[jd], P, t0)
-    tc_d = t0 .+ φd .* P
-    if !isempty(jd)
-        w = 1 ./ data.rv_err[jd] .^ 2
-        h = _FOLD_OFFSET_KERNEL
-        for g in 1:ng
-            d2 = [(mod(ph[g] - φd[k] + 0.5, 1.0) - 0.5)^2 for k in eachindex(φd)]
-            d2min = minimum(d2)
-            @inbounds for k in eachindex(φd)
-                Kn[g, k] = w[k] * exp(-0.5 * (d2[k] - d2min) / h^2)
-            end
-            Kn[g, :] ./= sum(view(Kn, g, :))
-        end
-    end
-
     draw_idx = pool[rand(1:length(pool), min(n_draws, length(pool)))]
     tdc  = _td_cols(chains, params)
     cols = _chain_cols(chains, params)
     models = Matrix{Float64}(undef, length(draw_idx), ng)
-    o = Vector{Float64}(undef, length(jd))
-    δ = Vector{Float64}(undef, ng)
+    td = similar(t)
     n_ok = 0
     for idx in draw_idx
         θd = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
-        m = compute_rv_model_planet(θd, data, t, planet)
-        if !isempty(jd)
-            pa = rv_predictions(θd, data)[1]
-            md = compute_rv_model_planet(θd, data, tc_d, planet)
-            @inbounds for (k, j) in enumerate(jd)
-                o[k] = pa[j] - md[k] - nuis_ref[j]
-            end
-            all(isfinite, o) || continue
-            mul!(δ, Kn, o)
-            m .+= δ
-        end
+        Pd = planet_P(θd, planet)
+        Tcd = _planet_Tc(θd, data, planet)
+        (isfinite(Pd) && Pd > 0 && isfinite(Tcd)) || continue
+        @. td = Tcd + ph * Pd
+        m = compute_rv_model_planet(θd, data, td, planet)
         all(isfinite, m) || continue
         n_ok += 1
         models[n_ok, :] = m
