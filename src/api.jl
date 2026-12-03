@@ -1795,6 +1795,9 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
     # the chains returned. MAP has no chains and nothing to re-chart. The
     # window the engine sampled in is kept for fit_health (see run_job).
     sampled_windows = circular_windows(target.params)
+    # pt_emcee's circular wrap crosses the seams it sampled in (see run_job).
+    spec_name == "pt_emcee" && Float64(get(spec_opts, "circular_wrap", 0.1)) > 0 &&
+        (sampled_windows = _drop_wrapped_windows(sampled_windows, target.params))
     chains isa MCMCChains.Chains &&
         recenter_circular!(chains, target.params; transforms = (target.transform,))
     summary = Dict{String,Any}(

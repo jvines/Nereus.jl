@@ -128,6 +128,13 @@ function run_job(cfg::AbstractDict)
         # The window the engine SAMPLED in is kept for fit_health: a seam the
         # engine could not cross only shows in that chart.
         sampled_windows = circular_windows(params)
+        # An engine that wraps full-circle angles around the circle during the
+        # recorded run (pt_emcee's `circular_wrap`, src/samplers/circular_wrap.jl)
+        # crossed every seam it sampled in, so a pile-up there is not a
+        # truncation: those angles are checked in the reporting window, whose
+        # seam recenter_circular! put in the emptiest arc of the draws.
+        _wraps_circular(cfg) &&
+            (sampled_windows = _drop_wrapped_windows(sampled_windows, params))
         chains isa MCMCChains.Chains &&
             recenter_circular!(chains, params; transforms = (target.transform,))
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
@@ -301,6 +308,23 @@ const _WALKER_ENSEMBLES = Dict{String, Tuple{Int, Bool}}(
 const _COUPLED_ENGINES = union(Set(keys(_WALKER_ENSEMBLES)), Set(("pa", "smc")))
 
 _is_coupled_population(cfg) = _job_sampler_name(cfg) in _COUPLED_ENGINES
+
+# Whether the job's engine runs the circular wrap (pt_emcee, `circular_wrap` > 0,
+# on by default; src/samplers/circular_wrap.jl).
+function _wraps_circular(cfg)
+    _job_sampler_name(cfg) == "pt_emcee" || return false
+    s = _get(cfg, :sampler; default = Dict())
+    kw = s isa AbstractDict ? _get(s, :kwargs; default = Dict()) : nothing
+    p = kw === nothing ? 0.1 : _get(kw, :circular_wrap; default = 0.1)
+    return Float64(p) > 0
+end
+
+# `sampled_windows` without the angles the circular wrap acts on.
+function _drop_wrapped_windows(windows, params::Params)
+    windows === nothing && return nothing
+    names = Set(params.layout.unfrozen_names[d] for d in circular_wraps(params))
+    return Dict(k => v for (k, v) in windows if !(String(k) in names))
+end
 
 # Effective walker count for the active-conditional convergence gate and the
 # per-walker trace plots: the sampler's own max(n_walkers, 2·n_dim + 2), rounded
