@@ -24,6 +24,12 @@ git history (`git log --first-parent develop`).
   phase colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase
   folds (data and residuals), the astrometric RV fold, the activity-GP decomposition (both panels; the top one had
   none), the posterior-predictive residuals and the RV-activity correlations. They were 15-30% grey and invisible.
+- **`rv_timeseries` is readable for a short-period planet over a long baseline**: the model curves are thin and
+  translucent, under the points (a 0.79 d Keplerian over ten years was a solid grey block), and both panels' y-limits
+  come from the points of the instruments that set them (not Gaia by default) with their error bars, less any point
+  whose error is over 3x its instrument's median, and the model. Points outside are clipped, unmarked.
+- **The log-posterior density figures (`plot_posteriors`, full and `inference_`, and `plot_posteriors_lp`) carry a
+  colourbar**, `Draws per bin` on the log10 `cool` scale of the hexbins; a parameter drawn as points has none.
 
 ## 0.9.18
 
