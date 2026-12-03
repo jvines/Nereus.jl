@@ -3,6 +3,16 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+### Added (samplers)
+
+- **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default off): the transiting planets start every walker at
+  the box least-squares solution of the photometry within their period prior (P, time anchor, Rp/R★), the rest from
+  the prior. For joint fits whose period prior is wide against the light curve: on CoRoT-7 (CoRoT LRa01, P prior
+  σ = 1e-3 d, uniform φ_c) prior starts left 70 to 140 of 200 walkers in modes 54 to 350 below the transit mode in
+  ln p after 40000 steps.
+
 ## 0.9.18
 
 ### Changed (Gaia DR4)

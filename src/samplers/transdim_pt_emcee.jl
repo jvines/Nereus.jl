@@ -892,6 +892,8 @@ function sample_transdim_pt_emcee(
     target_birth_accept::Real = 0.234,
     n_birth_refine::Int = 0,
     n_birth_tries::Int = 1,
+    # Transit-informed starts (src/samplers/transit_init.jl), as in pt_emcee.
+    transit_init::Bool = false,
     # Annealed noise birth. 1 = the ordinary single-draw birth (default, so
     # behaviour is unchanged unless asked for); >1 bridges through that many
     # stages, relaxing the newborn `n_noise_relax` steps at each.
@@ -1697,6 +1699,8 @@ function sample_transdim_pt_emcee(
     # before the main loop.
     n_init = ck === nothing ? n_temps * n_walkers_eff : 0
     init_seeds = rand(rng_master, UInt64, n_temps * n_walkers_eff)
+    tinit_plan = transit_init && ck === nothing ? transit_init_plan(target.params, data) : nothing
+    tinit_plan !== nothing && isempty(tinit_plan) && (tinit_plan = nothing)
     init_chunks = _chunk_ranges(n_init, n_slots)
     Threads.@threads :static for slot in 1:length(init_chunks)
         for task_idx in init_chunks[slot]
@@ -1708,6 +1712,8 @@ function sample_transdim_pt_emcee(
                 # eval-incompatible menu members); the real gate is eval_bounded!
                 # against this walker's toggled td_state, below.
                 x_b = _draw_from_prior(target, rng; allow_nonfinite=true)
+                tinit_plan === nothing ||
+                    _transit_init_draw!(x_b, tinit_plan, target.params.layout.unfrozen_priors, rng)
                 @inbounds for d in 1:n_dim
                     state[t, w, d] = x_b[d]
                 end

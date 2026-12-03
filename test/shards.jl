@@ -257,6 +257,7 @@ const TEST_UNITS = [
     (name = "test_phot_supersampling.jl", seconds = 0, files = ["test_phot_supersampling.jl"]),
     (name = "test_sampler_determinism.jl", seconds = 92, files = ["test_sampler_determinism.jl"]),
     (name = "test_bls_informed_phot.jl", seconds = 4, files = ["test_bls_informed_phot.jl"]),
+    (name = "test_transit_init.jl", seconds = 30, files = ["test_transit_init.jl"]),
     (name = "test_evidence_curved.jl", seconds = 4, files = ["test_evidence_curved.jl"]),
     (name = "test_evidence_gaussian.jl", seconds = 0, files = ["test_evidence_gaussian.jl"]),
     (name = "test_evidence_settling.jl", seconds = 20, files = ["test_evidence_settling.jl"]),

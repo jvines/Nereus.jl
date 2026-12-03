@@ -1034,6 +1034,13 @@ prior when that degeneracy is present.
   peak's least-squares sinusoid. Needs no `init` and `init_strategy` `"prior"`.
   Use it with `period_jump_prob`: walkers spread over several peaks leave the
   ensemble multimodal, where its local moves stall.
+- **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default `false`) — `true` starts every walker's
+  transiting planets (transit geometry slots, a sampled period, time anchor `phic` or `Tc`) at the box
+  least-squares solution of the photometry within their period prior: P, the time anchor and Rp/R★ = √depth
+  (`geom = "b_rr"`), scattered by the search's resolution; the rest from the prior. Use it when the period prior is
+  wide against what the light curve measures (a joint fit that widens a published ephemeris so the transits in the
+  fit set it): prior draws then start outside the transit basin and settle in local modes. Only where the walkers
+  start changes. A planet whose best peak has BLS SNR < 7 keeps its prior draws, with a warning.
 - **`period_jump_prob`** (same samplers; default `0.0`) — per walker, step and
   planet, the probability of a period jump: an independence draw of the
   planet's (P, K, time anchor) from that mixture, or its period times a harmonic
