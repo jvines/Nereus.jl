@@ -109,7 +109,11 @@ _hash_skip(x::ParamsConfig, f::Symbol) =
     (f === :obliquity && is_default_obliquity(x.obliquity)) ||
     (f === :tt_jitter && isempty(x.tt_jitter)) ||
     (f === :ttv_epochs && isempty(x.ttv_epochs)) ||
-    (f === :phot_trend_orders && isempty(x.phot_trend_orders))
+    (f === :phot_trend_orders && isempty(x.phot_trend_orders)) ||
+    # Every companion dark is the model before `companion_light` existed. A
+    # single-lined astrometric slot defaults to `:ms`, which IS a different
+    # model for a stellar companion, so its old checkpoints are refused.
+    (f === :companion_light && all(c -> c.mode === :dark, x.companion_light))
 # `density` is carried by the fingerprint's own entry (`density_chart_key`),
 # present only where the reparametrization is active: a model it leaves alone
 # is the model it was, under either value.

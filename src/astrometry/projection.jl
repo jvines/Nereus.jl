@@ -733,6 +733,10 @@ default `:K_driven` mass parametrization), and build a
 Returns the orbit and the derived companion mass `M_sec` (M_sun) so
 the caller can pass `M_sec` into `raoff(sol, M_sec)` /
 `pmra(sol, M_sec)` for absolute-astrometry queries.
+For a luminous single-lined companion (`CompanionLight`) the returned mass is
+the PHOTOCENTRE's reflex mass, `M_sec − β (M_pri+M_sec)`, not the companion
+mass: absolute astrometry is the only reader of it. The orbit carries the true
+masses.
 
 Inclination is read via `planet_inc(theta, k)` (radians) and Ω via
 `planet_Omega(theta, k)`. The time anchor is decoded by `anchor_to_tp`
@@ -801,5 +805,13 @@ function _planet_orbit(theta::Theta, k::Int, M_pri::Real, plx::Real,
 
     M_sec = planet_M_sec(theta, k)
     orb = build_orbit(P, e_safe, ω, Ω, inc, M_pri, M_sec, Tp, plx)
-    return orb, M_sec
+    # Luminous single-lined companion (`CompanionLight`, src/astrometry/
+    # companion_light.jl): absolute astrometry sees the photocentre, on
+    # a_rel (B − β) instead of the primary's a_rel B. The orbit keeps the true
+    # masses (relative astrometry and the RV read it); the returned reflex mass
+    # is the photocentre's, M_sec − β M_tot, for every reflex routine (IAD, Gaia
+    # DR4 epochs, HGCA, G23H). β == 0 (dark, or a planet / brown dwarf under
+    # `:ms`) returns M_sec unchanged.
+    β = companion_beta(theta, k, M_pri, M_sec)
+    return orb, photocentre_mass(M_sec, M_pri, β)
 end

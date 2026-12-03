@@ -1393,6 +1393,85 @@ end
 const _VALID_EXTERNAL_QUANTITIES = (:ecc, :rho_s)
 
 # =====================================================================
+# CompanionLight — the light of a single-lined astrometric companion
+# =====================================================================
+
+# Default mass (M_sun) below which a `:ms` companion is dark: the hydrogen-
+# burning limit. Brown dwarfs and planets contribute no light in G.
+const COMPANION_LIGHT_MIN_MASS = 0.08
+
+"""
+    CompanionLight(mode; value = NaN, min_mass = COMPANION_LIGHT_MIN_MASS)
+
+How much light companion `k` of a SINGLE-LINED astrometric orbit (`RVAS`,
+`RVPMAS`, …) adds in the astrometric band, i.e. how far it moves the
+photocentre. Absolute astrometry (Gaia DR4 epoch astrometry, Hipparcos IAD,
+HGCA, G23H / DR2–DR3 proper motions) measures the PHOTOCENTRE, whose orbit
+about the barycentre has semi-major axis `a_rel (B − β)`, with
+`B = M_sec/(M_pri+M_sec)` the mass fraction and `β = L_sec/(L_pri+L_sec)` the
+light fraction in the band. The primary's own orbit, which the RVs measure, is
+`a_rel B`. Every absolute-astrometry reflex of the companion is therefore
+scaled by `(B − β)/B`; the RV and the RELATIVE astrometry of the companion
+(which measures `a_rel` itself) are not.
+
+Modes:
+- `:ms` (default) — β from a main-sequence mass–luminosity relation in Gaia
+  G (`ms_abs_G`, the Pecaut & Mamajek dwarf sequence), both stars on it:
+  `β = 1/(1 + 10^{0.4 ΔG})`, `ΔG = M_G(M_sec) − M_G(M_pri)`. Derived from the
+  sampled masses at every evaluation. Below `min_mass` (default 0.08 M☉) the
+  companion is dark (β = 0), so planets and brown dwarfs are unchanged.
+- `:dark` — β = 0, the photocentre is the primary (the behaviour before this
+  option existed).
+- `:beta` — β fixed at `value`.
+- `:dG` — ΔG (companion minus primary, mag) fixed at `value`.
+- `:free_beta` — β sampled as `beta_G_k<k>` (default prior U(0, 0.5)).
+- `:free_dG` — ΔG sampled as `dG_k<k>` (default prior U(0, 15)).
+
+The Hipparcos Hp band is taken equal to G: both are broad optical bands, and
+one β serves every absolute-astrometry likelihood. For an FGK + M pair the
+light ratio in Hp differs from G by a few tenths of a magnitude in ΔG, a
+change of tens of per cent of an already small β.
+
+SB2 binaries (`BINARY`) carry their own system-level `f_light` and ignore this.
+"""
+struct CompanionLight
+    mode::Symbol
+    value::Float64
+    min_mass::Float64
+end
+
+const _COMPANION_LIGHT_MODES = (:ms, :dark, :beta, :dG, :free_beta, :free_dG)
+
+function CompanionLight(mode::Symbol; value::Real = NaN,
+                        min_mass::Real = COMPANION_LIGHT_MIN_MASS)
+    mode in _COMPANION_LIGHT_MODES || throw(ArgumentError(
+        "unknown companion_light mode :$mode (known: $(join(_COMPANION_LIGHT_MODES, ", ")))"))
+    if mode === :beta
+        (isfinite(value) && 0 <= value < 1) || throw(ArgumentError(
+            "companion_light :beta needs a light fraction in [0, 1); got $value"))
+    elseif mode === :dG
+        isfinite(value) || throw(ArgumentError(
+            "companion_light :dG needs a finite magnitude difference; got $value"))
+    end
+    (isfinite(min_mass) && min_mass >= 0) || throw(ArgumentError(
+        "companion_light min_mass must be ≥ 0; got $min_mass"))
+    return CompanionLight(mode, Float64(value), Float64(min_mass))
+end
+
+const COMPANION_DARK = CompanionLight(:dark, NaN, COMPANION_LIGHT_MIN_MASS)
+const COMPANION_MS   = CompanionLight(:ms, NaN, COMPANION_LIGHT_MIN_MASS)
+
+"""
+    companion_light_slot(spec, k) -> String or nothing
+
+Name of the sampled light parameter of companion `k` under `spec`
+(`beta_G_k<k>` or `dG_k<k>`), or `nothing` when β is not sampled.
+"""
+companion_light_slot(c::CompanionLight, k::Integer) =
+    c.mode === :free_beta ? "beta_G_k$k" :
+    c.mode === :free_dG   ? "dG_k$k" : nothing
+
+# =====================================================================
 # ObliquityConfig — options of the RM / Doppler-tomography model
 # =====================================================================
 
@@ -1551,7 +1630,36 @@ struct ParamsConfig
     # overriding `phot_trend_order` for the instruments listed. Empty by default:
     # every instrument then takes `phot_trend_order`.
     phot_trend_orders::Dict{String, Int}
+    # Per planet slot: the light the companion adds to the absolute-astrometry
+    # photocentre (`CompanionLight`). Length `max_kplanet`; `COMPANION_DARK`
+    # for a slot without single-lined astrometry. `default_companion_light`
+    # when not given.
+    companion_light::Vector{CompanionLight}
 end
+
+"""
+    default_companion_light(planet_modes) -> Vector{CompanionLight}
+
+The light model of each planet slot when none is given: `:ms` (main-sequence
+light above 0.08 M☉, dark below) for every single-lined slot with astrometry,
+`:dark` for the rest (no astrometry, or an SB2 with its own `f_light`).
+"""
+default_companion_light(planet_modes) =
+    CompanionLight[(has_as(m) && !has_sb(m)) ? COMPANION_MS : COMPANION_DARK
+                   for m in planet_modes]
+
+# The positional form from before `companion_light`: the default light model.
+ParamsConfig(max_kplanet, parametrization, planet_modes, instruments, priors,
+             trend_order, phot_trend_order, noise_models, stability, M_s, R_s,
+             external_priors, sharing, ttv_n_transits, ttv_backend,
+             obliquity::ObliquityConfig, tt_jitter::AbstractVector{<:Integer},
+             ttv_epochs::AbstractDict, phot_trend_orders::AbstractDict) =
+    ParamsConfig(max_kplanet, parametrization, planet_modes, instruments, priors,
+                 trend_order, phot_trend_order, noise_models, stability, M_s, R_s,
+                 external_priors, sharing, ttv_n_transits, ttv_backend, obliquity,
+                 Vector{Int}(tt_jitter), Dict{Int, Vector{Int}}(ttv_epochs),
+                 Dict{String, Int}(phot_trend_orders),
+                 default_companion_light(planet_modes))
 
 # The positional form from before `phot_trend_orders`: one order for every
 # photometric instrument.
@@ -2461,6 +2569,13 @@ function _build_layout(config::ParamsConfig; data::Union{Data, Nothing}=nothing)
     if any(m -> has_sb(m) && has_as(m), config.planet_modes)
         push!(names, "f_light")
         f_light_idx = length(names)
+    end
+    # Single-lined luminous companion with a SAMPLED light (`CompanionLight`
+    # :free_beta / :free_dG): its `beta_G_k<k>` or `dG_k<k>` slot. Read by
+    # name (`companion_beta`), so the layout carries no index for it.
+    for (k, cl) in enumerate(config.companion_light)
+        slot = companion_light_slot(cl, k)
+        slot === nothing || push!(names, slot)
     end
 
     systemic = SystemicIndices(rv_gamma, rv_sigma,

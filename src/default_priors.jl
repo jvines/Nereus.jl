@@ -616,6 +616,15 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
         dic["f_light"] = UniformPrior(0.0, 0.5)
     end
 
+    # --- Single-lined luminous companion with a sampled light ---
+    # `companion_light` :free_beta → β = L_sec/(L_pri+L_sec) in G on [0, 0.5)
+    # (a companion brighter than its primary would be the primary);
+    # :free_dG → ΔG = G_sec − G_pri on [0, 15] mag.
+    for (k, cl) in enumerate(config.companion_light)
+        cl.mode === :free_beta && (dic["beta_G_k$k"] = UniformPrior(0.0, 0.5))
+        cl.mode === :free_dG   && (dic["dG_k$k"]     = UniformPrior(0.0, 15.0))
+    end
+
     # --- Noise models ---
     for nm in config.noise_models
         _default_noise_priors!(dic, nm, instruments, data,
