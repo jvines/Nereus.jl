@@ -1275,21 +1275,46 @@ function _fold_epoch(theta, data, planet::Int)
     return Float64(t0 + round((tm - t0) / P) * P)
 end
 
+# Posterior draws behind the band of an RV phase fold: enough that the
+# percentiles at each phase are smooth (2500 left visible draw noise in the 2σ
+# and 3σ edges of HD 205577).
+const RV_FOLD_N_DRAWS = 20000
+
+# The epoch at which an orbit (periastron `Tp`, period `P`, `e`, `ω`) reaches
+# the true longitude `θ` (ν + ω), in the cycle nearest `tguess`.
+function _time_at_true_longitude(Tp, P, e, ω, θ, tguess)
+    ν = θ - ω
+    E = 2 * atan(tan(ν / 2) * sqrt((1 - e) / (1 + e)))
+    t = Tp + P / (2π) * (E - e * sin(E))
+    return t + round((tguess - t) / P) * P
+end
+
 """
     _fold_band(chains, params, data, theta, planet, pool, ph; n_draws)
       -> (; t0, P, t, band, line)
 
 The 1/2/3σ band and the line of the RV phase fold of `planet`, on the fixed
-phase grid `ph` (conjunction = 0). `line` is the curve of the reference orbit
-`theta` (`_fold_reference`) at `t = t0 + ph·P`, `t0` its conjunction nearest
-the data (`_fold_epoch`): the model the folded points are de-trended with and
-the residuals are computed against.
+phase grid `ph` (0 = conjunction of the reference). `line` is the curve of the
+reference orbit `theta` (`_fold_reference`) at `t = t0 + ph·P`, `t0` its
+conjunction nearest the data (`_fold_epoch`): the model the folded points are
+de-trended with and the residuals are computed against.
 
 The band is the family of Keplerians of the posterior: each draw's own
 single-planet curve (other planets, trends, γ and activity out, as in the data
-fold) at `Tc_d + φ·P_d`, its own conjunction and period, for every φ of `ph`,
-and the percentiles across draws at each φ. Nothing is folded from a time grid,
-binned or interpolated in phase, so the band is as smooth as a Keplerian.
+fold) on the phase grid, and the percentiles across draws at each phase.
+Nothing is folded from a time grid, binned or interpolated in phase.
+
+Every draw is laid on the grid from the same point of its orbit, the true
+longitude `θa` of the reference's apastron: draw `d` is evaluated at
+`T_d(θa) + (φ - φa)·P_d`, `φa` the phase of that point on the reference
+(`T_d(θa) = t0 + φa·P` for the reference itself, so the line is a member of the
+family). Apastron is where an orbit moves slowest. Laying every draw from its
+conjunction instead pins all draws together there, and for an eccentric orbit
+whose conjunction falls on the periastron plunge (HD 205577, e ≈ 0.87) the
+family fans out from a point on a near-vertical segment: the band jumped by
+hundreds of m/s between adjacent phases, a wall. For e → 0 the true longitude
+is the mean longitude, as constrained as the conjunction.
+
 `n_draws` draws are taken at random from `pool` (those with a finite `:lp` in
 which `planet` exists, `_given_band_pool`); a draw with a non-finite value is
 left out.
@@ -1303,6 +1328,10 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     ng = length(t)
     pool = _given_band_pool(chains, params, planet, pool)
     isempty(pool) && return (; t0, P, t, band = _nan_bands(ng), line)
+    e0, w0 = planet_e_w(theta, planet)
+    θa = π + w0
+    ta0 = _time_at_true_longitude(_planet_Tp(theta, data, planet), P, e0, w0, θa, t0)
+    φa = mod((ta0 - t0) / P + 0.5, 1.0) - 0.5
     draw_idx = pool[rand(1:length(pool), min(n_draws, length(pool)))]
     tdc  = _td_cols(chains, params)
     cols = _chain_cols(chains, params)
@@ -1312,9 +1341,12 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     for idx in draw_idx
         θd = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
         Pd = planet_P(θd, planet)
+        ed, wd = planet_e_w(θd, planet)
+        (isfinite(Pd) && Pd > 0 && isfinite(ed) && 0 <= ed < 1 && isfinite(wd)) || continue
         Tcd = _planet_Tc(θd, data, planet)
-        (isfinite(Pd) && Pd > 0 && isfinite(Tcd)) || continue
-        @. td = Tcd + ph * Pd
+        tad = _time_at_true_longitude(_planet_Tp(θd, data, planet), Pd, ed, wd, θa, Tcd + φa * Pd)
+        isfinite(tad) || continue
+        @. td = tad + (ph - φa) * Pd
         m = compute_rv_model_planet(θd, data, td, planet)
         all(isfinite, m) || continue
         n_ok += 1

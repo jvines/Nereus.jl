@@ -17,10 +17,13 @@ git history (`git log --first-parent develop`).
 - **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
   (and so of `rv_phasefold_astrom_sky`) is the max-lp draw of the credible region, the model the points are de-trended
   with and the residuals are computed against (it was the pointwise median of the draws, which is no model); phase 0
-  is its conjunction. The 1/2/3σ band is the family of Keplerians of the credible draws: each draw's own single-planet
-  curve at its own conjunction + φ·P on a fixed grid of 1000 phases, and the percentiles across draws at each phase,
-  smooth by construction. Nothing is folded from a time grid, binned or interpolated in phase (that drew lumpy
-  envelopes with bulges and kinks).
+  is its conjunction. The 1/2/3σ band is the family of Keplerians of 20000 credible draws (it was 2500, and the
+  edges showed draw noise): each draw's own single-planet curve on a fixed grid of 1000 phases, laid from the true
+  longitude of the reference's apastron, and the percentiles across draws at each phase. Nothing is folded from a
+  time grid, binned or interpolated in phase (that drew lumpy envelopes with bulges and kinks). Laid from each draw's
+  conjunction, an eccentric orbit whose conjunction falls on the periastron plunge (HD 205577, e = 0.87) drew a wall
+  at phase 0: the 2σ edge stepped 834 m/s between adjacent phases, against 58 m/s for the curve; laid from apastron
+  it steps 26 m/s.
 - **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD
   colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase folds
   (data and residuals), the activity-GP decomposition (both panels; the top one had none), the posterior-predictive

@@ -919,11 +919,6 @@ function plot_pm_residuals(chains, params, data;
 end
 
 
-# Posterior draws behind the bands of `plot_rv_phasefold` and the astrometry
-# model plots. About 2500 draw a smooth median and 3σ edge; 20000 took
-# minutes on a joint fit.
-const ASTROM_PHASEFOLD_N_DRAWS = 2500
-
 # =====================================================================
 # 5. Relative astrometry — separation + PA vs time (sky-plane companion)
 # =====================================================================

@@ -290,7 +290,8 @@ function plot_rv_timeseries(chains, params, data;
                              keep = _ylim_keep_inst(data.rv_inst, params;
                                                     ylim_instruments, ylim_exclude))
         else
-            keep = inst_ok[frame_i] .& _precise_points(frame_e, frame_i)
+            sel = inst_ok[frame_i]
+            keep = sel .& _precise_points(frame_e, frame_i; among = sel)
             _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e;
                               extra = vcat(frame_raw, frame_model), keep = keep)
         end
@@ -317,20 +318,22 @@ function _ts_model_line!(ax, x, y, col; linewidth = RV_TS_MODEL_LW, kw...)
 end
 
 """
-    _precise_points(err, inst; factor = 3, inst_factor = 10) -> Vector{Bool}
+    _precise_points(err, inst; factor = 3, inst_factor = 10, among = trues) -> Vector{Bool}
 
-The points that set an RV time series' y-limits: those of an instrument whose
-median error is at most `inst_factor` times that of the most precise
-instrument (the Gaia RVS epochs, ~100x HARPS, whatever their name in the
-config), less any point whose error is over `factor` times its own
+The points that set an RV time series' y-limits, among the points `among` (those
+of the instruments that set them): those of an instrument whose median error is
+at most `inst_factor` times that of the most precise such instrument (so the
+Gaia RVS epochs, ~100x HARPS, are out whatever their name in the config, unless
+they are the ones asked for), less any point whose error is over `factor` times its own
 instrument's median (a bad night, a low-S/N spectrum).
 """
 function _precise_points(err::AbstractVector{<:Real}, inst::AbstractVector{<:Integer};
-                         factor::Real = 3, inst_factor::Real = 10)
+                         factor::Real = 3, inst_factor::Real = 10,
+                         among::AbstractVector{Bool} = trues(length(err)))
     out = falses(length(err))
     med = Dict{Int, Float64}()
     for i in unique(inst)
-        e = [abs(err[j]) for j in eachindex(err) if inst[j] == i && isfinite(err[j])]
+        e = [abs(err[j]) for j in eachindex(err) if inst[j] == i && isfinite(err[j]) && among[j]]
         isempty(e) || (med[i] = median(e))
     end
     isempty(med) && return out
@@ -585,7 +588,7 @@ function plot_rv_phasefold(chains, params, data;
                             fmt::Symbol=:png,
                             save_pdf::Bool=false,
                             figsize=FIG_RV_FOLD,
-                            n_draws::Int=ASTROM_PHASEFOLD_N_DRAWS,
+                            n_draws::Int=RV_FOLD_N_DRAWS,
                             bf_cutoff::Real=10.0,
                             credmass::Real=0.85,
                             subtract_gp::Bool=true,

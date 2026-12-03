@@ -4,8 +4,10 @@
 # The band was once each draw re-folded from a time grid, then the spread of the
 # draws' predictions at the data carried to the phase grid by a kernel; both
 # drew lumpy envelopes with bulges and kinks. Now each draw's own single-planet
-# Keplerian is evaluated at its own conjunction + φ·P on a fixed phase grid and
-# the band is the percentiles across draws: smooth by construction. The line
+# Keplerian is evaluated on a fixed phase grid, laid from the reference's apastron
+# longitude (laid from its own conjunction, an eccentric orbit whose conjunction
+# is on the periastron plunge drew a wall), and the band is the percentiles
+# across draws. The line
 # is the max-lp model, folded on its conjunction.
 #
 # RV error bars are drawn as plot_rv_timeseries draws them: opaque, in the
@@ -91,6 +93,40 @@ function _fb_broad_period()
     return params, data, chains
 end
 
+
+# An eccentric companion like HD 205577: e ≈ 0.85 with its conjunction on the
+# periastron plunge (ω ≈ 1.86 rad) and a period the data leave broad. The max-lp
+# draw is the central one.
+function _fb_eccentric()
+    rng = MersenneTwister(5)
+    P0, Tc0, e0, w0, K0 = 1000.0, 2_455_000.0, 0.85, 1.86, 300.0
+    t = sort(Tc0 .+ (rand(rng, 40) .- 0.5) .* P0)
+    data = Data(; t_rv = t, rv = zeros(40), rv_err = fill(5.0, 40), rv_inst = ones(Int, 40))
+    params = Params(; parametrization = ParametrizationConfig(time = :Tc), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    nd = 6000
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        z = i == 1 ? zeros(5) : randn(rng, 5)
+        e = clamp(e0 + 0.04 * z[3], 0.6, 0.97)
+        w = w0 + 0.05 * z[4]
+        v = Dict("P_k1" => P0 * (1 + 0.1 * z[1]), "K_k1" => K0 * (1 + 0.05 * z[2]),
+                 "sesinw_k1" => sqrt(e) * sin(w), "secosw_k1" => sqrt(e) * cos(w),
+                 "Tc_k1" => Tc0 + 2 * z[5], "gamma_HARPS" => 0.0, "sigma_HARPS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -sum(abs2, z) / 2
+    end
+    chains = Chains(arr, vcat(Symbol.(nm), :lp))
+    θ = Theta{Float64}(params)
+    for (j, x) in enumerate(nm)
+        set_param!(θ, x, arr[1, j, 1])
+    end
+    data.rv .= rv_predictions(θ, data)[1] .+ 5 .* randn(rng, 40)
+    return params, data, chains
+end
+
 @testset "RV fold bands and line" begin
     @testset "plot_rv_phasefold: the line is the max-lp model, phase 0 at its conjunction" begin
         target, chains, nm, arr = _fb_joint_target()
@@ -119,11 +155,25 @@ end
         params, data, chains = _fb_broad_period()
         θ, pool = Nereus._fold_reference(chains, params, 1; credmass = 0.85)
         ph = collect(range(-0.5, 0.5; length = 1000))
-        # one draw: the band is that draw's curve at its own Tc + φ·P
-        fb1 = Nereus._fold_band(chains, params, data, θ, 1, pool[1:1], ph; n_draws = 10)
-        θ1 = Nereus._theta_from_chain_row(chains, params, pool[1])
-        c1 = Nereus.compute_rv_model_planet(θ1, data, Nereus._planet_Tc(θ1, data, 1) .+ ph .* planet_P(θ1, 1), 1)
-        @test fb1.band.median ≈ c1 && fb1.band.lo3 ≈ c1 && fb1.band.hi3 ≈ c1
+        # the reference draw alone: the band is the line (the line is a member
+        # of the family, laid on the grid as every draw is)
+        lp = vec(chains[:lp].data)
+        iref = pool[argmax(lp[pool])]
+        fb1 = Nereus._fold_band(chains, params, data, θ, 1, [iref], ph; n_draws = 10)
+        @test fb1.band.median ≈ fb1.line && fb1.band.lo3 ≈ fb1.line && fb1.band.hi3 ≈ fb1.line
+        # another draw: its own curve, from the reference's apastron longitude
+        i2 = pool[1] == iref ? pool[2] : pool[1]
+        θ2 = Nereus._theta_from_chain_row(chains, params, i2)
+        e0, w0 = planet_e_w(θ, 1)
+        P0, t00 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
+        ta0 = Nereus._time_at_true_longitude(Nereus._planet_Tp(θ, data, 1), P0, e0, w0, π + w0, t00)
+        φa = mod((ta0 - t00) / P0 + 0.5, 1) - 0.5
+        e2, w2 = planet_e_w(θ2, 1); P2 = planet_P(θ2, 1)
+        ta2 = Nereus._time_at_true_longitude(Nereus._planet_Tp(θ2, data, 1), P2, e2, w2, π + w0,
+                                             Nereus._planet_Tc(θ2, data, 1) + φa * P2)
+        c2 = Nereus.compute_rv_model_planet(θ2, data, ta2 .+ (ph .- φa) .* P2, 1)
+        fb2 = Nereus._fold_band(chains, params, data, θ, 1, [i2], ph; n_draws = 10)
+        @test fb2.band.median ≈ c2
         # the line is the reference model; the band is centred on the family
         Random.seed!(1)
         fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 3000)
@@ -147,6 +197,30 @@ end
         for b in bands, side in 1:2
             @test d2(_fb_ys(b, side)) <= 3 * rl
         end
+    end
+
+    @testset "band: continuous for an eccentric orbit, the line inside it" begin
+        params, data, chains = _fb_eccentric()
+        θ, pool = Nereus._fold_reference(chains, params, 1)
+        ph = collect(range(-0.5, 0.5; length = 1000))
+        Random.seed!(3)
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 6000)
+        jump(y) = maximum(abs.(diff(y)))
+        jl = jump(fb.line)
+        # no bound steps more between adjacent phases than the curve itself does
+        for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
+            @test jump(getfield(fb.band, k)) <= jl
+        end
+        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        # the criterion catches the wall: every draw laid from its own conjunction
+        sel = Nereus._given_band_pool(chains, params, 1, pool)
+        M = reduce(vcat, [begin
+                θd = Nereus._theta_from_chain_row(chains, params, i)
+                Nereus.compute_rv_model_planet(θd, data,
+                    Nereus._planet_Tc(θd, data, 1) .+ ph .* planet_P(θd, 1), 1)'
+            end for i in sel[1:3:end]])
+        lo2c = [quantile(view(M, :, j), 0.0228) for j in axes(M, 2)]
+        @test jump(lo2c) > 3 * jl
     end
 
     @testset "default plot set: no rv_astrom_phasefold" begin
