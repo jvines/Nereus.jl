@@ -5,6 +5,12 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Removed
+
+- **`omega_p_deg`** is no longer reported. It was the companion's argument of periastron, `omega_deg` + 180°, so it
+  carried nothing new and was mistaken for a 180° disagreement with orvara and Exo-Striker. `omega_deg` is the
+  star's argument of periastron (the RV convention, as in orvara and Exo-Striker); the companion's is ω + 180°.
+
 ### Added (samplers)
 
 - **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default off): the transiting planets start every walker at
