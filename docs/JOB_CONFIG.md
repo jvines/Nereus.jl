@@ -1192,7 +1192,7 @@ numbers live under `fitted` / `derived`
       "msini_earth_k1": { /*…*/ }, "a_au_k1": { /*…*/ }, "Teq_k1": { /*…*/ },
       // not-sampled quantities: P_days_k1 / P_yr_k1 (:a_driven), K_k1 (m/s; :a_driven and
       // :M_sec_driven), and for astrometric planets a_mas_k1 (mas) and alpha_star_uas_k1 (μas)
-      // omega_p_deg_k1 (deg): the companion's argument of periastron, omega_star + 180, in [0, 360).
+      // omega_deg_k1 (deg) is the star's argument of periastron; the companion's is omega + 180 (not reported).
       // sep_mas_k1 (mas) / pa_deg_k1 (deg, east of north): companion sky separation and position
       //   angle at star.separation_epoch (default data.t_ref), astrometric planets only.
       // System and stellar rows carry no _k suffix:

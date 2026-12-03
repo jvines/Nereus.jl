@@ -621,8 +621,8 @@ radii, temperatures, transit observables) a planet reports:
   `M_A`, `M_B`, `inc_deg` with astrometry): `omega_deg`, the projected relative
   semi-major axis `a_sini_au` = (K_A + K_B) P √(1 − e²)/2π, and `a_au` with the
   inclination.
-- `omega_p_deg`: the companion's argument of periastron, ω★ + 180°, with its
-  median in [0, 360).
+- `omega_deg` is the star's argument of periastron (the RV convention, as in
+  orvara and Exo-Striker); the companion's is ω + 180° and is not reported.
 - `sep_mas` (mas) and `pa_deg` (deg, east of north): the companion's sky
   separation and position angle at `separation_epoch` (same time system as the
   data; default `t_ref`, the data's reference epoch), for planets whose block
@@ -833,9 +833,6 @@ function compute_derived(chains, params::Params;
         # summary and reporting all read the same contiguous draws. `w` itself
         # stays in radians for the transit durations below (sin ω is periodic).
         derived["omega_deg"] = _contiguous_deg(w, active, _deg_lo_ref("w_k$k"))
-        # The companion's own argument of periastron, ω_p = ω★ + 180°, one
-        # contiguous interval with its median in [0, 360).
-        derived["omega_p_deg"] = _contiguous_deg(w .+ π, active, 0.0)
 
         # Under :phic the sampled anchor is the transit phase at t_ref_c, and the
         # epochs the other anchors sample are reported instead. Each draw maps

@@ -1,4 +1,4 @@
-# omega_p, RV-trend companion bounds, sky separation/PA at an epoch, and the
+# omega (the star's only), RV-trend companion bounds, sky separation/PA at an epoch, and the
 # stellar mass and log g from rho_star -- the derived rows added together.
 
 using Nereus, Test, MCMCChains, Random, Statistics
@@ -20,24 +20,22 @@ function _dt_theta(params, chains, i)
     return th
 end
 
-@testset "omega_p" begin
+@testset "omega: the star's only" begin
     data = Data(t_rv = [0.0, 100.0, 200.0], rv = [0.0, 1.0, 0.0], rv_err = [1.0, 1.0, 1.0])
     params = Params(max_kplanet = 1, planet_modes = [RV_ONLY],
                     instruments = InstrumentConfig(rv = ["X"]), data = data,
                     stability = :none, M_s = 1.0,
                     priors = Dict("P_k1" => LogUniformPrior(10.0, 100.0),
                                   "K_k1" => LogUniformPrior(1.0, 100.0)))
-    for (w_deg, expect) in ((100.0, 280.0), (-170.0, 10.0), (0.0, 180.0), (-10.0, 170.0))
+    for w_deg in (100.0, -170.0, 0.0, -10.0)
         w = deg2rad(w_deg)
         gen = (x, i) -> x == "sesinw_k1" ? 0.5 * sin(w) : x == "secosw_k1" ? 0.5 * cos(w) :
                         x == "P_k1" ? 50.0 : x == "K_k1" ? 10.0 : 0.5
         chains = _dt_chains(params, 5, gen)
         d = only(compute_derived(chains, params; M_s = 1.0)).values
-        @test median(d["omega_p_deg"]) ≈ expect atol = 1e-8
-        @test 0 <= median(d["omega_p_deg"]) < 360
-        # always omega + 180 (mod 360)
-        dd = mod(d["omega_p_deg"][1] - d["omega_deg"][1] - 180, 360)
-        @test min(dd, 360 - dd) < 1e-8
+        dd = mod(d["omega_deg"][1] - w_deg, 360)
+        @test min(dd, 360 - dd) < 1e-8          # omega_deg is the sampled (star's) omega
+        @test !haskey(d, "omega_p_deg")         # the companion's omega + 180 is not reported
     end
 end
 
