@@ -1275,6 +1275,80 @@ function _fold_epoch(theta, data, planet::Int)
     return Float64(t0 + round((tm - t0) / P) * P)
 end
 
+# A valley between two period modes splits them when its density is under this
+# fraction of the lower of the two peaks (`_fold_period_mode`).
+const _FOLD_MODE_VALLEY = 0.1
+
+"""
+    _fold_period_mode(chains, planet, pool, P_ref) -> (; idx, info)
+
+The draws of `pool` in the period mode of `P_ref` (the line's period), and
+what was left out. The period posterior of the draws is a Gaussian kernel
+density in log P (Silverman bandwidth, 512 points); two peaks are separate
+modes when the density between them falls under `_FOLD_MODE_VALLEY` of the
+lower peak. A unimodal posterior, a chain with no `P_k<planet>` column, or a
+pool of under 50 draws returns `pool` itself.
+
+`info` (for the run log and `summary.json`'s `fold_band_mode`): `multimodal`,
+`n_modes`, `fraction_used` (of the pool), `P_range_used` and, per other mode,
+its `P_range` and `fraction`; the ranges are the 2.5-97.5% of the mode's draws.
+"""
+function _fold_period_mode(chains, planet::Int, pool::AbstractVector{<:Integer}, P_ref::Real)
+    uni = (; idx = collect(Int, pool),
+           info = Dict{String, Any}("multimodal" => false, "n_modes" => 1, "fraction_used" => 1.0))
+    Psym = Symbol("P_k$(planet)")
+    Psym in Set(names(chains, :parameters)) || return uni
+    Pall = _draws_view(chains, Psym)
+    keep = [i for i in pool if isfinite(Pall[i]) && Pall[i] > 0]
+    length(keep) < 50 && return uni
+    x = log.(Float64[Pall[i] for i in keep])
+    xs = length(x) > 200_000 ? x[round.(Int, range(1, length(x); length = 200_000))] : x
+    lo, hi = quantile(xs, (0.001, 0.999))
+    hi > lo || return uni
+    σ = std(xs); iqr = quantile(xs, 0.75) - quantile(xs, 0.25)
+    h = 0.9 * min(σ, iqr > 0 ? iqr / 1.34 : σ) * length(xs)^(-1 / 5)
+    h > 0 || return uni
+    ng = 512
+    g = collect(range(lo - 3h, hi + 3h; length = ng))
+    dg = g[2] - g[1]
+    counts = zeros(ng)
+    for v in xs
+        k = clamp(round(Int, (v - g[1]) / dg) + 1, 1, ng)
+        counts[k] += 1
+    end
+    w = max(1, ceil(Int, 4h / dg))
+    ker = [exp(-0.5 * (j * dg / h)^2) for j in -w:w]
+    dens = [sum(counts[k + j] * ker[j + w + 1] for j in -w:w if 1 <= k + j <= ng) for k in 1:ng]
+    # peaks, and the deepest valley between consecutive ones
+    pk = [k for k in 2:ng-1 if dens[k] > dens[k-1] && dens[k] >= dens[k+1] && dens[k] > 0]
+    length(pk) < 2 && return uni
+    cuts = Float64[]
+    last = pk[1]
+    for k in pk[2:end]
+        v = last + argmin(view(dens, last:k)) - 1
+        if dens[v] < _FOLD_MODE_VALLEY * min(dens[last], dens[k])
+            push!(cuts, g[v]); last = k
+        elseif dens[k] > dens[last]
+            last = k
+        end
+    end
+    isempty(cuts) && return uni
+    edges = vcat(-Inf, cuts, Inf)
+    which(v) = searchsortedlast(edges, v)
+    m_ref = which(log(P_ref))
+    lab = which.(x)
+    rng(v) = isempty(v) ? [NaN, NaN] : exp.(collect(quantile(v, (0.025, 0.975))))
+    others = [Dict{String, Any}("P_range" => rng(x[lab .== m]),
+                                "fraction" => count(==(m), lab) / length(x))
+              for m in 1:length(edges)-1 if m != m_ref && any(==(m), lab)]
+    sel = keep[lab .== m_ref]
+    isempty(sel) && return uni
+    info = Dict{String, Any}("multimodal" => true, "n_modes" => length(others) + 1,
+                             "fraction_used" => length(sel) / length(x),
+                             "P_range_used" => rng(x[lab .== m_ref]), "other_modes" => others)
+    return (; idx = sel, info)
+end
+
 # Posterior draws behind the band of an RV phase fold: enough that the
 # percentiles at each phase are smooth (2500 left visible draw noise in the 2σ
 # and 3σ edges of HD 205577).
@@ -1315,6 +1389,13 @@ family fans out from a point on a near-vertical segment: the band jumped by
 hundreds of m/s between adjacent phases, a wall. For e → 0 the true longitude
 is the mean longitude, as constrained as the conjunction.
 
+When the period posterior of the draws is multimodal (`_fold_period_mode`), the
+band is made of the draws in the line's period mode only: draws whose periods
+differ by tens of percent cannot share a phase grid, and the band of the whole
+posterior then sat away from the line and the data (HD 205577: modes near
+2400 and 3800 d, the max-lp draw in the first). The fraction used and the other
+modes go to the run log and to `summary.json` (`fold_band_mode`).
+
 `n_draws` draws are taken at random from `pool` (those with a finite `:lp` in
 which `planet` exists, `_given_band_pool`); a draw with a non-finite value is
 left out.
@@ -1327,7 +1408,13 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     line = compute_rv_model_planet(theta, data, t, planet)
     ng = length(t)
     pool = _given_band_pool(chains, params, planet, pool)
-    isempty(pool) && return (; t0, P, t, band = _nan_bands(ng), line)
+    isempty(pool) && return (; t0, P, t, band = _nan_bands(ng), line, mode = nothing)
+    # a multimodal period posterior: the band is the line's mode
+    pm = _fold_period_mode(chains, planet, pool, P)
+    pool = pm.idx
+    if pm.info["multimodal"]
+        @info "RV fold K$planet: period posterior has $(pm.info["n_modes"]) modes; band from the line's mode" fraction_used = round(pm.info["fraction_used"]; digits = 3) P_range_used = round.(pm.info["P_range_used"]; sigdigits = 5) other_modes = [(P_range = round.(o["P_range"]; sigdigits = 5), fraction = round(o["fraction"]; digits = 3)) for o in pm.info["other_modes"]]
+    end
     e0, w0 = planet_e_w(theta, planet)
     θa = π + w0
     ta0 = _time_at_true_longitude(_planet_Tp(theta, data, planet), P, e0, w0, θa, t0)
@@ -1353,7 +1440,7 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
         models[n_ok, :] = m
     end
     band = n_ok == 0 ? _nan_bands(ng) : _band_quantiles(models, n_ok)
-    return (; t0, P, t, band, line)
+    return (; t0, P, t, band, line, mode = pm.info)
 end
 
 # `f` of the phase anchor `c`, into `out`: `c` itself in radians (Mo, phic), or
@@ -1898,3 +1985,23 @@ end
 const INSTRUMENT_NAMES = Ref(Dict{String,String}())
 const ASTROMETRY_NAMES = Ref(Dict{String,String}())
 _inst_display(ins) = get(INSTRUMENT_NAMES[], String(ins), String(ins))
+
+"""
+    _fold_mode_summary(chains, params, data) -> Dict{String, Any}
+
+`summary.json`'s `fold_band_mode`: for every planet with an RV fold, the period
+mode the fold's band is made of (`_fold_period_mode`), keyed `K<k>`.
+"""
+function _fold_mode_summary(chains, params, data)
+    out = Dict{String, Any}()
+    n_rv(data) > 0 || return out
+    for k in 1:params.config.max_kplanet
+        ref = _fold_reference(chains, params, k)
+        ref === nothing && continue
+        θ, pool = ref
+        pool = _given_band_pool(chains, params, k, pool)
+        isempty(pool) && continue
+        out["K$k"] = _fold_period_mode(chains, k, pool, planet_P(θ, k)).info
+    end
+    return out
+end

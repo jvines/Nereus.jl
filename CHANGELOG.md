@@ -24,6 +24,10 @@ git history (`git log --first-parent develop`).
   conjunction, an eccentric orbit whose conjunction falls on the periastron plunge (HD 205577, e = 0.87) drew a wall
   at phase 0: the 2σ edge stepped 834 m/s between adjacent phases, against 58 m/s for the curve; laid from apastron
   it steps 26 m/s.
+  When the period posterior of the credible draws is multimodal, the band is made of the draws in the line's (max-lp)
+  period mode only, and the fraction used and the other modes' period ranges go to the run log and to `summary.json`
+  (`fold_band_mode`); a unimodal posterior is unchanged. HD 205577 has modes near 2400 and 3800 d, the max-lp draw
+  in the first: the band of both sat away from the line and the data.
 - **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD
   colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase folds
   (data and residuals), the activity-GP decomposition (both panels; the top one had none), the posterior-predictive

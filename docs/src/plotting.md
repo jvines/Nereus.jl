@@ -224,7 +224,10 @@ points are de-trended with and the residuals are computed against. The
 draw's own curve on a fixed grid of 1000 phases, laid from the true longitude
 of the reference's apastron (where an orbit moves slowest; from conjunction,
 an eccentric orbit with its conjunction on the periastron plunge drew a wall),
-and the percentiles across draws at each phase. The y-range holds every point
+and the percentiles across draws at each phase. When the period posterior of
+the credible draws is multimodal, the band is made of the line's period mode
+only; the fraction used and the other modes go to the run log and to
+`summary.json` (`fold_band_mode`). The y-range holds every point
 with its error bar, the model line and the binned points, never the CI bands;
 `robust_ylim=true` zooms on the signal instead (see the start of this
 section).

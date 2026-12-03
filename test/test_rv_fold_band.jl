@@ -127,6 +127,41 @@ function _fb_eccentric()
     return params, data, chains
 end
 
+
+# A period posterior with two modes, 30% near 2400 d and 70% near 3800 d, the
+# max-lp draw in the first (HD 205577's shape); `bimodal = false` puts every
+# draw in the first.
+function _fb_bimodal(; bimodal = true)
+    rng = MersenneTwister(13)
+    Tc0 = 2_455_000.0
+    t = sort(Tc0 .+ (rand(rng, 40) .- 0.5) .* 1500)
+    data = Data(; t_rv = t, rv = zeros(40), rv_err = fill(5.0, 40), rv_inst = ones(Int, 40))
+    params = Params(; parametrization = ParametrizationConfig(time = :Tc), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    nd = 5000
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        hi = bimodal && i > 1 && rand(rng) < 0.7
+        z = i == 1 ? zeros(4) : randn(rng, 4)
+        P = (hi ? 3800.0 : 2400.0) * (1 + 0.02 * z[1])
+        e, w = 0.5 + 0.02 * z[2], 1.0 + 0.05 * z[3]
+        v = Dict("P_k1" => P, "K_k1" => 100.0, "sesinw_k1" => sqrt(e) * sin(w),
+                 "secosw_k1" => sqrt(e) * cos(w), "Tc_k1" => Tc0 + 2 * z[4],
+                 "gamma_HARPS" => 0.0, "sigma_HARPS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -sum(abs2, z) / 2 - (hi ? 1.0 : 0.0)
+    end
+    chains = Chains(arr, vcat(Symbol.(nm), :lp))
+    θ = Theta{Float64}(params)
+    for (j, x) in enumerate(nm)
+        set_param!(θ, x, arr[1, j, 1])
+    end
+    data.rv .= rv_predictions(θ, data)[1] .+ 5 .* randn(rng, 40)
+    return params, data, chains, arr, nm
+end
+
 @testset "RV fold bands and line" begin
     @testset "plot_rv_phasefold: the line is the max-lp model, phase 0 at its conjunction" begin
         target, chains, nm, arr = _fb_joint_target()
@@ -221,6 +256,42 @@ end
             end for i in sel[1:3:end]])
         lo2c = [quantile(view(M, :, j), 0.0228) for j in axes(M, 2)]
         @test jump(lo2c) > 3 * jl
+    end
+
+    @testset "band: a multimodal period posterior gives the band of the line's mode" begin
+        params, data, chains, arr, nm = _fb_bimodal()
+        Pcol = arr[:, findfirst(==("P_k1"), nm), 1]
+        all_idx = collect(1:size(arr, 1))
+        pm = Nereus._fold_period_mode(chains, 1, all_idx, 2400.0)
+        lowmode = findall(<(3100), Pcol)
+        @test pm.info["multimodal"] && pm.info["n_modes"] == 2
+        @test sort(pm.idx) == lowmode
+        @test isapprox(pm.info["fraction_used"], length(lowmode) / length(Pcol); atol = 1e-12)
+        @test 0.2 < pm.info["fraction_used"] < 0.4
+        lo, hi = only(pm.info["other_modes"])["P_range"]
+        @test 3500 < lo < 3800 < hi < 4100
+        @test only(pm.info["other_modes"])["fraction"] ≈ 1 - pm.info["fraction_used"]
+        # the fold: its band is the band of the line's mode alone
+        θ, pool = Nereus._fold_reference(chains, params, 1)
+        @test planet_P(θ, 1) ≈ 2400.0
+        ph = collect(range(-0.5, 0.5; length = 400))
+        Random.seed!(7)
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 4000)
+        @test fb.mode["multimodal"]
+        sub = Nereus._fold_period_mode(chains, 1, Nereus._given_band_pool(chains, params, 1, pool),
+                                       planet_P(θ, 1)).idx
+        @test all(<(3100), Pcol[sub])
+        Random.seed!(7)
+        fbs = Nereus._fold_band(chains, params, data, θ, 1, sub, ph; n_draws = 4000)
+        @test fb.band.lo2 ≈ fbs.band.lo2 && fb.band.hi2 ≈ fbs.band.hi2
+        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        s = Nereus._fold_mode_summary(chains, params, data)
+        @test s["K1"]["multimodal"] && s["K1"]["fraction_used"] == fb.mode["fraction_used"]
+        # a unimodal posterior: every draw, as before
+        params1, data1, chains1, arr1, _ = _fb_bimodal(; bimodal = false)
+        pm1 = Nereus._fold_period_mode(chains1, 1, collect(1:size(arr1, 1)), 2400.0)
+        @test !pm1.info["multimodal"] && pm1.info["fraction_used"] == 1.0
+        @test pm1.idx == collect(1:size(arr1, 1))
     end
 
     @testset "default plot set: no rv_astrom_phasefold" begin

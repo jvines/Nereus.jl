@@ -135,6 +135,14 @@ function run_job(cfg::AbstractDict)
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
+        # the period mode each RV fold's band is made of (a multimodal period
+        # posterior: the line's mode only), for the text to report
+        try
+            fbm = _fold_mode_summary(chains, params, data)
+            isempty(fbm) || (summary["fold_band_mode"] = fbm)
+        catch err
+            @warn "fold_band_mode not computed" exception = err
+        end
         # figures manifest: scan the rendered plots/ tree → logical_name → path,
         # where logical_name is the path relative to plots/ without extension
         # (e.g. "models/RV_phasefold_K1", "transdim/occupancy",
