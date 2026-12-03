@@ -210,6 +210,16 @@ _am_files(dir) = isdir(joinpath(dir, "models")) ?
         @test within(ft, Nereus._am_sky_frame(tiny, [tiny.zoom]; bars = true))
         @test ft[2] - ft[1] ≈ ft[4] - ft[3]
 
+        # A Gaia mission in the fit: the frame follows the orbit, as in a
+        # Gaia-only fit, and neither Hipparcos nor far Gaia CCDs set it.
+        Sgaia = merge(S, (names = ["Hipparcos", "Gaia"],))
+        fga = Nereus._am_wide_frame(Sgaia, 2.5)
+        gfr = Nereus._am_sky_frame(Sgaia, [Sgaia.zoom]; bars = false)
+        @test fga[2] - fga[1] <= gfr[2] - gfr[1] + 1e-12
+        tinyg = merge(tiny, (names = ["Hipparcos", "Gaia"],))
+        ftg = Nereus._am_wide_frame(tinyg, 2.5)
+        @test ftg[2] - ftg[1] ≈ 2.5 * extent(tinyg)
+
         # The keyword reaches the figure.
         out = mktempdir()
         plot_astrometry_model(chains, target.params, target.data; output = out,
