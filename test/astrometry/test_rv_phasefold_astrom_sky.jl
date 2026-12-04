@@ -106,6 +106,10 @@ end
         @test all(isempty(_rvsky_labelled(ax, "Relative astrometry"))
                   for ax in _rvsky_axes(fig))
         @test Nereus.CairoMakie.colorbuffer(fig) == Nereus.CairoMakie.colorbuffer(original)
+        S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+        standalone = Nereus._am_sky_figure(S, 1:S.n_inst;
+                                          frame = Nereus._am_wide_frame(S, 1.5))
+        @test length(_rvsky_axes(standalone)) == 1
     end
 
     @testset "relative data, orbit, errors and epoch connectors are drawn" begin
@@ -128,6 +132,13 @@ end
         @test maximum(abs, R.x_t) > 10 * maximum(abs, S.x_t)
         @test R.xn == rel.ra_off && R.yn == rel.dec_off
         @test R.σx == rel.ra_err && R.σy == rel.dec_err
+        for insts in (collect(1:S.n_inst), [S.zoom])
+            standalone = Nereus._am_sky_figure(S, insts;
+                                              frame = Nereus._am_wide_frame(S, 1.5))
+            @test length(_rvsky_axes(standalone)) == 2
+            @test count(a -> !isempty(_rvsky_labelled(a, "Relative astrometry")),
+                        _rvsky_axes(standalone)) == 1
+        end
 
         mktempdir() do dir
             fig = plot_rv_phasefold_astrom_sky(chains, target.params, target.data;

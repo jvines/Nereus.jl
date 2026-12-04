@@ -130,7 +130,84 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
 
     return (; iad, oc, σ, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
-              cols = cool_pastel(n_inst))
+              cols = cool_pastel(n_inst),
+              relative = _am_relative_scene(orb, data, planet_idx, tp, P_d; n_track))
+end
+
+"""The companion-host orbit and its measured epochs, in mas, from the reflex draw."""
+function _am_relative_scene(orb, data, planet_idx, tp, P_d; n_track::Int)
+    _has_relastrom(data, planet_idx) || return nothing
+    rel = data.relastrom
+    sel = findall(==(planet_idx), rel.planet_idx)
+    model = [relastrom_offset(orb, t) for t in rel.t[sel]]
+    e = PlanetOrbits.eccentricity(orb)
+    track = [relastrom_offset(orb, tp + P_d / 2π * (E - e * sin(E)))
+             for E in range(0, 2π; length = n_track)]
+    return (; x_t = Float64[p[1] for p in track],
+              y_t = Float64[p[2] for p in track],
+              xm = Float64[p[1] for p in model], ym = Float64[p[2] for p in model],
+              xn = rel.ra_off[sel], yn = rel.dec_off[sel],
+              σx = rel.ra_err[sel], σy = rel.dec_err[sel],
+              peri = relastrom_offset(orb, tp),
+              p1 = relastrom_offset(orb, tp + 0.1 * P_d),
+              p2 = relastrom_offset(orb, tp + 0.1 * P_d + P_d / 200))
+end
+
+"""Relative-orbit units depend on the unpadded projected span, not the data scatter."""
+function _am_relative_units!(ax, R)
+    span = max(maximum(R.x_t) - minimum(R.x_t), maximum(R.y_t) - minimum(R.y_t))
+    unit = span > 2000 ? "arcsec" : "mas"
+    ax.xlabel = _sky_xlabel(unit)
+    ax.ylabel = _sky_ylabel(unit)
+    # Coordinates stay in mas, as in `_angle_units!`, with a shared tick scale.
+    ax.xtickformat = unit == "mas" ? Makie.automatic : _scaled_ticklabels(0.001)
+    ax.ytickformat = unit == "mas" ? Makie.automatic : _scaled_ticklabels(0.001)
+    return unit
+end
+
+"""Draw the measured relative orbit with marginal RA/Dec error bars and epoch O−C."""
+function _am_draw_relative!(ax, R)
+    frame = _square_frame(vcat(R.x_t, 0.0, R.xn .- R.σx, R.xn .+ R.σx),
+                          vcat(R.y_t, 0.0, R.yn .- R.σy, R.yn .+ R.σy))
+    con = Point2f[]
+    for g in eachindex(R.xn)
+        push!(con, Point2f(R.xm[g], R.ym[g]), Point2f(R.xn[g], R.yn[g]))
+    end
+    linesegments!(ax, con; color = (:gray30, 0.6), linewidth = 0.8, linestyle = :dash)
+    col, peri_col = cool_pastel(2)
+    errorbars!(ax, R.xn, R.yn, R.σx; direction = :x, color = col, linewidth = ERRBAR_LW)
+    errorbars!(ax, R.xn, R.yn, R.σy; direction = :y, color = col, linewidth = ERRBAR_LW)
+    lines!(ax, R.x_t, R.y_t; color = NEREUS_COLORS.model, linewidth = 2,
+           label = "Best fit")
+    scatter!(ax, R.xn, R.yn; color = col, marker = sky_inst_marker(1), markersize = 9,
+             strokewidth = 0.8, strokecolor = :black, label = "Relative astrometry")
+    scatter!(ax, [R.peri[1]], [R.peri[2]]; color = peri_col, marker = :diamond,
+             markersize = 15, strokewidth = 1.2, strokecolor = :black, label = "Periastron")
+    scatter!(ax, [0.0], [0.0]; color = :black, marker = :cross, markersize = 20,
+             strokewidth = 0, label = "Host star")
+    _sky_motion_arrow!(ax, R.p1, R.p2, frame[2] - frame[1])
+    _sky_limits!(ax, frame...)
+    _am_relative_units!(ax, R)
+    return ax
+end
+
+"""Append the optional companion-relative sky panel and its legend below a sky panel."""
+function _am_relative_panel!(fig, row, R)
+    R === nothing && return nothing
+    ax = _am_sky_axis(fig[row, 1])
+    _am_draw_relative!(ax, R)
+    _am_legend!(fig[row + 1, 1], ax; nbanks = 2)
+    return ax
+end
+
+"""Standalone reflex sky figure, with a relative panel when that companion has data."""
+function _am_sky_figure(S, insts; frame, box = nothing, linewidth::Real = 2.5)
+    fig = Figure(; size = S.relative === nothing ? (1000, 1100) : (1000, 2100))
+    ax = _am_sky_axis(fig[1, 1])
+    _am_draw_sky!(ax, S, insts; frame, box, linewidth)
+    _am_legend!(fig[2, 1], ax; nbanks = 2)
+    _am_relative_panel!(fig, 3, S.relative)
+    return fig
 end
 
 """
@@ -412,8 +489,12 @@ for the layout: wide with a zoom column, tall with one mission.
 
 Saves `models/astrometry_model_K<k>.<fmt>` and, with `panels = true`, each panel
 as its own figure beside it: `..._sky`, `..._sky_<mission>` (the zoom) and
-`..._oc_<mission>`. Returns the combined `Figure`; an empty one, with nothing
-saved, when there is nothing to picture (`_astrometry_model_scene`).
+`..._oc_<mission>`. The standalone sky figures add the companion's relative
+orbit below the reflex when it has relative astrometry, with error bars and
+connectors to the model at each epoch. Its units are mas, or arcsec when the
+projected orbit spans more than 2000 mas. Returns the combined `Figure`; an
+empty one, with nothing saved, when there is nothing to picture
+(`_astrometry_model_scene`).
 """
 function plot_astrometry_model(chains, params, data;
                                planet_idx::Int = 1,
@@ -447,19 +528,11 @@ function plot_astrometry_model(chains, params, data;
     with_theme(nereus_theme()) do
         # ---- each panel on its own -------------------------------------
         if panels && base !== nothing
-            let fig = Figure(; size = (1000, 1100))
-                ax = _am_sky_axis(fig[1, 1])
-                _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
-                              linewidth = wide_lw)
-                _am_legend!(fig[2, 1], ax; nbanks = 2)
-                save_fig(fig, "_sky")
-            end
+            save_fig(_am_sky_figure(S, insts; frame = frame_all, box = frame_zoom,
+                                    linewidth = wide_lw), "_sky")
             if S.zoom != 0
-                fig = Figure(; size = (1000, 1100))
-                ax = _am_sky_axis(fig[1, 1])
-                _am_draw_sky!(ax, S, [S.zoom]; frame = frame_zoom)
-                _am_legend!(fig[2, 1], ax; nbanks = 2)
-                save_fig(fig, "_sky_" * _mission_slug(S.names[S.zoom]))
+                save_fig(_am_sky_figure(S, [S.zoom]; frame = frame_zoom),
+                         "_sky_" * _mission_slug(S.names[S.zoom]))
             end
             for m in insts
                 fig = Figure(; size = (1100, 520))
@@ -504,7 +577,7 @@ end
 """
     plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx=1,
                                  color_by=:instrument, output=nothing, fmt=:png,
-                                 save_pdf=false, figsize=(1000, 1750),
+                                 save_pdf=false, figsize=nothing,
                                  n_draws=RV_FOLD_N_DRAWS, credmass=0.85,
                                  subtract_gp=true, robust_ylim=false,
                                  ylim_instruments=nothing,
@@ -521,11 +594,18 @@ Companion `planet_idx` of an RV + epoch-astrometry fit in one figure.
        instrument its pastel `cool` colour and a legend entry; `color_by = :bjd`
        colours the points by BJD on the `cool` colormap, with a colorbar.
 
-  Bottom: the sky-plane orbit with the binned abscissae of every mission, the
+  Below: the sky-plane orbit with the binned abscissae of every mission, the
        `_sky` panel of [`plot_astrometry_model`](@ref), drawn by the same code.
 
+  With relative astrometry for this companion, a third panel shows its orbit
+       relative to the host, the measured offsets with RA/Dec error bars, and
+       connectors to the model at the observed epochs. Units are mas, or arcsec
+       when the projected orbit spans more than 2000 mas. Without these data
+       the two-panel layout is unchanged. The default size is (1000, 1750),
+       or (1000, 2650) with the relative panel; `figsize` overrides it.
+
 Saves `models/rv_phasefold_astrom_sky_K<k>.<fmt>` and, when there are two or
-more missions, `..._K<k>_<mission>` with the bottom panel zoomed on the most
+more missions, `..._K<k>_<mission>` with the reflex panel zoomed on the most
 precise one (as `astrometry_model_K<k>_sky_<mission>`). Needs RV data and IAD;
 returns an empty `Figure`, saving nothing, without them.
 """
@@ -535,7 +615,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                                       output::Union{Nothing, String} = nothing,
                                       fmt::Symbol = :png,
                                       save_pdf::Bool = false,
-                                      figsize = (1000, 1750),
+                                      figsize = nothing,
                                       n_draws::Int = RV_FOLD_N_DRAWS,
                                       credmass::Real = 0.85,
                                       subtract_gp::Bool = true,
@@ -570,8 +650,10 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
     save_fig(fig, suffix) = base === nothing ? nothing :
         _save_plot("$(base)$(suffix).$fmt", fig; save_pdf = save_pdf, px_per_unit = 3)
 
+    fig_size = something(figsize, S.relative === nothing ? (1000, 1750) : (1000, 2650))
+    fold_height = S.relative === nothing ? 0.40 : 0.27
     with_theme(nereus_theme()) do
-        fig = Figure(; size = figsize)
+        fig = Figure(; size = fig_size)
         # The fold is computed once; the zoom variant swaps the sky panel only.
         plot_rv_phasefold(chains, params, data; planet = planet_idx,
                           n_draws, credmass, subtract_gp, robust_ylim,
@@ -581,12 +663,13 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                       linewidth = _am_wide_linewidth(S))
         leg = _am_legend!(fig[3, 1], ax; nbanks = 2)
-        rowsize!(fig.layout, 1, Makie.Relative(0.40))
+        _am_relative_panel!(fig, 4, S.relative)
+        rowsize!(fig.layout, 1, Makie.Relative(fold_height))
         save_fig(fig, "")
         if S.zoom != 0 && base !== nothing
             # A fresh figure: deleting and redrawing the sky axis in place left
             # the RV panel blank in the saved zoom variant.
-            fz = Figure(; size = figsize)
+            fz = Figure(; size = fig_size)
             plot_rv_phasefold(chains, params, data; planet = planet_idx,
                               n_draws, credmass, subtract_gp, robust_ylim,
                               ylim_instruments, ylim_exclude, inst_palette, color_by,
@@ -594,7 +677,8 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
             axz = _am_sky_axis(fz[2, 1])
             _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
             _am_legend!(fz[3, 1], axz; nbanks = 2)
-            rowsize!(fz.layout, 1, Makie.Relative(0.40))
+            _am_relative_panel!(fz, 4, S.relative)
+            rowsize!(fz.layout, 1, Makie.Relative(fold_height))
             save_fig(fz, "_" * _mission_slug(S.names[S.zoom]))
         end
         fig

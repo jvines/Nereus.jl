@@ -11,6 +11,13 @@ git history (`git log --first-parent develop`).
 
 ### Added (astrometry)
 
+- **Relative astrometry in RV/sky figures.** `rv_phasefold_astrom_sky_K<k>`
+  adds a third panel for companions with relative astrometry: the best-fit
+  companion-host orbit, measured offsets with RA/Dec error bars and epoch
+  connectors, periastron and direction of motion. Standalone
+  `astrometry_model_K<k>_sky` figures and their mission zooms include the same
+  panel. The relative orbit uses mas, switching to arcsec above a projected
+  span of 2000 mas; companions without relative data retain their layout.
 - **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,
   derived outputs and photocentre handling while contributing exactly zero to the RV and
   transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an outer companion from absolute
