@@ -2259,7 +2259,7 @@ end
         @test length(td.birth_strategies) == 2
         @test td.birth_strategies[1] isa PriorBirth
         @test td.birth_strategies[2] isa InformedBirth
-        @test td.birth_weights ≈ [0.3, 0.7]
+        @test td.birth_weights ≈ [0.5, 0.5]
         @test td.transdim_fraction == 0.2
     end
 

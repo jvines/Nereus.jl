@@ -171,6 +171,8 @@ const TEST_UNITS = [
     (name = "test_ess_resume.jl", seconds = 145, files = ["test_ess_resume.jl"]),
     (name = "test_moms_resume.jl", seconds = 95, files = ["test_moms_resume.jl"]),
     (name = "test_transdim_pt_emcee_defaults.jl", seconds = 666, files = ["test_transdim_pt_emcee_defaults.jl"]),
+    # Seeded modest-SNR RV recovery plus mixture/cache checks; runtime estimated.
+    (name = "test_transdim_informed_mix.jl", seconds = 180, files = ["test_transdim_informed_mix.jl"]),
     (name = "test_circular.jl", seconds = 69, files = ["test_circular.jl"]),
     (name = "test_node_flip.jl", seconds = 27, files = ["test_node_flip.jl"]),
     (name = "test_circular_wrap.jl", seconds = 60, files = ["test_circular_wrap.jl"]),

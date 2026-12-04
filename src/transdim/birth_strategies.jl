@@ -88,7 +88,7 @@ const INFORMED_SIGMA_E = 0.15    # width for sesinw/secosw birth (bias toward e�
 const INFORMED_SIGMA_MO = 0.3    # width for Mo proposal around LS phase estimate
 const INFORMED_OVERSAMPLE = 5    # Lomb-Scargle oversampling factor
 # Recompute the informed-birth periodogram/BLS peaks every N birth attempts
-# (per thread). The peaks are data-driven and barely shift run-to-run, so a
+# (per RNG and rounded active-period set). The peaks change slowly, so a
 # stale cache only costs the occasional re-proposal of an already-found period
 # (rejected), never a missed planet — so we cache for many attempts and pay the
 # (decimated) BLS fold rarely. 500 vs the old 100 ≈ 5× fewer recomputes.
@@ -1169,9 +1169,9 @@ end
 # and every resulting birth misses e's 4e-4-wide phase needle (measured:
 # 9,961 cold multi-try selections of e → 22 acceptances with a thread-keyed
 # cache). Keying by (rng, active periods) makes proposals state-consistent;
-# walkers sharing the locked state share one entry, so cold-chain reuse
-# stays high. Rounded to 2 log-P decimals so basin-level param scatter
-# across walkers doesn't fragment the key.
+# each walker reuses its entry within a locked period basin, so cold-chain
+# reuse stays high. Rounded to 1 log-P decimal so small parameter changes
+# within a walker do not fragment the key.
 #
 # The signature is built in two parts, the walker's (`_active_set_key`) and the
 # RNG's, so a checkpoint can carry a walker's entries over to a new RNG object

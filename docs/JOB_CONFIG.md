@@ -499,10 +499,12 @@ rather than a single number trusted.
   //      moms, daedalus}; src/runner.jl:1608-1668) ---------------------
   "transdim": {
     "max_kplanet": 2,                      // REQUIRED
-    // birth_strategies (src/runner.jl:318-320,1608-1614):
+    // Without birth_strategies: PriorBirth + RV-only InformedBirth.
+    "informed_weight": 0.5,                // number in [0,1]; only used without birth_strategies
+    // Explicit birth_strategies override that default mixture:
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
-    "birth_strategies": ["PriorBirth"],
-    "birth_weights":    [1.0],             // must match birth_strategies length
+    "birth_strategies": ["PriorBirth", "InformedBirth"],
+    "birth_weights":    [0.5, 0.5],        // must match birth_strategies length; sum to 1
     "transdim_fraction": 0.3,              // fraction of steps that jump dimension (default 0.3)
     "planets": true,                       // toggle planet-count dimension (default true)
     "noise":   false,                      // toggle noise-model dimension (default false)
@@ -511,6 +513,12 @@ rather than a single number trusted.
     "noise_exclusion_groups": []           // arrays of toggleable entries (index or label);
                                            //   at most one of each group is active at a time
   },
+  // InformedBirth uses RV residual Lomb–Scargle peaks, including in joint
+  // RV + photometry fits. Only an explicit JointInformedBirth uses BLS too.
+  // transdim_pt_emcee runs informed moves only at beta > 0.3; the blind
+  // strategies (or native MoMS when none are listed) serve hotter rungs.
+  // sampler.kwargs.informed_birth_fraction overrides the informed share,
+  // preserving relative weights if both informed types are listed.
   // `noise` defaults to true when `toggleable` is non-empty. An index out of
   // range, an unknown label, a group member that is not toggleable or a group
   // of fewer than 2 is a validation error. Two models the likelihood cannot
