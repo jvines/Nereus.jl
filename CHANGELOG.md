@@ -26,9 +26,19 @@ git history (`git log --first-parent develop`).
   on `[0, upper]` and supports sampling, gradients, packed evaluation, saved
   prior metadata, and config names `halfcauchy`, `HalfCauchyPrior`, and
   `half_cauchy`. Additive jitter defaults in `Params` and job configs use the data set's median formal
-  uncertainty as their scale and retain their upper bounds. Prior-drawn
+  uncertainty as their scale. Prior-drawn
   walkers start with median jitter near that scale; explicit priors override
   the defaults. This changes jitter prior densities and therefore evidences.
+
+### Fixed (priors)
+
+- **Broad default jitter bounds.** Every RV series, including Gaia RVS,
+  obliquity RVs, and activity-dependent RV jitter baselines, uses an upper bound
+  of `2e4` m/s. Relative astrometry, Hipparcos IAD, and Gaia DR4 epoch astrometry
+  use `1000` times their median formal error. The half-Cauchy scale remains the
+  median formal error, concentrating walker starts near zero while allowing
+  large excess scatter from unmodelled companions. Explicit priors override
+  these defaults; the changed truncation normalisation affects evidences.
 
 ### Fixed (astrometry)
 

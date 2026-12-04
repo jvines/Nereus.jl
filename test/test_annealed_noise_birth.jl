@@ -393,6 +393,8 @@ using Random, Statistics
         # so) gets R+J -> R wrong, since M is not activatable there; and a swap
         # chosen only when a member is active (birth/death otherwise) made each
         # member twice as likely as "none" at the default swap rate of 0.5.
+        # Keep the activity-jitter prior small relative to the formal errors:
+        # its default 2e4 m/s cap would make this likelihood non-flat.
         es = MaternGP(); rot = CeleriteRotation(channel = :rv)
         ad = ActivityJitter(indicator = "rhk")
         flat = Data(t_rv = t, rv = rv, rv_err = fill(1e4, N), rv_inst = ones(Int, N),
@@ -402,7 +404,8 @@ using Random, Statistics
             instruments = InstrumentConfig(rv = ["I1"]), data = flat,
             priors = Dict{String,PriorSpec}(
                 "gamma_I1" => UniformPrior(-3rvmax, 3rvmax),
-                "sigma_I1" => LogUniformPrior(0.2, 12.0)),
+                "sigma_I1" => LogUniformPrior(0.2, 12.0),
+                "jit_base_rhk_I1" => HalfCauchyPrior(SIG, 12.0)),
             noise_models = NoiseModel[es, rot, ad], transdim_noise = true,
             stability = :none)
         tg = NereusTarget(params, flat; unconstrained = false)

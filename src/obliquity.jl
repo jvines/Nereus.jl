@@ -306,10 +306,7 @@ function obliquity_params(data::Data, inst_names::Vector{String};
         end
     end
     for (idx, tag) in enumerate(inst_names)
-        # RM nights: the paper-standard oscillator and jitter boxes, only for
-        # the parameters that exist (a caller's own noise models may differ).
-        scale = _jitter_scale(_inst_rv_errors(data, [idx]), 5.0)
-        pr["sigma_$tag"] = HalfCauchyPrior(scale, 10^3.5)
+        pr["sigma_$tag"] = _default_rv_jitter_prior(tag, _inst_rv_errors(data, [idx]))
     end
     for m in nms
         (m isa CeleriteSHO && m.channel === :rv) || continue

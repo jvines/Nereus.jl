@@ -60,7 +60,7 @@ using Random, Statistics
             pr = p.config.priors["sigma_$name"]
             @test pr.dist isa Nereus.HalfCauchy
             @test pr.dist.scale == median(d.rv_err[d.rv_inst .== idx])
-            @test pr.hi == 10^3.5
+            @test pr.hi == 2.0e4
         end
         rng = MersenneTwister(1)
         dup = [mk("A", Tc, 5, 1.0, rng), mk("A", Tc + P, 5, 1.0, rng)]

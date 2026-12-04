@@ -56,8 +56,8 @@ end
                  indicator_errs = Dict("bis" => fill(0.2, 8)))
         ic = InstrumentConfig(rv = ["X"], pm = ["TESS"], as = ["GPI"])
         p = Params(max_kplanet = 0, planet_modes = typeof(RV_ONLY)[], instruments = ic, data = d, stability = :none)
-        for (name, scale, upper) in (("sigma_X", 2.0, 50.0), ("jitter_TESS", 0.002, 0.1),
-                                    ("sigma_as_GPI", 1.0, 10.0))
+        for (name, scale, upper) in (("sigma_X", 2.0, 2.0e4), ("jitter_TESS", 0.002, 0.1),
+                                    ("sigma_as_GPI", 1.0, 1000.0))
             pr = p.config.priors[name]
             @test pr.dist isa Nereus.HalfCauchy
             @test pr.dist.scale == scale
@@ -68,7 +68,7 @@ end
         pr = Nereus.default_priors(p.config, Data(relastrom = rel))["sigma_as_GPI"]
         @test pr.dist isa Nereus.HalfCauchy
         @test pr.dist.scale ≈ median([rel.ra_err; rel.dec_err])
-        @test bounds(pr) == (0.0, 0.01) # preserve the cap floor while using the raw median
+        @test bounds(pr) == (0.0, 1000 * pr.dist.scale)
         # The actual walker path, including informed initialization, retains prior draws.
         pi = Params(max_kplanet = 1, planet_modes = [RV_ONLY], instruments = ic,
                     data = d, stability = :none,
@@ -99,10 +99,34 @@ end
         pa = Params(max_kplanet = 0, planet_modes = typeof(RV_ONLY)[],
                     instruments = InstrumentConfig(iad = ["Hipparcos", "GaiaDR4"]),
                     data = Data(iad = iad), stability = :none)
-        for (name, scale, cap) in (("Hipparcos", 2.0, 20.0), ("GaiaDR4", 0.0002, 0.01))
+        for (name, scale) in (("Hipparcos", 2.0), ("GaiaDR4", 0.0002))
             pr = pa.config.priors["sigma_iad_$name"]
             @test pr.dist isa Nereus.HalfCauchy
-            @test pr.dist.scale == scale && pr.hi == cap
+            @test pr.dist.scale == scale
+            @test bounds(pr) == (0.0, 1000 * scale)
+            @test isfinite(logpdf(pr, 100 * scale))
+        end
+        # Every astrometric instrument, including configured channels without data.
+        for scale in (0.0002, 0.02, 2.0)
+            rel = RelAstromData(t = [57000.0, 57001.0], ra_off = zeros(2), dec_off = zeros(2),
+                               ra_err = fill(scale, 2), dec_err = fill(3 * scale, 2))
+            ast = Params(max_kplanet = 0, planet_modes = typeof(RV_ONLY)[],
+                         instruments = InstrumentConfig(as = ["GPI", "Other"]),
+                         data = Data(relastrom = rel), stability = :none)
+            for (name, knee) in (("sigma_as_GPI", 2 * scale),
+                                 ("sigma_as_Other", 1.0))
+                pr = ast.config.priors[name]
+                @test pr.dist isa Nereus.HalfCauchy
+                @test pr.dist.scale ≈ knee
+                @test bounds(pr) == (0.0, 1000 * pr.dist.scale)
+                @test isfinite(logpdf(pr, 100 * pr.dist.scale))
+            end
+        end
+        fallback = Nereus.default_priors(pa.config, d)
+        for name in ("Hipparcos", "GaiaDR4")
+            pr = fallback["sigma_iad_$name"]
+            @test pr.dist.scale == 1.0
+            @test bounds(pr) == (0.0, 1000.0)
         end
         override = UniformPrior(0.0, 4.0)
         po = Params(max_kplanet = 0, planet_modes = typeof(RV_ONLY)[], instruments = ic, data = d, stability = :none,
@@ -112,6 +136,7 @@ end
         Nereus._default_noise_priors!(dic, ActivityJitter(indicator = "bis"), ic, d, 10.0, 1.0)
         @test dic["jit_base_bis_X"].dist isa Nereus.HalfCauchy
         @test dic["jit_base_bis_X"].dist.scale == 2.0
+        @test bounds(dic["jit_base_bis_X"]) == (0.0, 2.0e4)
         for kernel in (:white, :qp)
             Nereus._default_noise_priors!(dic, IndicatorFloor(channels = [:bis], kernel = kernel), ic, d, 10.0, 1.0)
             nm = kernel == :white ? "ind_floor_bis" : "ind_floor_bis_jit"

@@ -988,23 +988,24 @@ absolute-astrometry reflex by `(B − β)/B`. The RV is the primary's and the
 Every additive jitter uses `HalfCauchyPrior(scale, upper)`, with its mode at
 zero and a heavy `1/x²` tail. `scale` is the data set's median formal error;
 shared parameters pool the errors of their instruments. Explicit `priors`
-entries override defaults. The current caps are retained:
+entries override defaults. RV and astrometric caps allow large excess scatter
+while the half-Cauchy shape concentrates walker starts near zero:
 
 | Jitter | Scale | Upper |
 |---|---|---|
-| RV `sigma_<inst>` | median `rv_err` (m/s) | `max(50, 3·scale)`; Gaia RVS: `2e4` |
-| Relative astrometry `sigma_as_<inst>` | median RA/Dec error (mas) | `10·max(scale, 1e-3)` |
-| Hipparcos / Gaia DR4 `sigma_iad_<inst>` | median abscissa error (mas) | `10·max(scale, 1e-3)` |
+| RV `sigma_<inst>` | median `rv_err` (m/s) | `2e4` for every series, including Gaia RVS |
+| Relative astrometry `sigma_as_<inst>` | median RA/Dec error (mas) | `1000·scale` |
+| Hipparcos / Gaia DR4 `sigma_iad_<inst>` | median abscissa error (mas) | `1000·scale` |
 | Photometry `jitter_<inst>` | median `flux_err` | `0.1` |
 | Transit timing `sigma_tt_k<k>` | median used `tc_err` (days) | `10·max(scale, ephemeris RMS)` |
 | CCF `ccf_jit_<tag>[_<epoch>]` | median normalized pixel error, per epoch or pooled when shared | existing cap: max(1, 10·scatter) when normalized, else 10·scatter |
 | Tomography `tomo_jit_<tag>` | upper / 1000 (no formal-error field) | 1 for map scatter below 1, otherwise 10·scatter |
-| Activity jitter `jit_base_<ind>_<inst>` | median `rv_err` | `3·rv_max` |
+| Activity jitter `jit_base_<ind>_<inst>` | median `rv_err` (m/s) | `2e4` |
 | Activity GP `gp_act_jit_<ch>` | median indicator error | `30·scale` |
 | Indicator floor `ind_floor_<ch>` / `ind_floor_<ch>_jit` | median indicator error | `20·spread` / `5·spread` |
 
-CCF without formal errors uses upper / 1000. The obliquity wrapper keeps
-its RV cap of `10^3.5` m/s and uses the median formal error as its scale.
+CCF without formal errors uses upper / 1000. The obliquity wrapper uses
+the same RV cap of `2e4` m/s and the median formal error as its scale.
 Without formal errors, nominal scales are 5 m/s (RV), 1 mas (astrometry),
 `1e-4` (flux), `1e-3` d (transit timing, capped at 1 d), or one tenth of the
 indicator's robust spread. A half-Cauchy configured with only `[scale]`

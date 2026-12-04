@@ -85,14 +85,17 @@ With no upper bound, the density is `2 / (π s [1 + (x/s)^2])` and the
 median is `s`. The mode is zero and the tail falls as `1/x²`.
 This is the default for every additive jitter in framework fits (`Params`
 and job configs): its scale is the median
-formal uncertainty of the corresponding data set. Existing upper bounds
-are retained. Shared jitter pools the formal errors of its instruments.
+formal uncertainty of the corresponding data set. Every RV series, including
+Gaia RVS and obliquity RVs, has an upper bound of `2e4` m/s. Astrometric
+jitters have an upper bound of `1000` times their scale. These broad bounds
+allow excess scatter while the half-Cauchy shape concentrates walker starts
+near zero. Shared jitter pools the formal errors of its instruments.
 Explicit priors override these defaults. Walker initialization uses the
 same quantile transform; informed starts preserve the jitter draws, and
 an enabled IAD burn-in hold fixes those jitters at zero until release.
 
 ```julia
-priors["sigma_HARPS"] = HalfCauchyPrior(1.0, 50.0) # m/s
+priors["sigma_HARPS"] = HalfCauchyPrior(1.0, 2e4) # m/s
 priors["jitter_TESS"] = HalfCauchyPrior(2e-4, 0.1) # flux
 ```
 
@@ -302,7 +305,7 @@ plots are RM-consistent. Render the in-transit anomaly with the
 | Parameter | Meaning | Default |
 |---|---|---|
 | `gamma_<INST>` | RV zero-point offset | `UniformPrior(μ_inst ± spread)`, `spread = max(3·std_inst, 3·rv_scatter, 100)`; widened to **≥ ±3×10⁴ m/s for joint RV+astrometry** (see note); frozen to `FixedPrior(0.0)` under `marginalize_gamma`, which integrates the offset against a flat measure and rejects a prior supplied for it |
-| `sigma_<INST>` | extra Gaussian RV jitter (m/s) | `HalfCauchyPrior(median(rv_err), max(50, 3·median(rv_err)))`; Gaia RVS uses upper `2e4` |
+| `sigma_<INST>` | extra Gaussian RV jitter (m/s) | `HalfCauchyPrior(median(rv_err), 2e4)` for every series, including Gaia RVS |
 | `dvdt` | linear RV trend (if `trend_order ≥ 1`) | `UniformPrior(-1, 1)` |
 | `d2vdt2` | quadratic RV trend (if `trend_order = 2`) | `UniformPrior(-0.01, 0.01)` |
 
@@ -349,17 +352,16 @@ set `density = :rho_star` (see [`parametrizations.md`](parametrizations.md)).
 
 | Parameter | Default |
 |---|---|
-| `sigma_as_<INST>` | `HalfCauchyPrior(m, 10·max(m, 1e-3))`, `m` = median RA/Dec formal error (mas) |
-| `sigma_iad_<INST>` | `HalfCauchyPrior(m, 10·max(m, 1e-3))`, `m` = median formal abscissa error (mas), per Hipparcos or Gaia DR4 instrument |
+| `sigma_as_<INST>` | `HalfCauchyPrior(m, 1000·m)`, `m` = median RA/Dec formal error (mas) |
+| `sigma_iad_<INST>` | `HalfCauchyPrior(m, 1000·m)`, `m` = median formal abscissa error (mas), per Hipparcos or Gaia DR4 instrument |
 | `sigma_tt_k<k>` | `HalfCauchyPrior(m, 10·max(m, rms))`, `m` = median used `tc_err` and `rms` = least-squares ephemeris residual RMS (days) |
 | `tomo_jit_<tag>` | `HalfCauchyPrior(U/1000, U)`; no formal errors, `U = 1` for map scatter below 1, otherwise `10·scatter` |
 | `ccf_jit_<tag>[_<epoch>]` | median normalized pixel error, per epoch or pooled when shared; existing cap `U = max(1, 10·CCF scatter)` for normalized profiles, otherwise `10·CCF scatter`; fallback scale `U/1000` |
 | `ind_floor_<ch>` | `HalfCauchyPrior(m, 20·spread)`, formal indicator-error median `m`, robust channel `spread` |
 | `ind_floor_<ch>_jit` | `HalfCauchyPrior(m, 5·spread)` for the QP indicator floor |
 
-Astrometric caps retain their 0.01 mas minimum. The obliquity wrapper uses
-the median formal RV error and retains its `10^3.5` m/s cap.
-Astrometry without formal errors uses a scale of 1 mas; transit timing
+Astrometry without formal errors uses a scale of 1 mas and a cap of 1000 mas;
+RV jitter without formal errors uses a scale of 5 m/s and a cap of `2e4` m/s. Transit timing
 without data uses `HalfCauchyPrior(1e-3, 1)` days. Indicator floors without
 formal errors use one tenth of the channel's robust spread.
 
@@ -393,7 +395,7 @@ coexists (`_gp_suffix`). Per-instrument models append `_<INST>`.
 | `MAModel(order = q, channel)` | `ma_omega_<j>_<INST><s>`, `ma_beta_<j>_<INST><s>`, `j = 1..q` | ω: `UniformPrior(-1, 1)`; β (timescale): `LogUniformPrior(min_cadence, 365)` |
 | `ActivityDecorrelation(indicators)` | `C_<ind>_<INST>` per indicator that has finite values for that instrument | `UniformPrior(-1, 1)` |
 | `ActivityDecorrelation(..., derivative=true)` | adds `Cdot_<ind>_<INST>` (FF′, Aigrain+ 2012) | `UniformPrior(-1, 1)` |
-| `ActivityJitter(indicator)` | `jit_base_<ind>_<INST>`, `jit_act_<ind>_<INST>` | base: `HalfCauchyPrior(median(rv_err), 3·rv_max)`; act: `UniformPrior(-50, 50)` |
+| `ActivityJitter(indicator)` | `jit_base_<ind>_<INST>`, `jit_act_<ind>_<INST>` | base: `HalfCauchyPrior(median(rv_err), 2e4)`; act: `UniformPrior(-50, 50)` |
 | `IndicatorFloor(channels; kernel=:white)` | `ind_floor_<ch>` | `HalfCauchyPrior(med_err, 20·spread)`, `spread` = channel MAD |
 | `IndicatorFloor(channels; kernel=:qp)` | `ind_floor_period`, `ind_floor_lambda_e`, `ind_floor_lambda_p`, `ind_floor_<ch>_amp`, `ind_floor_<ch>_jit` | kernel parameters LogUniform; white jitter `HalfCauchyPrior(med_err, 5·spread)` |
 | `CeleriteSHO(channel)` | `gp_log_S0<s>`, `gp_log_Q<s>`, `gp_log_omega0<s>` | `UniformPrior(-5,15)`, `UniformPrior(-2,5)`, `UniformPrior(-3,5)` |

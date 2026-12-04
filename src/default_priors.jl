@@ -72,16 +72,6 @@ function _gamma_default_bounds(inst_rv::AbstractVector{<:Real}, rv_scatter::Real
     return (mu - spread, mu + spread)
 end
 
-"""
-    _is_gaia_rvs_name(label) -> Bool
-
-Whether an RV instrument label is the Gaia RVS epoch series: `Gaia`
-(`GAIA_RV_INSTRUMENT`, what Nereus names the DR4 epoch RVs it fetches), the older
-`GAIA_RVS`, or any name beginning with `gaia` (a `gaia_dr4.rv_instrument`
-rename), in any case.
-"""
-_is_gaia_rvs_name(label::AbstractString) = occursin(r"^gaia"i, label)
-
 _inst_rv_errors(data, idxs) =
     isempty(data.rv_err) ? Float64[] :
     Float64[e for (e, i) in zip(data.rv_err, data.rv_inst) if i in idxs]
@@ -97,12 +87,11 @@ end
     _default_rv_jitter_prior(label, errs) -> PriorSpec
 
 Half-Cauchy RV jitter (m/s), scaled by the instrument's median formal error.
-The upper bound is 2e4 m/s for Gaia RVS, otherwise max(50 m/s, 3 × scale).
+The upper bound is 2e4 m/s for every series, including Gaia RVS.
 """
 function _default_rv_jitter_prior(label::AbstractString, errs::AbstractVector{<:Real})
     scale = _jitter_scale(errs, 5.0)
-    upper = _is_gaia_rvs_name(label) ? 2.0e4 : max(50.0, 3 * scale)
-    return HalfCauchyPrior(scale, upper)
+    return HalfCauchyPrior(scale, 2.0e4)
 end
 
 """
@@ -301,7 +290,7 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
     # --- RV instrumental (sharing-aware, per-instrument bounds) ---
     # Use per-instrument mean + scatter for gamma bounds (handles mixed
     # zero points: differential + absolute RVs in the same dataset).
-    # K and sigma scale with the RV scatter, not the absolute offset.
+    # K scales with RV scatter; sigma uses the median formal error.
     sh = config.sharing
     for (label, idxs) in _instrument_groups(instruments.rv_names,
                                              get(sh, :gamma, nothing))
@@ -330,7 +319,7 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
     end
 
     # --- Relative-astrometry instrumental (sharing-aware) ---
-    # Jitter in mas: median formal error, with the existing 10× cap.
+    # Jitter in mas: median formal error, with a broad 1000× cap.
     # Configured instruments without data use a 1 mas scale.
     for (label, idxs) in _instrument_groups(instruments.as_names,
                                              get(sh, :as_jitter, nothing))
@@ -344,18 +333,18 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
             end
         end
         knee = _jitter_scale(errs, 1.0)
-        dic["sigma_as_$label"] = HalfCauchyPrior(knee, 10 * max(knee, 1e-3))
+        dic["sigma_as_$label"] = HalfCauchyPrior(knee, 1000 * knee)
     end
 
     # --- Intermediate-astrometry jitter (per instrument, opt-in) ---
     # Hipparcos and Gaia epoch astrometry use their own median abscissa error
-    # in mas, with the existing 10× cap. Zero is in the support.
+    # in mas, with a broad 1000× cap. Zero is in the support.
     for (m, label) in enumerate(instruments.iad_names)
         isempty(label) && continue
         errs = (data.iad !== nothing && m <= n_iad_inst(data.iad)) ?
                data.iad.abscissa_err[data.iad.inst .== m] : Float64[]
         knee = _jitter_scale(errs, 1.0)
-        dic["sigma_iad_$label"] = HalfCauchyPrior(knee, 10 * max(knee, 1e-3))
+        dic["sigma_iad_$label"] = HalfCauchyPrior(knee, 1000 * knee)
     end
 
     # --- Transit-time jitter (per planet, opt-in; days) ---
@@ -695,7 +684,7 @@ function _default_noise_priors!(dic, m::ActivityJitter,
         # so the prior lands on the right layout slot when ≥2 jitter models
         # (one per indicator) target the same instrument.
         errs = data === nothing ? Float64[] : _inst_rv_errors(data, [idx])
-        dic["jit_base_$(m.indicator)_$(ins)"] = HalfCauchyPrior(_jitter_scale(errs, 5.0), 3 * rv_max)
+        dic["jit_base_$(m.indicator)_$(ins)"] = _default_rv_jitter_prior(ins, errs)
         dic["jit_act_$(m.indicator)_$(ins)"]  = UniformPrior(-50.0, 50.0)
     end
 end
