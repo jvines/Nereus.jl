@@ -488,6 +488,8 @@ br = bridge_evidence(target, chains; proposal = :student)
 br.log_z, br.se, br.overlap, br.converged
 ```
 
+For `pt_emcee` and `pt_hmc`, `bridge_n` (default `20_000`) and `bridge_proposal` (`:student`, the default, or `:gaussian`; strings in JSON) also control `run_job`'s post-fit bridge via `sampler.kwargs`, are recorded as `evidence.bridge.n_proposal` and `evidence.bridge.proposal`, and may change when resuming a checkpoint without changing the draws.
+
 Every β-path estimator above integrates from the prior to the posterior, so all
 of them depend on ⟨log L⟩ at the **hot** end. On a joint RV+transit fit that
 expectation is `E_prior[log L]`, and it is tail-dominated: prior draws on

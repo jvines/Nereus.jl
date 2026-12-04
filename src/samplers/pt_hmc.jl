@@ -381,6 +381,8 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
   usable bridge, a quotable SS+ further than this from mode-Laplace is broken
   and mode-Laplace is reported.
 - `bridge_n=20_000` : proposal draws of the bridge estimate; `0` skips it.
+- `bridge_proposal=:student` : bridge reference, `:student` or `:gaussian`
+  (strings are also accepted).
 - `warm_start=true` : start from a short pt_emcee pre-search. With it off the
   starts are scouted prior draws (`n_scouts`), and the seams of the
   full-circle angles are placed first by a short pathfinder pilot
@@ -442,7 +444,11 @@ function sample_pt_hmc(
     evidence_tol::Real = 2.0,
     laplace_switch_tol::Real = 50.0,
     bridge_n::Int = 20_000,
+    bridge_proposal::Union{Symbol,AbstractString} = :student,
 )
+    bridge_proposal = Symbol(bridge_proposal)
+    bridge_proposal in (:student, :gaussian) || throw(ArgumentError(
+        "bridge_proposal must be :student or :gaussian; got :$bridge_proposal"))
     n_scouts >= 0 || throw(ArgumentError("n_scouts must be ≥ 0"))
     0 < beta_min < 1 || throw(ArgumentError("beta_min must be in (0, 1); got $beta_min"))
     target_accept = Float64(target_accept)
@@ -573,6 +579,7 @@ function sample_pt_hmc(
     report = res.report
     ev = _pt_hmc_evidence(target, chains, report, βs, res.swap_acc, Float64(swap_min),
                           Float64(evidence_tol), bridge_n, seed;
+                          bridge_proposal,
                           laplace_switch_tol = Float64(laplace_switch_tol))
     if progress
         @info "PT-HMC: $(n_post) cold samples, $(n_temps) temps × $(W) walkers" *
@@ -621,12 +628,14 @@ end
 function _pt_hmc_evidence(target::NereusTarget, chains::MCMCChains.Chains,
                           report::EvidenceReport, βs::AbstractVector,
                           swap_acc::AbstractVector, swap_min::Float64, tol::Float64,
-                          bridge_n::Int, seed::Int; laplace_switch_tol::Float64 = 50.0)
+                          bridge_n::Int, seed::Int; laplace_switch_tol::Float64 = 50.0,
+                          bridge_proposal::Symbol = :student)
     ok, why = _pt_hmc_tempered_ok(report, βs, swap_acc, swap_min)
     lz_bridge = NaN
     if bridge_n > 0 && target.transform !== nothing
         try
-            b = bridge_evidence(target, chains; n_proposal = bridge_n, seed = seed)
+            b = bridge_evidence(target, chains; n_proposal = bridge_n,
+                                proposal = bridge_proposal, seed = seed)
             b.converged && isfinite(b.log_z) && (lz_bridge = b.log_z)
         catch err
             @debug "sample_pt_hmc: bridge evidence unavailable" exception = err

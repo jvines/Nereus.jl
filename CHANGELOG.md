@@ -48,6 +48,11 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (samplers)
 
+- **Configurable post-fit bridge sampling.** `run_job` uses `sampler.kwargs.bridge_n`
+  (default `20_000`) and `bridge_proposal` (`student`, the default, or `gaussian`),
+  shared with `pt_emcee` and `pt_hmc`'s in-sampler bridge. Summaries record the
+  proposal count and family; changing either option does not invalidate checkpoints.
+
 - **Parallel-tempering draw finalisation uses one output array.** `pt_emcee`, `transdim_pt_emcee` and
   `pt_whitening` build their chains directly from views of the retained draws, avoiding full-size slicing and
   concatenation copies. Resumed runs release the checkpoint draw buffers after restoring state. Draw order,

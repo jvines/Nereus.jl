@@ -431,9 +431,11 @@ end
     # The options run_job and the fit_* route read off the engine's.
     d_phot = (; t_phot = [1.0])
     @test Nereus._postfit_rule_kw(Dict("untemper_transit" => true), d_phot) ==
-          (; laplace_check = false, laplace_switch_tol = 50.0)
+          (; laplace_check = false, laplace_switch_tol = 50.0,
+             bridge_n = 20_000, bridge_proposal = :student)
     @test Nereus._postfit_rule_kw(Dict(:laplace_switch_tol => 10), (; t_phot = Float64[])) ==
-          (; laplace_check = true, laplace_switch_tol = 10.0)
+          (; laplace_check = true, laplace_switch_tol = 10.0,
+             bridge_n = 20_000, bridge_proposal = :student)
 end
 
 @testset "bridge is refused on a chain that has not converged" begin

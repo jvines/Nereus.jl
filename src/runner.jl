@@ -4022,7 +4022,7 @@ end
 # Summary writer
 # =====================================================================
 
-# Bridge sampling needs a Gaussian proposal on R^n, so it is skipped whenever
+# Bridge sampling fits its proposal on R^n, so it is skipped whenever
 # `target.transform === nothing` -- and run_job builds its target with
 # `unconstrained = false`, which means EVERY run_job fit silently fell through
 # to the tempered stack for its headline evidence. That is the one estimator
@@ -4056,7 +4056,9 @@ end
 function _augment_evidence!(summary, params, data, chains;
                             show_progress::Bool = false, timings = nothing,
                             laplace_check::Bool = true,
-                            laplace_switch_tol::Real = 50.0)
+                            laplace_switch_tol::Real = 50.0,
+                            bridge_n::Int = 20_000,
+                            bridge_proposal::Symbol = :student)
     try
         ev = get(summary, "evidence", nothing)
         ev isa AbstractDict || return
@@ -4082,7 +4084,8 @@ function _augment_evidence!(summary, params, data, chains;
             chk["note"] = _LAPLACE_LABEL
         end
         b = try
-            bridge_evidence(tgt, chains; n_proposal = 20_000, seed = 42,
+            bridge_evidence(tgt, chains; n_proposal = bridge_n,
+                            proposal = bridge_proposal, seed = 42,
                             show_progress = show_progress, timings = timings)
         catch err
             @debug "post-fit bridge failed" exception = err
@@ -4091,8 +4094,10 @@ function _augment_evidence!(summary, params, data, chains;
         why_bridge = "bridge sampling did not converge"
         sampler_bridge = get(ev, "bridge", nothing) isa Real
         if b !== nothing && b.converged && isfinite(b.log_z)
-            ev["bridge"] = Dict("log_z" => Float64(b.log_z), "se" => Float64(b.se),
-                                "overlap" => Float64(b.overlap))
+            ev["bridge"] = Dict{String,Any}("log_z" => Float64(b.log_z), "se" => Float64(b.se),
+                                "overlap" => Float64(b.overlap),
+                                "n_proposal" => bridge_n,
+                                "proposal" => String(b.proposal))
             # mode-Laplace beside the bridge that comes before it: its distance
             # (in `mode_laplace_check`), and a warning past the multimodal gap.
             # The sampler already compared its own bridge with Laplace and
@@ -4156,14 +4161,18 @@ end
 
 # The engine options `_augment_evidence!` applies Jose's rule with:
 # `laplace_switch_tol` as given, and `laplace_check` false for
-# `untemper_transit` with photometry, as pt_emcee sets it.
+# `untemper_transit` with photometry, as pt_emcee sets it, and the same bridge
+# budget and proposal as the sampler.
 function _postfit_rule_kw(opts, data)
     o = opts isa AbstractDict ? opts : Dict()
     untemper = _get(o, :untemper_transit; default = false) === true
     phot = hasproperty(data, :t_phot) && !isempty(data.t_phot)
     tol = _get(o, :laplace_switch_tol; default = 50.0)
+    bridge_n = _get(o, :bridge_n; default = 20_000)
+    bridge_proposal = Symbol(_get(o, :bridge_proposal; default = :student))
     return (; laplace_check = !(untemper && phot),
-              laplace_switch_tol = tol isa Real ? Float64(tol) : 50.0)
+              laplace_switch_tol = tol isa Real ? Float64(tol) : 50.0,
+              bridge_n, bridge_proposal)
 end
 
 # =====================================================================
