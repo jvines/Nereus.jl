@@ -37,7 +37,7 @@ _map_init_target() = build_target(rv = (X = (
         seed = 12, show_progress = false, bridge_headline = false)
     @test :gamma_X in names(r.chains)
     @test length(unique(vec(r.chains.value.data[:, jg, :]))) > 1
-    cfg = Dict("sampler" => Dict("name" => "pt_emcee", "kwargs" => Dict(
+    cfg = Dict{String,Any}("sampler" => Dict("name" => "pt_emcee", "kwargs" => Dict(
         "init_strategy" => "map_scatter", "map_init" => init, "map_fixed" => fixed,
         "map_scatter_scale" => 1e-4, "n_temps" => 2, "n_walkers" => 8,
         "n_steps" => 12, "n_burnin" => 4, "show_progress" => false)))
