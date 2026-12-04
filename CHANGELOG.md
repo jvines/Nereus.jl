@@ -5,6 +5,7 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- RV phase-folded model curves and credible bands resolve eccentric periastron passages with a shared phase grid sampled uniformly in phase and true anomaly; SB2 binary folds use the same grid, and folds with eccentricity below 0.1 keep their original sampling.
 - RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.
 - `transdim_pt_emcee` preserves weighted RV means by shifting sampled offsets on planet birth/death (default on; `transdim.offset_shift = false` disables it).
 - Informed RV births and spectral windows use a re-anchored trigonometric recurrence on uniform frequency grids, reducing periodogram cost while preserving the weighted fixed-mean statistic.

@@ -957,6 +957,36 @@ function _planet_Tc(theta, data, planet_k::Int)
                         data.t_ref, pc.t_ref_c)
 end
 
+"""
+    _rv_fold_phase_grid(theta, planet) -> phases
+
+Conjunction-centred RV phase grid for the plotted reference orbit. Retain the
+1000 uniform phases and, for `e >= 0.1`, add a grid uniform in true anomaly
+(0.25 degree steps), mapped through Kepler's equation. This resolves the rapid
+periastron passage without increasing the grid beyond 2441 points. The curve
+and posterior bands must use the same returned grid. Low-e folds keep their
+original grid exactly.
+"""
+function _rv_fold_phase_grid(theta, planet::Int)
+    ph = collect(range(-0.5, 0.5; length=1000))
+    e, w = planet_e_w(theta, planet)
+    (isfinite(e) && 0.1 <= e < 1 && isfinite(w)) || return ph
+
+    # The mean anomaly of conjunction fixes phase zero, independently of the
+    # time-anchor parametrization, period and choice of reference cycle.
+    Mc = -2π * tc_to_tp(0.0, 1.0, e, w)
+    sm, sp = sqrt(1 - e), sqrt(1 + e)
+    for f in range(-π, π; length=1441)
+        E = 2 * atan(sm * sin(f / 2), sp * cos(f / 2))
+        M = E - e * sin(E)
+        phase = (M - Mc) / (2π)
+        # Subtract whole cycles without rounding tiny periastron phases away
+        # by first adding and then subtracting 0.5.
+        push!(ph, phase - floor(phase + 0.5))
+    end
+    return unique!(sort!(ph))
+end
+
 # Exposure of each cadence in `mask` (days), for models at the data; 0 when the
 # data carry no exposures.
 _cadence_exposures(data, mask) =
