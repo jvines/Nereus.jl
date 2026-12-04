@@ -6,9 +6,9 @@
 # while the rung is split; off (the default) nothing changes.
 #
 # The split is set up, not waited for: one planet fitted to two sinusoids, P1 =
-# 4.23 d at 40 m/s and P2 = 4.40 d at 10 m/s, with the jitter held under 3 m/s
-# so neither residual is absorbed: P2 is a narrow local mode of the one-planet
-# posterior, down ~1900 in ln p from P1. A run is stopped after its first step
+# 4.23 d at 40 m/s and P2 = 4.40 d at 10 m/s, with circular orbits and known
+# 3 m/s jitter so neither residual is absorbed: P2 is a narrow local mode of
+# the one-planet posterior, down ~1900 in ln p from P1. A run is stopped after its first step
 # and its checkpoint rewritten with every walker in P2 but one β = 1 walker in
 # P1 (draws from runs on priors around each); the resumed runs then reach
 # n_burnin with that split, the pruning's first pass having only recorded it.
@@ -32,13 +32,13 @@ const _BE_P1, _BE_P2 = 4.23, 4.40
 
 _be_target(Plo = 4.0, Phi = 4.6) = build_target(
     planets = (b = (P = LogUniformPrior(Plo, Phi), K = LogUniformPrior(1.0, 90.0),
-                    sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
+                    sesinw = 0.0, secosw = 0.0,
                     Mo = UniformPrior(0.0, 2pi)),),
     rv = (SIM = (data = (t = _BE_T, rv = _BE_RV, rv_err = fill(1.5, _BE_N)),
-                 sigma = LogUniformPrior(0.5, 3.0)),))
+                 sigma = 3.0),))
 
 # Stretch moves only: the DE move's mode jumps (γ = 1) carry walkers between
-# two modes this close in a 7-parameter model within tens of steps.
+# two modes this close within tens of steps.
 const _BE_KW = (n_temps = 2, betas = [1.0, 0.5], n_walkers = 32, n_burnin = 100,
                 seed = 7, de_move = 0, show_progress = false, bridge_headline = false)
 
@@ -47,11 +47,30 @@ _cube(r) = r.chains.value.data
 _col(r, p) = vec(r.chains.value.data[:, findfirst(==(p), names(r.chains)), :])
 
 # Posterior draws (x, rows) of the one-planet model with P confined to one mode.
+# Seed a local MAP with a least-squares circular orbit before drawing: 400
+# prior-start steps did not settle the original seven-parameter P2 fixture.
+# Its injected cold rung's median log L rose by 33.08 from step 50 to 100,
+# above the pruning's
+# d/2 = 3.5 climb guard, so correctly no burn-in extension was triggered.
+# Circular orbits and known jitter isolate the burn-in control from unrelated
+# eccentricity ridges and relaxation toward a jitter-prior boundary.
 function _be_mode_draws(Plo, Phi)
     tg = _be_target(Plo, Phi)
+    P0 = (Plo + Phi) / 2
+    phase = 2π .* (tg.data.t_rv .- tg.data.t_ref) ./ P0
+    coeff = hcat(cos.(phase), sin.(phase), ones(length(phase))) \ tg.data.rv
+    start = Dict("P_k1" => P0, "K_k1" => hypot(coeff[1], coeff[2]),
+                 "Mo_k1" => mod2pi(atan(-coeff[2], coeff[1])),
+                 "gamma_SIM" => coeff[3])
+    x0 = [get(start, name, Nereus.prior_transform(0.5, prior))
+          for (name, prior) in zip(tg.params.layout.unfrozen_names,
+                                   tg.params.layout.unfrozen_priors)]
+    mode = sample_map(tg; init = Nereus.transform_forward(x0, tg.transform),
+                      n_starts = 1, maxiter = 2000, seed = 3)
+    @assert isfinite(mode.log_posterior)
     r = sample_pt_emcee(tg, tg.data; n_temps = 4, n_walkers = 32, n_steps = 400,
                         n_burnin = 300, seed = 3, show_progress = false,
-                        bridge_headline = false)
+                        bridge_headline = false, init = mode.x_map)
     nms = Symbol.(tg.params.layout.unfrozen_names)
     X = hcat([vec(Array(r.chains[p])) for p in nms]...)
     iM = findfirst(==(:Mo_k1), nms)
