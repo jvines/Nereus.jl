@@ -18,11 +18,13 @@ using Printf: @sprintf
 """
     plot_ppc(ppc::PPCResult; filename=nothing, figwidth=900,
              panel_height=200, max_peak_labels=3, show_faps=true,
-             fap_cutoff=0.1) -> Figure
+             fap_cutoff=0.1, rv_names=nothing, pm_names=nothing) -> Figure
 
 Standard PPC diagnostic figure. Pass the result of
 [`posterior_predictive_check`](@ref) and either save to disk via
 `filename = "ppc.png"` or display the returned Figure.
+`rv_names` and `pm_names` supply the raw instrument keys for the RV and
+photometry residual series, indexed as in the result.
 """
 function plot_ppc(ppc::PPCResult;
                    filename::Union{Nothing, AbstractString} = nothing,
@@ -31,7 +33,9 @@ function plot_ppc(ppc::PPCResult;
                    panel_height::Int = 200,
                    max_peak_labels::Int = 3,
                    show_faps::Bool = true,
-                   fap_cutoff::Float64 = 0.1)
+                   fap_cutoff::Float64 = 0.1,
+                   rv_names::Union{Nothing, AbstractVector{<:AbstractString}} = nothing,
+                   pm_names::Union{Nothing, AbstractVector{<:AbstractString}} = nothing)
     set_theme!(nereus_theme())
 
     panels = Symbol[]
@@ -58,7 +62,7 @@ function plot_ppc(ppc::PPCResult;
         if sym === :rv_resid
             _ppc_residual_axis!(fig, row, ppc.rv_t, ppc.rv_inst,
                                  ppc.rv_resid_med, ppc.rv_resid_std,
-                                 "RV residual [m/s]")
+                                 "RV residual [m/s]", rv_names)
         elseif sym === :rv_pgram
             _ppc_pgram_axis!(fig, row, ppc.rv_pgram::GLSPgram;
                               show_faps = show_faps,
@@ -70,7 +74,7 @@ function plot_ppc(ppc::PPCResult;
         elseif sym === :phot_resid
             _ppc_residual_axis!(fig, row, ppc.phot_t, ppc.phot_inst,
                                  ppc.phot_resid_med, ppc.phot_resid_std,
-                                 "Flux residual")
+                                 "Flux residual", pm_names)
         elseif sym === :phot_acf
             _ppc_acf_axis!(fig, row, ppc.phot_acf_lags, ppc.phot_acf,
                             "Lag [d]", "Flux residual ACF")
@@ -89,7 +93,7 @@ end
 function _ppc_residual_axis!(fig, row::Int,
                               t::Vector{Float64}, inst::Vector{Int},
                               resid::Vector{Float64}, sigma::Vector{Float64},
-                              ylabel::AbstractString)
+                              ylabel::AbstractString, inst_names = nothing)
     ax = Axis(fig[row, 1];
                xlabel = "Time (BJD)",
                ylabel = ylabel,
@@ -100,6 +104,9 @@ function _ppc_residual_axis!(fig, row::Int,
     insts = sort!(unique(inst))
     n_inst = maximum(insts)
     for ii in insts
+        if inst_names !== nothing && 1 <= ii <= length(inst_names)
+            _plot_inst_visible(inst_names[ii]) || continue
+        end
         mask = inst .== ii
         any(mask) || continue
         col = inst_color(ii, n_inst)

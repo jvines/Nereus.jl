@@ -149,21 +149,27 @@ function plot_rm(chains, params, data;
         hlines!(ax, 0.0; color = NEREUS_COLORS.zero_line, linestyle = :dash, linewidth = 1.0)
 
         # data within the zoom window, per instrument
-        for i in 1:length(params.config.instruments.rv_names)
+        rv_names = params.config.instruments.rv_names
+        has_visible_rv = false
+        for (i, ins) in enumerate(rv_names)
+            _plot_inst_visible(ins) || continue
             mask = (data.rv_inst .== i) .& (abs.(hr_of.(data.t_rv)) .<= half * 24.0)
             any(mask) || continue
+            has_visible_rv = true
             hx = hr_of.(data.t_rv[mask]); err = data.rv_err[mask]
-            mc = inst_color(i, length(params.config.instruments.rv_names)); mk = inst_marker(i)
+            mc = inst_color(i, length(rv_names)); mk = inst_marker(i)
             errorbars!(ax, hx, rm_resid[mask], err; color = mc, linewidth = ERRBAR_LW)
             scatter!(ax, hx, rm_resid[mask]; color = mc, marker = mk, markersize = 11,
-                     strokewidth = 1.5, strokecolor = :black, label = params.config.instruments.rv_names[i])
+                     strokewidth = 1.5, strokecolor = :black, label = ins)
             errorbars!(ax_r, hx, full_resid[mask], err; color = mc, linewidth = ERRBAR_LW)
             scatter!(ax_r, hx, full_resid[mask]; color = mc, marker = mk, markersize = 11,
                      strokewidth = 1.5, strokecolor = :black)
         end
         hlines!(ax_r, 0.0; color = NEREUS_COLORS.zero_line, linestyle = :dash, linewidth = MODEL_LW)
         xlims!(ax, -half * 24.0, half * 24.0)
-        axislegend(ax; position = :rb, framevisible = false)
+        if has_visible_rv || isempty(PLOT_EXCLUDE_INSTRUMENTS[])
+            axislegend(ax; position = :rb, framevisible = false)
+        end
 
         if output !== nothing
             mkpath(joinpath(output, "models"))

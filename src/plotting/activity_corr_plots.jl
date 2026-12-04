@@ -164,6 +164,7 @@ function plot_rv_activity_corr(chains, params, data;
         inst_names = params.config.instruments.rv_names
         ind_names = _ind_sorted(keys(data.indicators))
         for (ii, ins) in enumerate(inst_names)
+            _plot_inst_visible(ins) || continue
             inst_mask = data.rv_inst .== ii
             _is_sb2_data(data) && (inst_mask = inst_mask .& (data.rv_comp .== 1))
             count(inst_mask) >= 3 || continue

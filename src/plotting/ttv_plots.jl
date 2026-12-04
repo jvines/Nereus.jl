@@ -39,6 +39,7 @@ function plot_ttv_diagram(transit_idx::AbstractVector{<:Integer},
                             save_pdf::Bool = false,
                             epoch_groups::Union{AbstractVector, Nothing} = nothing,
                             epoch_labels::Union{AbstractVector{<:AbstractString}, Nothing} = nothing,
+                            observed_keep::Union{AbstractVector{Bool}, Nothing} = nothing,
                             predicted::Union{AbstractVector{<:Real}, Nothing} = nothing,
                             predicted_lo::Union{AbstractVector{<:Real}, Nothing} = nothing,
                             predicted_hi::Union{AbstractVector{<:Real}, Nothing} = nothing,
@@ -60,25 +61,32 @@ function plot_ttv_diagram(transit_idx::AbstractVector{<:Integer},
     # Dashed zero reference first (below points).
     hlines!(ax, [0.0]; color = (:black, 0.5), linestyle = :dash, linewidth = 1)
 
+    has_observed_labels = epoch_groups !== nothing && observed_keep === nothing
     if epoch_groups === nothing
-        if has_err
-            errorbars!(ax, xs, y_min, lo_min, hi_min;
-                        color = :black, linewidth = 0.9, whiskerwidth = 4)
+        if observed_keep === nothing || any(observed_keep)
+            keep = observed_keep === nothing ? Colon() : observed_keep
+            if has_err
+                errorbars!(ax, xs[keep], y_min[keep], lo_min[keep], hi_min[keep];
+                            color = :black, linewidth = 0.9, whiskerwidth = 4)
+            end
+            scatter!(ax, xs[keep], y_min[keep];
+                      color = :black, marker = :circle, markersize = 7,
+                      strokewidth = 0)
         end
-        scatter!(ax, xs, y_min;
-                  color = :black, marker = :circle, markersize = 7,
-                  strokewidth = 0)
     else
         labels = epoch_labels === nothing ?
             ["epoch $k" for k in eachindex(epoch_groups)] :
             collect(epoch_labels)
         for (k, grp) in enumerate(epoch_groups)
+            keep = observed_keep === nothing ? grp : filter(i -> observed_keep[i], eachindex(xs)[grp])
+            observed_keep !== nothing && isempty(keep) && continue
+            has_observed_labels = true
             mk = markers[mod1(k, length(markers))]
             if has_err
-                errorbars!(ax, xs[grp], y_min[grp], lo_min[grp], hi_min[grp];
+                errorbars!(ax, xs[keep], y_min[keep], lo_min[keep], hi_min[keep];
                             color = :black, linewidth = 0.9, whiskerwidth = 4)
             end
-            scatter!(ax, xs[grp], y_min[grp];
+            scatter!(ax, xs[keep], y_min[keep];
                       color = :black, marker = mk, markersize = 8,
                       strokewidth = 0, label = labels[k])
         end
@@ -102,7 +110,7 @@ function plot_ttv_diagram(transit_idx::AbstractVector{<:Integer},
                 label = predicted_label)
     end
 
-    if epoch_groups !== nothing || predicted !== nothing
+    if has_observed_labels || predicted !== nothing
         axislegend(ax; position = :rt, framevisible = false, labelsize = 18)
     end
 
@@ -197,6 +205,7 @@ function plot_ttv_oc(chains, data::Data, params::Params;
     # photometry, and the measured transit times of the planet.
     cyc = Int[]; dt = Float64[]; dlo = Float64[]; dhi = Float64[]; tlin = Float64[]
     groups = Vector{Int}[]; labels = String[]
+    observed_keep = nothing
     if has_phot && !isempty(tcs_predicted)
         meas = measure_per_transit_tcs(data, theta_med, params;
                                         tcs_predicted = tcs_predicted,
@@ -207,6 +216,16 @@ function plot_ttv_oc(chains, data::Data, params::Params;
         append!(cyc, meas.cycle_idx); append!(dt, meas.mle_dt)
         append!(dlo, meas.lo_dt); append!(dhi, meas.hi_dt); append!(tlin, tcs_predicted)
         push!(groups, collect(eachindex(cyc))); push!(labels, "photometry")
+        phot_keep = _plot_instrument_keep(data.phot_inst, params.config.instruments.pm_names)
+        if !all(phot_keep)
+            # Each marker is one joint measurement from the whole window.
+            # Hide measurements whose contributing instruments are all hidden.
+            observed_keep = map(tcs_predicted) do tc
+                lo = searchsortedfirst(data.t_phot, tc - half_window)
+                hi = searchsortedlast(data.t_phot, tc + half_window)
+                return hi < lo || any(view(phot_keep, lo:hi))
+            end
+        end
     end
     tt = _ttv_oc_transit_times(data, planet_a_k, Tc_a, P_a)
     if tt !== nothing
@@ -214,6 +233,7 @@ function plot_ttv_oc(chains, data::Data, params::Params;
         append!(cyc, tt.cycle); append!(dt, tt.oc)
         append!(dlo, tt.oc .- tt.err); append!(dhi, tt.oc .+ tt.err); append!(tlin, tt.tlin)
         push!(groups, collect((i0 + 1):length(cyc))); push!(labels, "transit times")
+        observed_keep === nothing || append!(observed_keep, trues(length(tt.cycle)))
     end
     if isempty(cyc)
         @warn "plot_ttv_oc: planet $planet_a_k has no transit in the photometry and no " *
@@ -244,6 +264,7 @@ function plot_ttv_oc(chains, data::Data, params::Params;
                               predicted_hi = pred_hi,
                               epoch_groups = two ? groups : nothing,
                               epoch_labels = two ? labels : nothing,
+                              observed_keep = observed_keep,
                               filename = filename,
                               save_pdf = save_pdf,
                               kwargs...)
@@ -339,7 +360,8 @@ function plot_transit_overlay(t_segs::AbstractVector{<:AbstractVector{<:Real}},
                                 transit_idx::AbstractVector{<:Integer} = 1:length(t_segs),
                                 filename::Union{Nothing, AbstractString} = nothing,
                                 save_pdf::Bool = false,
-                                tcs::Union{AbstractVector{<:Real}, Nothing} = nothing)
+                                tcs::Union{AbstractVector{<:Real}, Nothing} = nothing,
+                                observed_keep::Union{AbstractVector{<:AbstractVector{Bool}}, Nothing} = nothing)
     set_theme!(nereus_theme())
     n = length(t_segs)
     ncols = min(n, 4)
@@ -361,12 +383,15 @@ function plot_transit_overlay(t_segs::AbstractVector{<:AbstractVector{<:Real}},
         ms = collect(model_segs[k])
         tc = tcs === nothing ? median(ts) : tcs[k]
         x_hr = 24 .* (ts .- tc)
-        errorbars!(ax, x_hr, fs, es;
-                    color = (NEREUS_COLORS.pm_marker, 0.4),
-                    linewidth = 1)
-        scatter!(ax, x_hr, fs;
-                  color = NEREUS_COLORS.pm_marker,
-                  markersize = 5, strokewidth = 0)
+        if observed_keep === nothing || any(observed_keep[k])
+            keep = observed_keep === nothing ? Colon() : observed_keep[k]
+            errorbars!(ax, x_hr[keep], fs[keep], es[keep];
+                        color = (NEREUS_COLORS.pm_marker, 0.4),
+                        linewidth = 1)
+            scatter!(ax, x_hr[keep], fs[keep];
+                      color = NEREUS_COLORS.pm_marker,
+                      markersize = 5, strokewidth = 0)
+        end
         ord = sortperm(x_hr)
         lines!(ax, x_hr[ord], ms[ord];
                 color = NEREUS_COLORS.model, linewidth = 2)
@@ -416,6 +441,8 @@ function plot_transit_overlay_fit(chains, params, data;
 
     t_segs = Vector{Float64}[]; flux_segs = Vector{Float64}[]
     err_segs = Vector{Float64}[]; model_segs = Vector{Float64}[]
+    phot_keep = _plot_instrument_keep(data.phot_inst, params.config.instruments.pm_names)
+    observed_keep = all(phot_keep) ? nothing : BitVector[]
     tcs = Float64[]; idx = Int[]
     for n in n_lo:n_hi
         c = Tc + n * P
@@ -423,6 +450,7 @@ function plot_transit_overlay_fit(chains, params, data;
         count(m) >= min_pts || continue
         push!(t_segs, data.t_phot[m]); push!(flux_segs, data.flux[m])
         push!(err_segs, data.flux_err[m]); push!(model_segs, model_all[m])
+        observed_keep === nothing || push!(observed_keep, phot_keep[m])
         # Its number from Tc, as the TTV offsets count it (it was counted
         # from 1 at the first transit in the data).
         push!(tcs, c); push!(idx, n)
@@ -432,5 +460,6 @@ function plot_transit_overlay_fit(chains, params, data;
     fn = output === nothing ? nothing :
          (mkpath(joinpath(output, "models")); joinpath(output, "models", "transit_overlay_K$(pk).$fmt"))
     return plot_transit_overlay(t_segs, flux_segs, err_segs, model_segs;
-                                 transit_idx = idx, tcs = tcs, filename = fn, save_pdf = save_pdf)
+                                 transit_idx = idx, tcs = tcs, observed_keep = observed_keep,
+                                 filename = fn, save_pdf = save_pdf)
 end
