@@ -190,6 +190,55 @@ using Test, Nereus, LinearAlgebra, MCMCChains, ForwardDiff
         @test all(iszero, ForwardDiff.partials(rejected))
     end
 
+    @testset "checkpoints distinguish the bound-orbit astrometric domain" begin
+        d = dataset()
+        p, _ = setup([AS_ONLY], d)
+        fp = Nereus.run_fingerprint(p, d; seed = 7)
+        @test get(fp, :astrom_bound_orbits, nothing) === 1
+        without_domain(f) = (; (k => v for (k, v) in pairs(f)
+                                if k !== :astrom_bound_orbits)...)
+        legacy = without_domain(fp)
+        cached = (; step = 11, logL = [123.0])
+        mktempdir() do dir
+            path = joinpath(dir, "checkpoint.jls")
+            Nereus.write_checkpoint(path, "pt_emcee", legacy, cached)
+            err = try
+                Nereus.read_checkpoint(path, "pt_emcee", fp)
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            if err isa ArgumentError
+                @test occursin("astrom_bound_orbits", sprint(showerror, err))
+            end
+            Nereus.write_checkpoint(path, "pt_emcee", fp, cached)
+            @test isequal(Nereus.read_checkpoint(path, "pt_emcee", fp), cached)
+
+            # The RV decode already rejected invalid e in ordinary joint fits;
+            # their historical fingerprints must remain compatible.
+            for mode in (RVAS, RVPMAS)
+                dr = dataset(phot = mode == RVPMAS)
+                pr, _ = setup([mode], dr)
+                rfp = Nereus.run_fingerprint(pr, dr; seed = 7)
+                @test !haskey(rfp, :astrom_bound_orbits)
+                Nereus.write_checkpoint(path, "pt_emcee", without_domain(rfp), cached)
+                @test isequal(Nereus.read_checkpoint(path, "pt_emcee", rfp), cached)
+            end
+        end
+
+        # Without RV observations even an RVAS slot bypassed the RV decode.
+        da = Data(iad = iad)
+        pa, _ = setup([RVAS], da)
+        @test get(Nereus.run_fingerprint(pa, da), :astrom_bound_orbits, nothing) === 1
+        # No astrometry means no change to this likelihood's support. Neither
+        # does astrometry without an astrometric companion (the single-star fit).
+        @test !haskey(Nereus.run_fingerprint(p, dataset(astrom = (;))), :astrom_bound_orbits)
+        p0 = Params(max_kplanet = 0, planet_modes = PlanetDataSources[],
+                    data = da, M_s = 1.0, stability = :none)
+        @test !haskey(Nereus.run_fingerprint(p0, da), :astrom_bound_orbits)
+    end
+
     @testset "job config and missing absolute astrometry" begin
         cfg = Dict("model" => Dict("max_kplanet" => 2, "planet_modes" => ["RVPMAS", "AS_ONLY"]))
         star = Nereus._build_star(Dict("M_s" => 1.0, "R_s" => 1.0))

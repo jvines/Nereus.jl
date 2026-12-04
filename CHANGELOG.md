@@ -38,6 +38,9 @@ git history (`git log --first-parent develop`).
   orbit evaluation. Existing Cartesian priors and valid-orbit calculations are
   unchanged. Earlier `AS_ONLY` chains must be restricted to physical orbits
   before reporting global posteriors, evidences or K sensitivity limits.
+  Checkpoints from the earlier support are refused for `AS_ONLY` and for
+  astrometric orbits without RV observations; ordinary joint RV/astrometry
+  checkpoint compatibility is unchanged.
 - **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute
   astrometry (Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H) now sees the photocentre orbit `a_rel (B − β)`, with
   `β = L_sec/(L_pri+L_sec)` in G from the Pecaut & Mamajek dwarf sequence and the sampled masses; the RV and the
