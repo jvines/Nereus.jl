@@ -104,6 +104,8 @@ git history (`git log --first-parent develop`).
 
 ### Removed
 
+- Companion position angle `pa_deg` from derived parameters and science tables. Companion separation `sep_mas` remains available.
+
 - **`plot_rv_astrom_phasefold` and the `rv_astrom_phasefold` plot** (an RV fold over a model-only sky panel with the RV
   epochs on it and no astrometric data). A config whose `output.plots` asks for it fails validation with a message
   naming its replacements: `rv_phasefold` (`RV_phasefold_K*`), `astrometry_model` (`astrometry_model_K*` and its
@@ -808,9 +810,9 @@ git history (`git log --first-parent develop`).
   own name map. The payload gains an optional field only; `PY_API_VERSION`
   stays 4.
 
-- **Derived rows: ω_p, trend-implied companion bounds, sky position at an
+- **Derived rows: ω_p, trend-implied companion bounds, sky separation at an
   epoch, stellar M★ and log g★.** Per planet: `omega_p_deg` (ω★ + 180°, median
-  in [0, 360)); `sep_mas` and `pa_deg` (east of north) at
+  in [0, 360)); `sep_mas` at
   `star.separation_epoch` (default `data.t_ref`), from the relative-astrometry
   model's own orbit, for planets whose block carries astrometry. System rows
   (no planet suffix, `compute_derived_system`) with an RV trend:
