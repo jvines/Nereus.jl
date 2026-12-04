@@ -2285,6 +2285,7 @@ function sample_pt_emcee(
     # All resume fields have been restored. Release the checkpoint's draw
     # buffers before sampling and finalisation allocate further arrays.
     ck = nothing
+    resume && GC.gc()   # the restored draws are the size of the run; free them before it allocates more
     last_ck = time()
     show_progress && !isempty(held_x) &&
         _burnin_hold_info("pt_emcee", hold, params, n_burnin)
@@ -2781,6 +2782,7 @@ function sample_pt_emcee(
     # that can be `nothing` would make the sampling loop above type-unstable).
     samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
     kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
+    GC.gc()   # buffers and the first cube go before the next all-draws array is built
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl). The evidence and the
     # diagnostics below read the sampled columns by name.
     chains = with_density_columns(chains, target.params)

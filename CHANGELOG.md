@@ -63,6 +63,9 @@ git history (`git log --first-parent develop`).
   the draw buffers after building chains, and collect discarded arrays before evidence work.
   This reduces peak memory for large runs, especially before bridge sampling; chains,
   evidence and drift are unchanged.
+- **A resumed run frees its restored draws at once**, and the samplers collect after
+  releasing the draw buffers, before the density columns copy the draws again; a resumed
+  155k-step x 200-walker fit no longer exceeds 44 GB on the way to its evidence.
 
 - **Configurable post-fit bridge sampling.** `run_job` uses `sampler.kwargs.bridge_n`
   (default `20_000`) and `bridge_proposal` (`student`, the default, or `gaussian`),
