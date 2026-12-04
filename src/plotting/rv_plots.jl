@@ -878,7 +878,9 @@ function plot_rv_phasefold(chains, params, data;
         else
             _frame_all_ylims!(ax, ax_r, rv_folded[ykeep], residuals[ykeep],
                               data.rv_err[ykeep];
-                              extra = vcat(fb.line, yb .- eb, yb .+ eb))
+                              extra = vcat(fb.line, yb .- eb, yb .+ eb,
+                                           _band_extra(rv_folded[ykeep], data.rv_err[ykeep],
+                                                       vcat(fb.line, yb .- eb, yb .+ eb), ci)))
         end
 
 
