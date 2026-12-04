@@ -32,6 +32,12 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (astrometry)
 
+- **Astrometric companions require bound orbits**, including `AS_ONLY` when
+  no RV or transit term checks eccentricity. The shared astrometric likelihood
+  rejects eccentricity outside `[0, 1)` and nonfinite values before numerical
+  orbit evaluation. Existing Cartesian priors and valid-orbit calculations are
+  unchanged. Earlier `AS_ONLY` chains must be restricted to physical orbits
+  before reporting global posteriors, evidences or K sensitivity limits.
 - **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute
   astrometry (Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H) now sees the photocentre orbit `a_rel (B − β)`, with
   `β = L_sec/(L_pri+L_sec)` in G from the Pecaut & Mamajek dwarf sequence and the sampled masses; the RV and the

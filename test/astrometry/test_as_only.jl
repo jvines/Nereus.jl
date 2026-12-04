@@ -1,4 +1,4 @@
-using Test, Nereus, LinearAlgebra, MCMCChains
+using Test, Nereus, LinearAlgebra, MCMCChains, ForwardDiff
 
 @testset "AS_ONLY companion" begin
     scans(t; sigma = 0.001) = IADData(
@@ -28,9 +28,9 @@ using Test, Nereus, LinearAlgebra, MCMCChains
              t_phot = phot ? t : Float64[], flux = phot ? ones(30) : Float64[],
              flux_err = phot ? fill(0.001, 30) : Float64[], astrom...)
     end
-    function setup(modes, data; mass = :K_driven, light = nothing, priors = nothing)
+    function setup(modes, data; mass = :K_driven, ew = :sesinw, light = nothing, priors = nothing)
         params = Params(max_kplanet = length(modes), planet_modes = modes,
-            parametrization = ParametrizationConfig(time = :Mo, mass = mass),
+            parametrization = ParametrizationConfig(time = :Mo, mass = mass, ew = ew),
             instruments = InstrumentConfig(rv = ["X"], pm = isempty(data.t_phot) ? String[] : ["T"]),
             data = data, M_s = 1.0, R_s = 1.0, stability = :none,
             companion_light = light, priors = priors)
@@ -40,7 +40,13 @@ using Test, Nereus, LinearAlgebra, MCMCChains
         for k in eachindex(modes)
             set_param!(th, mass === :a_driven ? "a_k$k" : "P_k$k", mass === :a_driven ? 2.25 : 1237.0)
             set_param!(th, mass === :K_driven ? "K_k$k" : "M_sec_k$k", mass === :K_driven ? 4.0 : 0.2)
-            set_param!(th, "sesinw_k$k", 0.3); set_param!(th, "secosw_k$k", 0.4)
+            if ew === :sesinw
+                set_param!(th, "sesinw_k$k", 0.3); set_param!(th, "secosw_k$k", 0.4)
+            elseif ew === :esinw
+                set_param!(th, "esinw_k$k", 0.3); set_param!(th, "ecosw_k$k", 0.4)
+            else
+                set_param!(th, "ecc_k$k", 0.25); set_param!(th, "w_k$k", 0.5)
+            end
             set_param!(th, "Mo_k$k", 1.0)
             if has_as(modes[k]) && !has_pm(modes[k])
                 set_param!(th, "inc_k$k", 1.0); set_param!(th, "Omega_k$k", 2.0)
@@ -120,6 +126,68 @@ using Test, Nereus, LinearAlgebra, MCMCChains
                 @test !occursin("implied", string(Nereus._sci_label("K_k1", pr)))
             end
         end
+    end
+
+    @testset "astrometric eccentricity has the same physical domain without RV" begin
+        function seat_e!(th, k, e)
+            block = th.params.layout.planet_blocks[k]
+            ew = th.params.config.parametrization.ew
+            if ew === :ew
+                th.values[block.e1], th.values[block.e2] = e, 0.0
+            elseif e == 1.0
+                th.values[block.e1], th.values[block.e2] = 1.0, 0.0
+            else
+                v = ew === :sesinw ? sqrt(e / 2) : e / sqrt(2)
+                th.values[block.e1], th.values[block.e2] = v, v
+            end
+            return th
+        end
+        payloads = ((; iad = gaia), (; iad = hip), (; iad = iad),
+                    (; hgca = hgca), (; hgca = hgca, gost = gost, hip_scans = hip),
+                    (; g23h = g23h), (; g23h = g23h, gost = gost, hip_scans = hip),
+                    (; iad = hip, gost = gost, gaia_dr3 = dr3),
+                    (; iad = iad, relastrom = rel))
+        for payload in payloads, mass in (:K_driven, :M_sec_driven, :a_driven),
+            ew in (:sesinw, :esinw, :ew)
+            d = dataset(astrom = payload)
+            p, th = setup([AS_ONLY], d; mass, ew)
+            ws = Nereus.PTWorkspace(p, 1; n_obs = length(d.t_rv))
+            target = NereusTarget(p, d; unconstrained = false)
+            for e in (ew === :ew ? (1.0, 1.2, NaN, -0.1) : (1.0, 1.2, NaN))
+                seat_e!(th, 1, e)
+                @test astrom_log_likelihood(th, d) == -Inf
+                @test rv_log_likelihood(th, d) == -Inf
+                @test rv_log_likelihood(th, d, ws) == -Inf
+                @test target(th.values[p.layout.unfrozen_idx]) == -Inf
+            end
+            # A guard must not turn a nearly parabolic bound orbit into a cut.
+            seat_e!(th, 1, 1 - 1e-6)
+            pr, reference = setup([RVAS], d; mass, ew)
+            seat_e!(reference, 1, 1 - 1e-6)
+            @test isfinite(astrom_log_likelihood(th, d))
+            @test samebits(astrom_log_likelihood(th, d), astrom_log_likelihood(reference, d))
+            @test p.config.priors == pr.config.priors
+        end
+
+        d = dataset()
+        p, th = setup([AS_ONLY, AS_ONLY], d)
+        th.td = TransDimState(max_planets = 2)
+        activate_planet!(th.td, 1)
+        seat_e!(th, 2, NaN)  # Parked trans-dimensional slots carry arbitrary values.
+        @test isfinite(astrom_log_likelihood(th, d))
+        @test isfinite(rv_log_likelihood(th, d))
+        th.td.as_active[1] = false
+        seat_e!(th, 1, 1.2)
+        @test astrom_log_likelihood(th, d) == -Inf
+        @test rv_log_likelihood(th, d) == -Inf
+        @test astrom_log_likelihood(th, dataset(astrom = (;))) == 0.0
+
+        # The rejection keeps the likelihood's element type under autodiff.
+        dual = Theta{ForwardDiff.Dual{Nothing, Float64, 1}}(p, th.values; td = th.td)
+        rejected = astrom_log_likelihood(dual, d)
+        @test rejected isa eltype(dual.values)
+        @test ForwardDiff.value(rejected) == -Inf
+        @test all(iszero, ForwardDiff.partials(rejected))
     end
 
     @testset "job config and missing absolute astrometry" begin
