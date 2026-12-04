@@ -542,18 +542,27 @@ function model_average(configs::AbstractVector{<:AbstractString};
     return r
 end
 
+# JSON has no NaN or Inf: non-finite numbers are written as null
+_json_finite(x::AbstractFloat) = isfinite(x) ? x : nothing
+_json_finite(x::AbstractDict) = Dict{String,Any}(String(k) => _json_finite(v) for (k, v) in x)
+_json_finite(x::AbstractArray) = map(_json_finite, x)
+_json_finite(x) = x
+
 function _write_model_average(dir::AbstractString, r::ModelAverageResult)
     mkpath(dir)
     nt(x) = Dict(String(k) => v for (k, v) in pairs(x) if k != :draws)
     js = Dict{String,Any}(
         "labels" => r.labels, "log_z" => r.log_z, "log_z_se" => r.log_z_se, "evidence" => r.evidence,
         "bma" => nt(r.bma), "stacking" => nt(r.stacking),
+        # a NaN k̂ (the PSIS tail fit degenerated) is an unreliable point: it counts
+        # above 0.7, and the column maximum is then unknown (null)
         "pareto_k_max" => vec(maximum(r.pareto_k; dims = 1)),
-        "pareto_k_gt_0p7" => vec(count(>(0.7), r.pareto_k; dims = 1)),
+        "pareto_k_gt_0p7" => vec(count(k -> !(k <= 0.7), r.pareto_k; dims = 1)),
+        "pareto_k_nan" => vec(count(isnan, r.pareto_k; dims = 1)),
         "refit_points" => r.refit_points, "lpd_method" => r.lpd_method, "n_points" => size(r.lpd, 1),
         "elpd_loo" => vec(sum(r.lpd; dims = 1)))
     open(joinpath(dir, "model_average.json"), "w") do io
-        JSON3.pretty(io, js)
+        JSON3.pretty(io, _json_finite(js))
     end
     open(joinpath(dir, "model_average_lpd.csv"), "w") do io
         writedlm(io, reshape(r.labels, 1, :), ','); writedlm(io, r.lpd, ',')

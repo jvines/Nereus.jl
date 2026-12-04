@@ -124,3 +124,24 @@ end
     @test length(readlines(joinpath(dir, "loo_loglik.csv"))) == n + 1
     @test_throws ArgumentError compute_loo(chains, params, data; channels = :phot)
 end
+
+# A NaN k̂ (degenerate PSIS tail fit) must not stop the JSON from being written:
+# non-finite numbers go out as null and the NaN point counts as unreliable.
+@testset "_write_model_average with a NaN Pareto k" begin
+    kmat = [0.2 0.3; 0.9 NaN; 0.1 0.5]
+    lpd = [-1.0 -1.1; -2.0 -2.2; -1.5 -1.4]
+    bma = (w = [0.6, 0.4], w_sd = [0.1, NaN]); stk = (w = [0.5, 0.5], w_sd = [0.05, 0.05])
+    d = Dict("K_k1" => [1.0, 2.0])
+    r = Nereus.ModelAverageResult(["a", "b"], [1.0, Inf], [0.1, 0.1], ["bridge", "bridge"], bma, stk,
+                                  lpd, kmat, [Int[], Int[]], "kfold", [d, d], d, d)
+    dir = mktempdir()
+    Nereus._write_model_average(dir, r)
+    js = Nereus.JSON3.read(read(joinpath(dir, "model_average.json"), String))
+    @test js.pareto_k_max[1] == 0.9
+    @test js.pareto_k_max[2] === nothing
+    @test collect(js.pareto_k_gt_0p7) == [1, 1]
+    @test collect(js.pareto_k_nan) == [0, 1]
+    @test js.log_z[2] === nothing
+    @test js.bma.w_sd[2] === nothing
+    @test js.lpd_method == "kfold"
+end
