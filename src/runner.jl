@@ -4312,6 +4312,8 @@ end
 function _populate_summary!(summary, result, params, chains)
     summary["log_z"] = Float64(getfield(result, :log_evidence))
     summary["n_evals"] = Int(getfield(result, :n_evals))
+    hasproperty(result, :stray_resets) &&
+        (summary["stray_resets"] = result.stray_resets)
     # How the run ended: "steps", "converged", "interrupted", "requested",
     # "max_seconds" or "max_evals", with the step and the draws kept.
     _stop_to_summary!(summary, result)

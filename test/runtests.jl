@@ -4686,6 +4686,7 @@ end  # _in_shard
 
 # The test files, in suite order. Which exist, how they group and what they
 # cost live in test/shards.jl -- add a new file THERE.
+# This includes test_pt_emcee_stray_reset.jl (burn-in reset and resume).
 for unit in TEST_UNITS
     (isempty(unit.files) || !_in_shard(unit.name)) && continue
     t = @elapsed foreach(include, unit.files)
