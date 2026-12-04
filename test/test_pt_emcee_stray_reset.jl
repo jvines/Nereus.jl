@@ -1,5 +1,41 @@
 using Test, Nereus, Random, Distributions, Serialization
 
+@testset "stray checkpoint fingerprint compatibility" begin
+    mktempdir() do dir
+        path = joinpath(dir, "checkpoint")
+        legacy = (seed = 17,)
+        state = (step = 1,)
+        Nereus.write_checkpoint(path, "pt_emcee", legacy, state)
+        @test Nereus.read_checkpoint(path, "pt_emcee", legacy) == state
+        for dlnp in (1.0, 50.0), every in (1, 999)
+            disabled = (; legacy..., stray_reset = false, stray_dlnp = dlnp,
+                          stray_every = every)
+            @test Nereus.read_checkpoint(path, "pt_emcee", disabled) == state
+        end
+        disabled = (; legacy..., stray_reset = false, stray_dlnp = 20.0,
+                      stray_every = 100)
+        enabled = merge(disabled, (; stray_reset = true))
+        # The compatibility rule covers absent stray_* fields only.
+        @test Nereus.read_checkpoint(path, "pt_emcee",
+            merge(disabled, (; stray_future = 1))) == state
+        @test_throws ArgumentError Nereus.read_checkpoint(path, "pt_emcee", enabled)
+        @test_throws ArgumentError Nereus.read_checkpoint(path, "pt_emcee",
+            merge(disabled, (; seed = 18)))
+        @test_throws ArgumentError Nereus.read_checkpoint(path, "pt_emcee",
+            merge(disabled, (; other_setting = 1)))
+        for recorded in (disabled, enabled)
+            Nereus.write_checkpoint(path, "pt_emcee", recorded, state)
+            @test Nereus.read_checkpoint(path, "pt_emcee", recorded) == state
+            for change in ((; stray_reset = !recorded.stray_reset),
+                           (; stray_dlnp = 21.0), (; stray_every = 101))
+                @test_throws ArgumentError Nereus.read_checkpoint(path, "pt_emcee",
+                    merge(recorded, change))
+            end
+            @test_throws ArgumentError Nereus.read_checkpoint(path, "pt_emcee", legacy)
+        end
+    end
+end
+
 # At times separated by one period, a circular RV orbit with zero observed
 # velocity has two phase modes, at pi/2 and 3pi/2. A normal phase prior makes
 # the second mode 50 ln p lower. Nearly frozen stretch moves isolate the reset
@@ -52,7 +88,7 @@ end
         _stray_seed(on); _stray_seed(off; enabled = false)
         cp(on, repeat); cp(on, split)
         r = _stray_continue(on, 24; progress_log = joinpath(dir, "progress.jsonl"))
-        no = _stray_continue(off, 24)
+        no = _stray_continue(off, 24; enabled = false)
         again = _stray_continue(repeat, 24)
         _stray_continue(split, 11)
         resumed = _stray_continue(split, 24)
