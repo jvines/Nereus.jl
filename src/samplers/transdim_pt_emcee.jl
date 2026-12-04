@@ -2929,6 +2929,7 @@ function sample_transdim_pt_emcee(
     end
     # All resume fields have been restored; release the saved draw buffers.
     ck = nothing
+    resume && GC.gc()   # the restored draws are the size of the run; free them before it allocates more
     last_ck = time()
     show_progress && any(is_held) &&
         _burnin_hold_info("td-pt_emcee", hold, params, n_burnin)
@@ -3390,6 +3391,7 @@ function sample_transdim_pt_emcee(
     # that can be `nothing` would make the sampling loop above type-unstable).
     samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
     kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
+    GC.gc()   # buffers and the first cube go before the next all-draws array is built
     # The draw buffers hold all draws; collect them before evidence and
     # convergence work, which can allocate another full chain copy below.
     GC.gc()
