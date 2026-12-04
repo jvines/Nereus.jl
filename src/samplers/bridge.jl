@@ -82,14 +82,18 @@ const _BRIDGE_RHAT_MAX = 1.1
 function _bridge_guard_stats(chains::MCMCChains.Chains, params::Params)
     c = isempty(cyclic_inclination_indices(params)) ? chains :
         fold_cyclic_inclinations!(deepcopy(chains), params)
-    ess = filter(isfinite, vec(_diag_by_param(MCMCChains.ess, c)[:, :ess]))
-    rh = filter(isfinite, vec(_diag_by_param(MCMCChains.rhat, c)[:, :rhat]))
+    # ChainDataFrame indexing returns a scalar for one parameter, an array
+    # otherwise. Both represent valid diagnostics, including one split chain.
+    e = _diag_by_param(MCMCChains.ess, c)[:, :ess]
+    r = _diag_by_param(MCMCChains.rhat, c)[:, :rhat]
+    ess = filter(isfinite, e isa Real ? [e] : vec(e))
+    rh = filter(isfinite, r isa Real ? [r] : vec(r))
     return (; n_eff = isempty(ess) ? NaN : minimum(ess),
               rhat = isempty(rh) ? NaN : maximum(rh))
 end
 
 """
-    _bridge_guard(chains, params) -> (; ok, why, n_eff, rhat, need)
+    _bridge_guard(chains, params; mixture=true, mixture_fit=:auto)
 
 Whether bridge sampling on `chains` can be reported, and if not, why. Two
 conditions, each measured against a log Z known exactly:
@@ -119,11 +123,18 @@ conditions, each measured against a log Z known exactly:
 The worst error either condition lets through, over every chain measured, is
 0.36 in ln Z (d = 30 at 1.15 times the ESS bound). See docs/src/evidence.md.
 
+With an automatically selected mixture, `need` counts every component's mean
+and covariance and the independent mixing fractions. Each component also needs
+at least `d + d(d+1)/2` effective conditional observations and independent visits.
+Conditional sequences preserve order and walker identity. `mixture_fit` can pass
+the selected fit (`nothing` for a single reference) without fitting it again.
 An ESS or R-hat that cannot be computed refuses.
 """
-function _bridge_guard(chains::MCMCChains.Chains, params::Params)
+function _bridge_guard(chains::MCMCChains.Chains, params::Params;
+                       mixture::Bool = true, mixture_fit = :auto)
     d = length(params.layout.unfrozen_names)
-    need = d + d * (d + 1) ÷ 2
+    single_need = d + d * (d + 1) ÷ 2
+    need = single_need
     st = try
         _bridge_guard_stats(chains, params)
     catch err
@@ -131,6 +142,27 @@ function _bridge_guard(chains::MCMCChains.Chains, params::Params)
         (; n_eff = NaN, rhat = NaN)
     end
     why = String[]
+    # A chain already rejected by R-hat cannot support a mixture diagnostic.
+    # Otherwise fit exactly the reference used by the default bridge path.
+    if mixture && d > 0 && isfinite(st.rhat) && st.rhat <= _BRIDGE_RHAT_MAX
+        try
+            D = _BridgeDraws(chains, params.layout.unfrozen_names, build_transform(params);
+                             cinc = cyclic_inclination_indices(params), sc = spin_canon(params))
+            mix = mixture_fit === :auto ? _bridge_mixture(D, _bridge_moments(D)) : mixture_fit
+            if mix !== nothing
+                K = length(mix.logq.weights)
+                need = K * single_need + K - 1
+                for (k, ess) in enumerate(_bridge_component_ess(D, mix))
+                    (isfinite(ess) && ess >= single_need) ||
+                        push!(why, "component $k ESS $(isfinite(ess) ? round(Int, ess) : "?") " *
+                                   "< $single_need parameters in its covariance reference")
+                end
+            end
+        catch err
+            @debug "bridge guard: mixture diagnostics unavailable" exception = err
+            push!(why, "component ESS unavailable for the mixture reference")
+        end
+    end
     (isfinite(st.rhat) && st.rhat <= _BRIDGE_RHAT_MAX) ||
         push!(why, "worst R-hat $(isfinite(st.rhat) ? round(st.rhat, digits = 3) : "?") > " *
                    "$(_BRIDGE_RHAT_MAX): the chain has not converged, so its draws are " *

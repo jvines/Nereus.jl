@@ -34,5 +34,31 @@ end
         @test b.converged && isfinite(b.se)
         @test occursin("ln Z =", String(take!(io)))
         @test before == Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+
+        @testset "mixed-dimension saved chains are rejected" begin
+            for indicator in (:n_planets, :noise_active_1)
+                flags = reshape(Float64.(isodd.(1:size(ch, 1))), :, 1, 1)
+                mixed = Chains(cat(Array(ch), flags; dims = 2),
+                               vcat(names(ch), [indicator]))
+                Nereus.save_chains(joinpath(dir, "chains.nc"), mixed, tg.params; data = tg.data)
+                before_mixed = Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+                output = IOBuffer()
+                @test_throws ArgumentError recompute_bridge([dir, "400", "31", "20"]; io = output)
+                @test isempty(take!(output))
+                @test before_mixed == Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+            end
+        end
+
+        @testset "constant dimension indicators retain the fixed-dimension result" begin
+            flags = zeros(size(ch, 1), 2, 1)
+            fixed = Chains(cat(Array(ch), flags; dims = 2),
+                           vcat(names(ch), [:n_planets, :noise_active_1]))
+            Nereus.save_chains(joinpath(dir, "chains.nc"), fixed, tg.params; data = tg.data)
+            before_fixed = Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+            bf = recompute_bridge([dir, "400", "31", "20"]; io = IOBuffer())
+            @test bf.log_z === b.log_z
+            @test bf.se === b.se
+            @test before_fixed == Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+        end
     end
 end

@@ -171,6 +171,15 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (evidence)
 
+- **Bridge proposals adapt to multiple posterior components.** BIC selects up
+  to four Gaussian clusters and bridge sampling uses a normalized Student-t
+  mixture with their full-chain fractions. Single-component calculations retain
+  their original arithmetic and random draws. Evidence guards account for all
+  mixture parameters and require adequate effective observations within each
+  component. Mode-Laplace uses the dominant density mode, grouping Gaussian
+  components that approximate the same maximum. `scripts/recompute_bridge.jl`
+  recomputes evidence from saved fixed-dimension runs without changing them and
+  rejects chains that mix planet counts or noise-model dimensions.
 - **Bridge sampling retains zero-density proposals.** Draws outside target
   support now contribute zero while remaining in the proposal normalization
   and bootstrap population. Dropping them inflated the evidence by the inverse

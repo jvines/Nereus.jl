@@ -15,12 +15,20 @@ function recompute_bridge(args = ARGS; io::IO = stdout)
     n_proposal > 0 || throw(ArgumentError("N_PROPOSAL must be positive"))
     n_bootstrap >= 2 || throw(ArgumentError("N_BOOTSTRAP must be at least 2 to report an error"))
     replay = Nereus._replay(Dict("output_dir" => outdir))
+    for name in names(replay.chains, :parameters)
+        s = String(name)
+        (s == "n_planets" || startswith(s, "noise_active_")) || continue
+        length(unique(Nereus._draws(replay.chains, name))) > 1 &&
+            throw(ArgumentError("bridge evidence requires a fixed-dimension chain; $s varies"))
+    end
     target = Nereus.NereusTarget(replay.target.params, replay.target.data;
                                  unconstrained = true)
     timings = Dict{String, Any}()
     b = bridge_evidence(target, replay.chains; n_proposal, seed, n_bootstrap, timings)
     b.converged && isfinite(b.log_z) && isfinite(b.se) ||
         error("bridge did not produce a converged evidence and finite error")
+    guard = Nereus._bridge_guard(replay.chains, target.params)
+    guard.ok || error("bridge evidence is not reportable: $(guard.why)")
     @printf(io, "ln Z = %.8f +/- %.8f\n", b.log_z, b.se)
     @printf(io, "posterior draws = %d; proposal draws = %d; components = %d; overlap = %.6f\n",
             b.n_post, b.n_prop, timings["proposal_components"], b.overlap)

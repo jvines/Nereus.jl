@@ -1,9 +1,10 @@
 # Multimodal bridge reference. EM uses a bounded, evenly spaced sample of the
 # whitened chain; component fractions and t moments use EVERY finite draw.
 # Its private RNG never advances the estimator's proposal/bootstrap streams.
+using LinearAlgebra: LowerTriangular, isposdef, dot
+
 const _BRIDGE_MIX_FIT_MAX = 10_000
 const _BRIDGE_MIX_MIN_WEIGHT = 0.02
-const _BRIDGE_MIX_MIN_SEP = 4.0
 
 struct _BridgeMixtureLogq
     components::Vector{_BridgeLogq}
@@ -161,7 +162,7 @@ function _bridge_mix_em(X, K, start)
 end
 
 """
-    _bridge_mixture(D, moments) -> nothing or (; logq, labels, bic)
+    _bridge_mixture(D, moments) -> nothing or (; logq, labels, bic, gaussian)
 
 Select 1..4 full-covariance Gaussian components by BIC in whitened space.
 Reject candidates with a component below 2% (soft fit weight or full-chain
@@ -170,6 +171,8 @@ winner returns `nothing`: the caller retains the original proposal and RNG.
 Labels are UInt8 in chain order; zero denotes a nonfinite transformed draw.
 The selected proposal is a normalized Student-t mixture with ν=4 and cluster
 fractions as weights. As for the legacy t, the fitted covariance is its scale.
+`gaussian` retains the soft EM fit in whitened space for modal diagnostics;
+hard-assignment moments must not be used to infer the number of density modes.
 """
 function _bridge_mixture(D::_BridgeDraws, mom)
     d, n = length(D.cols), mom.n
@@ -226,16 +229,6 @@ function _bridge_mixture(D::_BridgeDraws, mom)
         end
         any(c -> c < max(d + 2, _BRIDGE_MIX_MIN_WEIGHT * n), counts) && continue
         covs = [Matrix(Symmetric(M2[:, :, k], :U)) / (counts[k] - 1) for k in 1:K]
-        # A near-Gaussian posterior with mild skew is still split by BIC at 10^4
-        # draws; only components whose means are separated by at least
-        # _BRIDGE_MIX_MIN_SEP pooled-covariance sigma count as distinct modes.
-        separated = true
-        for a in 1:K, b in (a + 1):K
-            dm = mus[:, a] - mus[:, b]
-            m2 = dot(dm, cholesky(Symmetric((covs[a] + covs[b]) / 2 + 1e-10I)) \ dm)
-            m2 >= _BRIDGE_MIX_MIN_SEP^2 || (separated = false)
-        end
-        separated || continue
         components = _BridgeLogq[]
         for k in 1:K
             S = covs[k]
@@ -243,7 +236,140 @@ function _bridge_mixture(D::_BridgeDraws, mom)
             push!(components, _BridgeLogq(mus[:, k], L, :student, 4.0))
         end
         best_bic = bic
-        best = (; logq = _BridgeMixtureLogq(components, counts ./ n), labels, bic)
+        best = (; logq = _BridgeMixtureLogq(components, counts ./ n), labels, bic,
+                  gaussian = fit.model)
     end
     return best
+end
+
+# Responsibilities and derivatives of the SOFT Gaussian mixture in whitened
+# coordinates. Its log-density Hessian is E[v*v' - P] - E[v]*E[v]', where
+# v = P*(mu - x) and P is the component precision.
+function _bridge_mix_geometry(model, precisions, x)
+    d, K = length(x), length(model.weights)
+    z = zeros(d)
+    logs = [log(model.weights[k]) + _bridge_logq!(z, model.components[k], x)
+            for k in 1:K]
+    r = exp.(logs .- maximum(logs))
+    r ./= sum(r)
+    A, b, g, H = zeros(d, d), zeros(d), zeros(d), zeros(d, d)
+    for k in 1:K
+        P = precisions[k]
+        mu = model.components[k].μ
+        v = P * (mu - x)
+        A .+= r[k] .* P
+        b .+= r[k] .* (P * mu)
+        g .+= r[k] .* v
+        H .+= r[k] .* (v * v' - P)
+    end
+    H .-= g * g'
+    return (; A, b, g, H)
+end
+
+# Gaussian mean shift has a positive-definite update matrix and increases the
+# mixture density. A converged endpoint counts only if it is a strict local
+# maximum; a saddle or unresolved/flat fit leaves Laplace on all its draws.
+function _bridge_mix_mode(model, precisions, initial)
+    x = copy(initial)
+    for _ in 1:2000
+        geom = _bridge_mix_geometry(model, precisions, x)
+        next = cholesky(Symmetric(geom.A)) \ geom.b
+        delta = next - x
+        x = next
+        if dot(delta, geom.A * delta) <= 1e-16
+            endpoint = _bridge_mix_geometry(model, precisions, x)
+            isposdef(Symmetric(-endpoint.H)) || return nothing
+            # Also check stationarity in local covariance units.
+            step = cholesky(Symmetric(endpoint.A)) \ endpoint.g
+            dot(step, endpoint.A * step) <= 1e-14 || return nothing
+            return (; x, A = endpoint.A)
+        end
+    end
+    return nothing
+end
+
+"""
+    _bridge_dominant_draws(mix) -> nothing or Vector{Int}
+
+Keep all draws unless the soft Gaussian fit resolves distinct density maxima.
+Mean shift from each component mean groups components reaching the same strict
+maximum. Components approximating one skewed/broad mode remain together; the
+largest modal group is selected by its total full-chain fraction. This decision
+does not change BIC selection or the bridge proposal.
+"""
+function _bridge_dominant_draws(mix)
+    model = mix.gaussian
+    precisions = [begin
+        Li = inv(LowerTriangular(c.L))
+        Matrix(Li' * Li)
+    end for c in model.components]
+    modes = []
+    groups = zeros(Int, length(model.weights))
+    for k in eachindex(groups)
+        endpoint = _bridge_mix_mode(model, precisions, model.components[k].μ)
+        endpoint === nothing && return nothing
+        group = findfirst(modes) do mode
+            delta = endpoint.x - mode.x
+            # Numerical equality of stationary points, in local sigma units.
+            dot(delta, ((endpoint.A + mode.A) / 2) * delta) <= 1e-8
+        end
+        if group === nothing
+            push!(modes, endpoint)
+            group = length(modes)
+        end
+        groups[k] = group
+    end
+    length(modes) > 1 || return nothing
+    fractions = zeros(length(modes))
+    for k in eachindex(groups)
+        fractions[groups[k]] += mix.logq.weights[k]
+    end
+    dominant = argmax(fractions)
+    return findall(k -> k != 0 && groups[Int(k)] == dominant, mix.labels)
+end
+
+# Conditional draws retain their order within each walker. Use the same number
+# from every walker so the multi-chain ESS can account for disagreement; a
+# component missing from a walker cannot establish a trustworthy covariance.
+# Rank bulk ESS is invariant under each scalar unconstraining transform, so
+# bounded columns suffice except where a physical spin fold couples columns.
+function _bridge_component_column(D, indices, n, j)
+    column = Matrix{Float64}(undef, n, length(indices))
+    y = D.sc === nothing ? nothing : zeros(length(D.cols))
+    for c in eachindex(indices), r in 1:n
+        i = indices[c][r]
+        if y === nothing
+            v = _bridge_value(D, D.cols[j], i)
+            column[r, c] = j in D.cinc ? fold_inclination(v) : v
+        else
+            _bridge_draw!(y, D, i)
+            column[r, c] = y[j]
+        end
+    end
+    return column
+end
+
+function _bridge_component_ess(D, mix)
+    K, C = length(mix.logq.weights), D.N ÷ D.n_iter
+    out = fill(NaN, K)
+    for k in 1:K
+        indices = [findall(==(k), view(mix.labels, ((c - 1) * D.n_iter + 1):(c * D.n_iter))) .+
+                   (c - 1) * D.n_iter for c in 1:C]
+        n = minimum(length, indices)
+        n >= 10 || continue  # each split needs more than four observations
+        cond = _rank_diag_batch(
+            [() -> _bridge_component_column(D, indices, n, j) for j in eachindex(D.cols)],
+            :split2; n_max = n * C, src_bytes = 8)
+        all(s -> isfinite(s.ess_bulk), cond) || continue
+        # Mode fractions need independent visits as well as conditional shape
+        # information. Indicator ESS times its fraction estimates the effective
+        # observations in this component, rather than borrowing the global ESS.
+        visits = _rank_diag_batch(
+            [() -> Float64.(reshape(mix.labels .== k, D.n_iter, C))],
+            :split2; n_max = D.N, src_bytes = 8)[1].ess_bulk
+        isfinite(visits) || continue
+        out[k] = min(n * C, minimum(s.ess_bulk for s in cond),
+                     visits * mix.logq.weights[k])
+    end
+    return out
 end

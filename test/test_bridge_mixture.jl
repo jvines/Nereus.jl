@@ -1,4 +1,5 @@
 using Test, Nereus, Random, Statistics, LinearAlgebra, MCMCChains
+using Distributions: Normal, quantile
 using Nereus: _BridgeDraws, _bridge_moments, _BridgeLogq, _bridge_logq!,
               _bridge_iterate, _bridge_bootstrap
 
@@ -7,6 +8,15 @@ function _bm_draws(Y)
     ch = Chains(reshape(permutedims(Y), n, d, 1), Symbol.("x" .* string.(1:d)))
     D = _BridgeDraws(ch, "x" .* string.(1:d), nothing)
     return D, _bridge_moments(D)
+end
+
+function _bm_offset_target(d = 1)
+    keys = Tuple(Symbol.("I" .* string.(1:d)))
+    instruments = ntuple(_ -> (
+        data = (t = 2459000.0 .+ collect(1.0:12.0),
+                rv = repeat([-0.5, 0.5], 6), rv_err = ones(12)),
+        gamma = NormalPrior(0.0, 3.0), sigma = 0.0), d)
+    return build_target(rv = NamedTuple{keys}(instruments))
 end
 
 # Exact iid draws from a normalized, separated two-Gaussian posterior.
@@ -181,12 +191,138 @@ end
     @test sort(fit.logq.weights) ≈ fill(0.25, 4) atol = 0.01
 end
 
+@testset "BIC keeps moderately separated genuine modes" begin
+    # Equal unit Gaussians at +/-1.5 have two density maxima. Their separation
+    # is below four pooled covariance sigma, including after hard assignment.
+    Y, lp = _bm_fixture(128; n = 10_000, d = 1, weight = 0.5, separation = 1.5)
+    D, mom = _bm_draws(Y)
+    fit = Nereus._bridge_mixture(D, mom)
+    @test fit !== nothing
+    if fit !== nothing
+        @test length(fit.logq.weights) == 2
+        @test sort(fit.logq.weights) ≈ [0.5, 0.5] atol = 0.04
+        b = _bm_estimate(Y, lp, fit.logq, 129)
+        @test b.converged && 0 < b.se < 0.5
+        @test abs(b.log_z + 7.0) < 3b.se
+    end
+end
+
+@testset "Gaussian components approximating one mode do not trim Laplace" begin
+    # This Gaussian mixture is unimodal: equal variances and mean separation
+    # 1.7 < 2 sigma. Its non-Gaussian shape still makes BIC prefer two Gaussians.
+    # A symmetric quantile grid avoids accidental empirical extra modes.
+    q = quantile.(Normal(), ((1:5000) .- 0.5) ./ 5000)
+    x = vcat(q .- 0.85, q .+ 0.85)
+    tg = _bm_offset_target()
+    ch = Chains(reshape(x, :, 1, 1), Symbol.(tg.params.layout.unfrozen_names))
+    D = _BridgeDraws(ch, tg.params.layout.unfrozen_names, tg.transform)
+    fit = Nereus._bridge_mixture(D, _bridge_moments(D))
+    @test fit !== nothing
+    if fit !== nothing
+        @test length(fit.logq.weights) == 2
+    end
+    @test mode_laplace_evidence(tg, ch) ===
+          mode_laplace_evidence(tg, ch; mixture = false)
+end
+
+@testset "narrow rare mode below four pooled sigma still selects the dominant mode" begin
+    # The 3% component is a separate, higher density peak, despite a pooled
+    # mean separation of only 2.5 / sqrt((1 + 0.01^2)/2) ~= 3.54 sigma.
+    qmain = quantile.(Normal(), ((1:9700) .- 0.5) ./ 9700)
+    qalias = quantile.(Normal(), ((1:300) .- 0.5) ./ 300)
+    x = vcat(2.5 .+ qmain, 0.01 .* qalias)
+    tg = _bm_offset_target()
+    ch = Chains(reshape(x, :, 1, 1), Symbol.(tg.params.layout.unfrozen_names))
+    D = _BridgeDraws(ch, tg.params.layout.unfrozen_names, tg.transform)
+    fit = Nereus._bridge_mixture(D, _bridge_moments(D))
+    @test fit !== nothing
+    if fit !== nothing
+        # BIC may use multiple Gaussians to approximate the broad mode. The
+        # independent oracle is the generating population, not a GMM label.
+        selected = Nereus._bridge_dominant_draws(fit)
+        @test selected !== nothing
+        if selected !== nothing
+            @test count(<=(9700), selected) / 9700 > 0.99
+            @test count(>(9700), selected) / 300 < 0.05
+        end
+        # A tiny fraction of broad-mode draws overlap the narrow alias near
+        # zero. At full covariance, excluding those few observations changes
+        # ln Z by less than 0.05; excluding a broad-mode subcomponent does not.
+        # The default inner-fraction accuracy is covered by test_mode_laplace.
+        ref = mode_laplace_evidence(tg, ch[1:9700, :, :]; mixture = false, mode_frac = 1.0)
+        @test isfinite(ref)
+        @test mode_laplace_evidence(tg, ch; mode_frac = 1.0) ≈ ref atol = 0.05 rtol = 0
+    end
+end
+
+@testset "one-parameter bridge diagnostics accept scalar table entries" begin
+    tg = _bm_offset_target()
+    for nchains in (1, 2)
+        x = randn(MersenneTwister(132), 2000, 1, nchains) ./ sqrt(12 + 1 / 9)
+        ch = Chains(x, Symbol.(tg.params.layout.unfrozen_names))
+        stats = Nereus._bridge_guard_stats(ch, tg.params)
+        @test isfinite(stats.n_eff) && stats.n_eff > 100
+        @test isfinite(stats.rhat) && stats.rhat < 1.02
+        guard = Nereus._bridge_guard(ch, tg.params)
+        @test guard.ok && guard.need == 2
+    end
+end
+
+@testset "bridge guard counts parameters in the selected mixture" begin
+    tg = _bm_offset_target()
+    rng = MersenneTwister(130)
+    x = vcat([mu .+ 0.2randn(rng, 1000) for mu in (-12, -4, 4, 12)]...)
+    shuffle!(rng, x)
+    ch = Chains(reshape(x, :, 1, 1), Symbol.(tg.params.layout.unfrozen_names))
+    D = _BridgeDraws(ch, tg.params.layout.unfrozen_names, tg.transform)
+    fit = Nereus._bridge_mixture(D, _bridge_moments(D))
+    @test fit !== nothing
+    if fit !== nothing
+        @test length(fit.logq.weights) == 4
+        # Four means, four variances, and three independent mixing fractions.
+        guard = Nereus._bridge_guard(ch, tg.params)
+        @test guard.need == 11
+        @test guard.ok
+    end
+end
+
+@testset "bridge guard rejects a component with repeated dependent draws" begin
+    tg = _bm_offset_target(5)
+    rng = MersenneTwister(131)
+    cube = randn(rng, 2000, 5, 2)
+    for c in 1:2, block in 0:3
+        rare = randn(rng, 5)
+        rare[1] += 20.0
+        # Each walker contributes only four independent rare vectors, but
+        # 80 raw rare observations. Interspersing them keeps global ESS high.
+        for j in randperm(rng, 500)[1:20]
+            cube[500block + j, :, c] = rare
+        end
+    end
+    ch = Chains(cube, Symbol.(tg.params.layout.unfrozen_names))
+    stats = Nereus._bridge_guard_stats(ch, tg.params)
+    @test stats.rhat <= Nereus._BRIDGE_RHAT_MAX
+    @test stats.n_eff >= 41  # two * (five means + fifteen covariances) + weight
+    D = _BridgeDraws(ch, tg.params.layout.unfrozen_names, tg.transform)
+    fit = Nereus._bridge_mixture(D, _bridge_moments(D))
+    @test fit !== nothing
+    if fit !== nothing
+        @test length(fit.logq.weights) == 2
+        @test minimum(count(==(k), fit.labels) for k in 1:2) > 7
+        guard = Nereus._bridge_guard(ch, tg.params)
+        @test !guard.ok
+        @test occursin("component", lowercase(guard.why))
+    end
+end
+
 @testset "a distant tail draw does not defeat mixture initialization" begin
     rng = MersenneTwister(86)
     Y = reshape(vcat(-5 .+ 0.3randn(rng, 1500), 5 .+ 0.3randn(rng, 1500), 1000.0), 1, :)
     D, mom = _bm_draws(Y)
     fit = Nereus._bridge_mixture(D, mom)
     @test fit !== nothing
-    @test all(>=(0.02), fit.logq.weights)
-    @test all(>(0), fit.labels)
+    if fit !== nothing
+        @test all(>=(0.02), fit.logq.weights)
+        @test all(>(0), fit.labels)
+    end
 end

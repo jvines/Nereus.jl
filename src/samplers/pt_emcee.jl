@@ -183,12 +183,14 @@ inner fraction. Carries a non-Gaussian bias of ~O(100) in ln Z on pathological
 posteriors — negligible for strong detections, cross-check nested for marginal
 ones. Returns `NaN` if not computable (bounded target, or too few samples).
 
-When bridge's whitened Gaussian-mixture BIC selects multiple components, only
-the dominant component's draws enter the mode and local covariance calculation.
-This keeps a small, high-density alias from anchoring the cross-check. With
-one component, the original calculation is unchanged. `mixture=false` skips
-component selection. The density keeps its global normalization: this remains
-the local mode's evidence, without rescaling by the component fraction.
+When bridge's Gaussian fit has distinct density maxima, only draws from the
+dominant modal group enter the mode and local covariance calculation. Gaussian
+mean shift groups soft EM components reaching the same strict maximum, so a
+multi-Gaussian approximation to one skewed mode keeps all draws. This keeps a
+small, high-density alias from anchoring the cross-check. With one mode, the
+original calculation is unchanged. `mixture=false` skips component selection.
+The density keeps its global normalization: this remains the local mode's
+evidence, without rescaling by the component fraction.
 
 The chain's `:lp` is read as the log posterior in the bounded space (pt_emcee,
 pt, pt_whitening) or in the unconstrained one (pt_hmc, NUTS), whichever it
@@ -223,10 +225,11 @@ function mode_laplace_evidence(target::NereusTarget, chains::MCMCChains.Chains;
                              sc = spin_canon(target.params))
             mix = _bridge_mixture(D, _bridge_moments(D))
             if mix !== nothing
-                dominant = argmax(mix.logq.weights)
-                selected = findall(==(dominant), mix.labels)
-                cols = [view(col, selected) for col in cols]
-                lp = lp === nothing ? nothing : view(lp, selected)
+                selected = _bridge_dominant_draws(mix)
+                if selected !== nothing
+                    cols = [view(col, selected) for col in cols]
+                    lp = lp === nothing ? nothing : view(lp, selected)
+                end
             end
         end
         return _mode_laplace_streaming(target, cols, lp, mode_frac)
