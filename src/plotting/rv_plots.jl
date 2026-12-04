@@ -530,7 +530,8 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
         residuals = data.rv .- preds_all
         phases    = phase_fold(data.t_rv, P, t0)
 
-        ph_fine = collect(range(-0.5, 0.5; length=1000)); t_fine = t0 .+ ph_fine .* P
+        ph_fine = _rv_fold_phase_grid(theta_med, binary_k)
+        t_fine = t0 .+ ph_fine .* P
         curve_pri = compute_rv_model_planet(theta_med, data, t_fine, binary_k; comp=1)
         curve_sec = compute_rv_model_planet(theta_med, data, t_fine, binary_k; comp=2)
         lines!(ax, ph_fine, curve_pri; color=SB2_PRI_COLOR, linewidth=MODEL_LW+0.4, label="primary (+K_A)")
@@ -673,7 +674,7 @@ function plot_rv_phasefold(chains, params, data;
         # Fold around the planet's inferior CONJUNCTION (the constrained phase
         # λ = Mo + ω), NOT periastron, which ω sets and is ill-determined at
         # low/moderate e. The data and the band share this origin.
-        ph_fine = collect(range(-0.5, 0.5; length=1000))
+        ph_fine = _rv_fold_phase_grid(theta_med, planet)
         fb = _fold_band(chains, params, data, theta_med, planet, active_idx, ph_fine;
                         n_draws = n_draws)
         P, t0 = fb.P, fb.t0

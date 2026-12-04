@@ -166,7 +166,9 @@ end
         params, data = target.params, target.data
         fA = plot_rv_phasefold(chains, params, data; n_draws = 2000)
         axA = first(_fb_axes(fA))
-        lineA = only(p for p in axA.scene.plots if p isa _FMk.Lines && length(p[1][]) == 1000)
+        refA, _ = Nereus._fold_reference(chains, params, 1)
+        ngA = length(Nereus._rv_fold_phase_grid(refA, 1))
+        lineA = only(p for p in axA.scene.plots if p isa _FMk.Lines && length(p[1][]) == ngA)
         xA, yA = _fb_xs(lineA), _fb_ys(lineA, 1)
         @test Nereus._fold_band_pool(chains, params, 1)[1] ==
               Nereus._fold_reference(chains, params, 1)[2]
@@ -226,10 +228,16 @@ end
         ax = first(_fb_axes(fig))
         bands = [p for p in ax.scene.plots if p isa _FMk.Band]
         @test length(bands) == 3
-        line = only(p for p in ax.scene.plots if p isa _FMk.Lines && length(p[1][]) == 1000)
-        rl = d2(_fb_ys(line, 1))
+        ref, _ = Nereus._fold_reference(jchains, target.params, 1)
+        ng = length(Nereus._rv_fold_phase_grid(ref, 1))
+        line = only(p for p in ax.scene.plots if p isa _FMk.Lines && length(p[1][]) == ng)
+        # Compare roughness on the retained uniform phases: unscaled second
+        # differences on uneven phases also measure changes in grid spacing.
+        phref = Nereus._rv_fold_phase_grid(ref, 1)
+        shared = [searchsortedfirst(phref, p) for p in range(-0.5, 0.5; length=1000)]
+        rl = d2(_fb_ys(line, 1)[shared])
         for b in bands, side in 1:2
-            @test d2(_fb_ys(b, side)) <= 3 * rl
+            @test d2(_fb_ys(b, side)[shared]) <= 3 * rl
         end
     end
 
