@@ -64,6 +64,41 @@ function _mass_limit_chain(mode; mass_mode = :K_driven, with_rv = true,
     return Chains(arr, fitted), params, data, periods, masses
 end
 
+@testset "detection_limits — implied K labels and metadata" begin
+    results = DetectionLimitResult[]
+    for mode in (AS_ONLY, RVAS)
+        chains, params, _, _, _ = _mass_limit_chain(mode)
+        res = detection_limits(chains, params; planet = 2, n_bins = 4)
+        push!(results, res)
+        implied = mode == AS_ONLY
+        @test res.K_is_implied == implied
+        fig = plot_detection_limits(res)
+        @test startswith(fig.content[1].ylabel[], implied ? "Implied K upper limit" : "K upper limit")
+        mktempdir() do dir
+            path = joinpath(dir, "limits.nc")
+            save_detection_limits(path, res)
+            NCDataset(path) do ds
+                @test ds["K_limit"].attrib["quantity"] ==
+                    (implied ? "implied RV semi-amplitude" : "RV semi-amplitude")
+                @test ds["K_limit"].attrib["is_implied"] == Int(implied)
+                @test ds["K_limit"][:] == res.K_limit
+            end
+        end
+    end
+    @test results[1].K_limit == results[2].K_limit
+    @test results[1].M_limit_95 == results[2].M_limit_95
+    @test results[1].M_limit_997 == results[2].M_limit_997
+
+    # Historical positional constructors retain their numeric arrays and
+    # default to an ordinary RV amplitude when no mode context was supplied.
+    res = first(results)
+    for nargs in (8, 14)
+        legacy = DetectionLimitResult(ntuple(i -> getfield(res, i), nargs)...)
+        @test !legacy.K_is_implied
+        @test legacy.K_limit === res.K_limit
+    end
+end
+
 @testset "detection_limits — true companion mass in Jupiter masses" begin
     expected = (0.01:0.01:0.4) .* Nereus.MSUN_PER_MJUP
     for mode in (RVAS, AS_ONLY), mass_mode in (:K_driven, :M_sec_driven, :a_driven)
@@ -134,6 +169,8 @@ end
         summary = Dict{String, Any}()
         Nereus._run_detection_limits!(cfg, chains, params, data, dir, summary)
         @test summary["detection_limits"]["mass_units"] == "M_jup"
+        @test summary["detection_limits"]["K_quantity"] == "implied RV semi-amplitude"
+        @test summary["detection_limits"]["K_is_implied"] === true
         @test summary["detection_limits"]["mass_confidences"] == [0.95, 0.997]
         for stem in ("detection_limits", "detection_limits_mass"), ext in ("png", "pdf")
             @test isfile(joinpath(dir, "$stem.$ext"))

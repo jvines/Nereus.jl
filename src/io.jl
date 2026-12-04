@@ -663,6 +663,9 @@ function save_detection_limits(path::String, res)
         ds["P_centers"].attrib["units"] = "day"
         ds["P_edges"].attrib["units"] = "day"
         ds["K_limit"].attrib["units"] = "m s-1"
+        ds["K_limit"].attrib["quantity"] = _detection_K_quantity(res)
+        ds["K_limit"].attrib["is_implied"] =
+            Int(hasproperty(res, :K_is_implied) && res.K_is_implied)
         if hasproperty(res, :M_limit_95) && res.M_limit_95 !== nothing
             for (name, values, confidence) in (("M_limit_95", res.M_limit_95, 0.95),
                                                ("M_limit_997", res.M_limit_997, 0.997))

@@ -39,6 +39,8 @@ Fields:
 - `P_samples`, `M_samples` — active, valid posterior period (days) and true
   mass (Jupiter masses) draws, retained for the mass-plot overlay
 - `min_samples_per_bin` — minimum occupancy required for a limit
+- `K_is_implied::Bool` — `true` for AS_ONLY: K is an implied RV
+  semi-amplitude that sets the mass scale, with no contribution to RVs
 """
 struct DetectionLimitResult
     P_centers::Vector{Float64}
@@ -55,6 +57,7 @@ struct DetectionLimitResult
     P_samples::Vector{Float64}
     M_samples::Vector{Float64}
     min_samples_per_bin::Int
+    K_is_implied::Bool
 end
 
 # Preserve the original K-only construction API.
@@ -62,6 +65,15 @@ DetectionLimitResult(P, edges, K, counts, confidence, planet, lo, hi) =
     DetectionLimitResult(P, edges, K, counts, confidence, planet, lo, hi,
                          nothing, nothing, zeros(Int, length(P)),
                          Float64[], Float64[], 10)
+
+# Results constructed without a planet mode retain the historical RV meaning.
+DetectionLimitResult(P, edges, K, counts, confidence, planet, lo, hi,
+                     M95, M997, mass_counts, P_samples, M_samples, min_samples) =
+    DetectionLimitResult(P, edges, K, counts, confidence, planet, lo, hi,
+                         M95, M997, mass_counts, P_samples, M_samples, min_samples, false)
+
+_detection_K_quantity(res) = hasproperty(res, :K_is_implied) && res.K_is_implied ?
+    "implied RV semi-amplitude" : "RV semi-amplitude"
 
 # =====================================================================
 # Top-level API
@@ -170,7 +182,7 @@ function detection_limits(chains, params::Params;
         Float64(lo_prior), Float64(hi_prior),
         M95, M997, mass_counts, P_vals[good_mass],
         mass_draws === nothing ? Float64[] : mass_draws[good_mass],
-        min_samples_per_bin,
+        min_samples_per_bin, params.config.planet_modes[planet] == AS_ONLY,
     )
 end
 
