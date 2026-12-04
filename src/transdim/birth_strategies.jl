@@ -12,6 +12,20 @@ using Statistics: median
 # Lomb-Scargle periodogram (minimal, no external dependency)
 # =====================================================================
 
+# Use the endpoints rather than the first difference, whose rounding error
+# would accumulate across a long grid. Compare frequencies relatively so
+# collected ranges still qualify despite rounding of individual elements.
+function _uniform_frequency_step(freqs::Vector{Float64})
+    length(freqs) < 2 && return 0.0
+    step = (freqs[end] - freqs[1]) / (length(freqs) - 1)
+    isfinite(step) || return nothing
+    @inbounds for i in eachindex(freqs)
+        expected = muladd(i - 1, step, freqs[1])
+        isapprox(freqs[i], expected; rtol = 8eps(Float64), atol = 0.0) || return nothing
+    end
+    return step
+end
+
 """
     _lomb_scargle(t, y, freqs; σ=nothing) -> power::Vector{Float64}
 
@@ -40,29 +54,53 @@ function _lomb_scargle(t::Vector{Float64}, y::Vector{Float64},
     var_y ≤ 0 && return zeros(length(freqs))
 
     power = Vector{Float64}(undef, length(freqs))
+    # A common time shift leaves this fixed-mean statistic unchanged and
+    # avoids losing phase precision to large BJD offsets.
+    tc = t .- sum(t) / n
+    wr = w .* r
+    c = Vector{Float64}(undef, n)
+    s = similar(c)
+    c_step = similar(c)
+    s_step = similar(c)
+    step = _uniform_frequency_step(freqs)
+    if step !== nothing
+        @inbounds for i in 1:n
+            s_step[i], c_step[i] = sincos(2π * step * tc[i])
+        end
+    end
 
     @inbounds for (fi, f) in enumerate(freqs)
         omega = 2π * f
-        # Weighted τ: balances cos and sin sums under weights (Z&K eq 19).
-        s2 = 0.0; c2 = 0.0
+        # Restart exactly every 256 bins to bound recurrence drift. On an
+        # irregular grid each bin instead uses its own exact phases.
+        restart = step === nothing || (fi - 1) % 256 == 0
+        yc = 0.0; ys = 0.0; cc = 0.0; ss = 0.0; cs = 0.0
         for i in 1:n
-            wt = 2 * omega * t[i]
-            s2 += w[i] * sin(wt)
-            c2 += w[i] * cos(wt)
+            ci, si = if restart
+                si_exact, ci_exact = sincos(omega * tc[i])
+                ci_exact, si_exact
+            else
+                c[i] * c_step[i] - s[i] * s_step[i],
+                s[i] * c_step[i] + c[i] * s_step[i]
+            end
+            c[i] = ci
+            s[i] = si
+            yc += wr[i] * ci
+            ys += wr[i] * si
+            cc += w[i] * ci * ci
+            ss += w[i] * si * si
+            cs += w[i] * ci * si
         end
-        tau = atan(s2, c2) / (2 * omega)
 
-        # Weighted dot products for the periodogram statistic.
-        cc = 0.0; ss = 0.0; c2s = 0.0; s2s = 0.0
-        for i in 1:n
-            wt = omega * (t[i] - tau)
-            c = cos(wt); s = sin(wt)
-            cc += w[i] * r[i] * c
-            ss += w[i] * r[i] * s
-            c2s += w[i] * c * c
-            s2s += w[i] * s * s
-        end
-        power[fi] = 0.5 * (cc^2 / max(c2s, 1e-30) + ss^2 / max(s2s, 1e-30)) / var_y
+        # Rotate the five sums by omega*tau (Z&K eq 19), without another
+        # pass over the observations or any per-point trigonometry.
+        st, ct = sincos(0.5 * atan(2 * cs, cc - ss))
+        yc_tau = yc * ct + ys * st
+        ys_tau = ys * ct - yc * st
+        cc_tau = cc * ct^2 + 2 * cs * ct * st + ss * st^2
+        ss_tau = ss * ct^2 - 2 * cs * ct * st + cc * st^2
+        power[fi] = 0.5 * (yc_tau^2 / max(cc_tau, 1e-30) +
+                           ys_tau^2 / max(ss_tau, 1e-30)) / var_y
     end
     return power
 end
@@ -168,13 +206,33 @@ function _window_function(t::Vector{Float64}, freqs::Vector{Float64})
     n = length(t)
     inv_n2 = 1.0 / (n * n)
     power = Vector{Float64}(undef, length(freqs))
+    tc = t .- sum(t) / n
+    c = Vector{Float64}(undef, n)
+    s = similar(c)
+    c_step = similar(c)
+    s_step = similar(c)
+    step = _uniform_frequency_step(freqs)
+    if step !== nothing
+        @inbounds for i in 1:n
+            s_step[i], c_step[i] = sincos(2π * step * tc[i])
+        end
+    end
     @inbounds for (fi, f) in enumerate(freqs)
         sc = 0.0; cc = 0.0
         omega = 2π * f
+        restart = step === nothing || (fi - 1) % 256 == 0
         for i in 1:n
-            phase = omega * t[i]
-            sc += sin(phase)
-            cc += cos(phase)
+            ci, si = if restart
+                si_exact, ci_exact = sincos(omega * tc[i])
+                ci_exact, si_exact
+            else
+                c[i] * c_step[i] - s[i] * s_step[i],
+                s[i] * c_step[i] + c[i] * s_step[i]
+            end
+            c[i] = ci
+            s[i] = si
+            sc += si
+            cc += ci
         end
         power[fi] = (sc * sc + cc * cc) * inv_n2
     end

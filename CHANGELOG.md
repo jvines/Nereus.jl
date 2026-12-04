@@ -5,6 +5,7 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- Informed RV births and spectral windows use a re-anchored trigonometric recurrence on uniform frequency grids, reducing periodogram cost while preserving the weighted fixed-mean statistic.
 - Trans-dimensional planet births default to equal prior/RV-only informed shares (`transdim.informed_weight`); `transdim_pt_emcee` honours configured informed types and uses photometric BLS only for explicit `JointInformedBirth`.
 
 ### Added (astrometry)

@@ -109,6 +109,8 @@ const TEST_UNITS = [
     (name = "test_gravity_darkening.jl", seconds = 22, files = ["test_gravity_darkening.jl"]),
     (name = "test_gd_workspace_likelihood.jl", seconds = 4, files = ["test_gd_workspace_likelihood.jl"]),
     (name = "test_informed_noise_birth.jl", seconds = 4, files = ["test_informed_noise_birth.jl"]),
+    # Direct-reference comparisons on long-baseline RV grids; runtime estimated.
+    (name = "test_fast_lomb_scargle.jl", seconds = 15, files = ["test_fast_lomb_scargle.jl"]),
     (name = "test_annealed_noise_birth.jl", seconds = 4, files = ["test_annealed_noise_birth.jl"]),
     (name = "test_solution_ladder.jl", seconds = 3, files = ["test_solution_ladder.jl"]),
     (name = "test_noise_swap_samplers.jl", seconds = 41, files = ["test_noise_swap_samplers.jl"]),
