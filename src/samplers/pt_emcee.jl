@@ -165,7 +165,7 @@ struct PTemceeResult
 end
 
 """
-    mode_laplace_evidence(target, chains; mode_frac=0.3) -> Float64
+    mode_laplace_evidence(target, chains; mode_frac=0.3, mixture=true) -> Float64
 
 Laplace log-evidence anchored on the posterior MODE, computed from a PT run's own
 cold chain — a fast estimator that is **immune to the phase-transition bias** that
@@ -183,6 +183,15 @@ inner fraction. Carries a non-Gaussian bias of ~O(100) in ln Z on pathological
 posteriors — negligible for strong detections, cross-check nested for marginal
 ones. Returns `NaN` if not computable (bounded target, or too few samples).
 
+When bridge's Gaussian fit has distinct density maxima, only draws from the
+dominant modal group enter the mode and local covariance calculation. Gaussian
+mean shift groups soft EM components reaching the same strict maximum, so a
+multi-Gaussian approximation to one skewed mode keeps all draws. This keeps a
+small, high-density alias from anchoring the cross-check. With one mode, the
+original calculation is unchanged. `mixture=false` skips component selection.
+The density keeps its global normalization: this remains the local mode's
+evidence, without rescaling by the component fraction.
+
 The chain's `:lp` is read as the log posterior in the bounded space (pt_emcee,
 pt, pt_whitening) or in the unconstrained one (pt_hmc, NUTS), whichever it
 matches at a few draws against a full evaluation (`_laplace_logq`); without
@@ -193,7 +202,7 @@ Hipparcos-IAD companion that put pt_emcee's value about Δln Z = 1.1 above bridg
 and pt_hmc's 2.6 to 3.1 below.
 """
 function mode_laplace_evidence(target::NereusTarget, chains::MCMCChains.Chains;
-                               mode_frac::Real = 0.3)
+                               mode_frac::Real = 0.3, mixture::Bool = true)
     try
         target.transform === nothing && return NaN
         nms = target.params.layout.unfrozen_names
@@ -210,6 +219,19 @@ function mode_laplace_evidence(target::NereusTarget, chains::MCMCChains.Chains;
         N >= 2d + 2 || return NaN
         jlp = findfirst(==(:lp), cnames)
         lp = jlp === nothing ? nothing : vec(view(data, :, jlp, :))
+        if mixture
+            D = _BridgeDraws(chains, nms, target.transform;
+                             cinc = cyclic_inclination_indices(target.params),
+                             sc = spin_canon(target.params))
+            mix = _bridge_mixture(D, _bridge_moments(D))
+            if mix !== nothing
+                selected = _bridge_dominant_draws(mix)
+                if selected !== nothing
+                    cols = [view(col, selected) for col in cols]
+                    lp = lp === nothing ? nothing : view(lp, selected)
+                end
+            end
+        end
         return _mode_laplace_streaming(target, cols, lp, mode_frac)
     catch
         return NaN

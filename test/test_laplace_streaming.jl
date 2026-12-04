@@ -1,5 +1,7 @@
 # Frozen pre-streaming implementation, including its density convention check.
 # Keep this independent of the streaming helpers: it is the numerical oracle.
+# Force the single-component path when comparing this oracle or its memory
+# budget; dominant-component selection is covered by test_bridge_mixture.jl.
 using Test, Nereus, Random, Statistics, LinearAlgebra, Distributions
 using MCMCChains
 using Nereus: NereusTarget, _draws, cyclic_inclination_indices, spin_canon,
@@ -100,7 +102,7 @@ end
 function _ls_compare(target, chains; fractions = (0.0, 0.1, 0.3, 1.0))
     for f in fractions
         expected = _old_mode_laplace(target, chains; mode_frac = f)
-        actual = mode_laplace_evidence(target, chains; mode_frac = f)
+        actual = mode_laplace_evidence(target, chains; mode_frac = f, mixture = false)
         @test isfinite(expected)
         @test isapprox(actual, expected; atol = 1e-8, rtol = 0)
     end
@@ -135,7 +137,7 @@ end
                          n_steps = 200, n_burnin = 100, seed = 42,
                          bridge_n = 0, show_progress = false)
     _ls_compare(target, res.chains)
-    @test res.log_evidence_laplace ≈ _old_mode_laplace(target, res.chains) atol = 1e-8 rtol = 0
+    @test res.log_evidence_laplace === mode_laplace_evidence(target, res.chains)
 
     # Conventions: bounded lp, unconstrained lp, missing lp, mismatched lp,
     # and entirely nonfinite lp (which must not filter otherwise good draws).
@@ -187,10 +189,10 @@ end
         end
         ch = Chains(cube, vcat(Symbol.(tg.params.layout.unfrozen_names), :lp))
         # Warm the exact target/chain types without processing the large chain twice.
-        @test isfinite(mode_laplace_evidence(tg, ch[1:100, :, :]))
+        @test isfinite(mode_laplace_evidence(tg, ch[1:100, :, :]; mixture = false))
         result = Ref(NaN)
         bytes = @allocated begin
-            result[] = mode_laplace_evidence(tg, ch)
+            result[] = mode_laplace_evidence(tg, ch; mixture = false)
         end
         @test isfinite(result[])
         @test bytes < 10 * N * sizeof(Float64) + 64 * 1024^2

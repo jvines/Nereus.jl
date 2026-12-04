@@ -102,6 +102,7 @@ include("samplers/moms.jl")     # MoMS sampler — needs rjmcmc helpers
 include("samplers/daedalus.jl")  # Daedalus — MoMS-within-nested-sampling
 include("samplers/evidence.jl")  # reddemcee-style TI+/SS+/H+ — used by PT
 include("samplers/bridge.jl")           # posterior-only evidence (bridge sampling)
+include("samplers/bridge_mixture.jl")   # multimodal bridge reference and clustering
 include("samplers/reference_path.jl")   # evidence via a path from a fitted reference
 include("samplers/pt.jl")
 include("samplers/pt_hmc.jl")  # Hamiltonian parallel tempering (fixed-dim, differentiable)

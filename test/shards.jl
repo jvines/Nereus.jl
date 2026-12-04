@@ -276,6 +276,8 @@ const TEST_UNITS = [
     # kernel gradient check: all three carried assertions but were not run
     # until they were listed.
     (name = "test_bridge_evidence.jl", seconds = 1, files = ["test_bridge_evidence.jl"]),
+    (name = "test_bridge_mixture.jl", seconds = 30, files = ["test_bridge_mixture.jl"]),
+    (name = "test_recompute_bridge.jl", seconds = 2, files = ["test_recompute_bridge.jl"]),
     (name = "test_reference_path_evidence.jl", seconds = 4, files = ["test_reference_path_evidence.jl"]),
     (name = "test_phot_determinism.jl", seconds = 0, files = ["test_phot_determinism.jl"]),
     (name = "test_phot_supersampling.jl", seconds = 0, files = ["test_phot_supersampling.jl"]),
