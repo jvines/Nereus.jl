@@ -130,7 +130,32 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
 
     return (; iad, oc, σ, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
-              cols = cool_pastel(n_inst))
+              cols = cool_pastel(n_inst),
+              relative = _am_relative_scene(orb, M_sec, data, planet_idx, tp, P_d))
+end
+
+"""
+The companion-relative measurements of companion `planet_idx`, scaled onto the
+host's photocentre orbit, or `nothing` without any. The factor is the best-fit
+draw's photocentre semi-major axis over the relative one with the sign flipped
+(the host moves opposite to the companion): `-(B - β)`, `B = M2/(M1+M2)`, the
+one `star_reflex_offset` applies with the effective `M_sec`. It is read off the
+model itself, so points and errors scale exactly as the orbit line does.
+"""
+function _am_relative_scene(orb, M_sec, data, planet_idx::Int, tp, P_d)
+    _has_relastrom(data, planet_idx) || return nothing
+    rel = data.relastrom
+    sel = findall(==(planet_idx), rel.planet_idx)
+    isempty(sel) && return nothing
+    tr = tp + 0.25 * P_d
+    r0 = relastrom_offset(orb, tr)
+    s0 = star_reflex_offset(orb, tr, M_sec)
+    f = (r0[1] * s0[1] + r0[2] * s0[2]) / (r0[1]^2 + r0[2]^2)
+    model = [star_reflex_offset(orb, t, M_sec) for t in rel.t[sel]]
+    return (; factor = f,
+              xm = Float64[p[1] for p in model], ym = Float64[p[2] for p in model],
+              xn = f .* rel.ra_off[sel], yn = f .* rel.dec_off[sel],
+              σx = abs(f) .* rel.ra_err[sel], σy = abs(f) .* rel.dec_err[sel])
 end
 
 """
@@ -291,6 +316,17 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                       linestyle = :dash)
         linesegments!(ax, bar; color = S.cols[m], linewidth = linewidth)
     end
+    R = S.relative
+    if R !== nothing
+        rcon = Point2f[]
+        for g in eachindex(R.xn)
+            push!(rcon, Point2f(R.xm[g], R.ym[g]), Point2f(R.xn[g], R.yn[g]))
+        end
+        linesegments!(ax, rcon; color = (:gray30, 0.6), linewidth = 0.8, linestyle = :dash)
+        rcol = cool_pastel(S.n_inst + 1)[end]
+        errorbars!(ax, R.xn, R.yn, R.σx; direction = :x, color = rcol, linewidth = ERRBAR_LW)
+        errorbars!(ax, R.xn, R.yn, R.σy; direction = :y, color = rcol, linewidth = ERRBAR_LW)
+    end
     lines!(ax, S.x_t, S.y_t; color = NEREUS_COLORS.model, linewidth = 2,
            label = "Best fit")
     for m in order
@@ -300,6 +336,11 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                  marker = sky_inst_marker(m), markersize = 9,
                  strokewidth = 0.8, strokecolor = :black,
                  label = _am_iad_label(S, m))
+    end
+    if R !== nothing
+        scatter!(ax, R.xn, R.yn; color = cool_pastel(S.n_inst + 1)[end], marker = :utriangle,
+                 markersize = 11, strokewidth = 0.8, strokecolor = :black,
+                 label = "Relative astrometry (scaled to host)")
     end
     scatter!(ax, [S.peri[1]], [S.peri[2]]; color = :red, marker = :diamond,
              markersize = 15, strokewidth = 1.2, strokecolor = :black,
