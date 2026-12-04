@@ -18,8 +18,8 @@ git history (`git log --first-parent develop`).
   `astrometry_model_K<k>_sky` draw a companion's relative-astrometry points on the
   host's photocentre orbit, scaled by the best-fit `-(B - β)` factor (the one
   the photocentre model uses), with error bars and connectors to the model at
-  each epoch; legend "Relative astrometry (scaled to host)". Figures without
-  relative astrometry are unchanged.
+  each epoch. The legend names each instrument, or uses "Relative astrometry"
+  for unnamed rows. Figures without relative astrometry are unchanged.
 - **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,
   derived outputs and photocentre handling while contributing exactly zero to the RV and
   transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an outer companion from absolute
