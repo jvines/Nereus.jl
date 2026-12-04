@@ -48,8 +48,10 @@ function _rj_setup(rv; td_kw = (;), params_kw = (;), data_kw = (;))
                           "K_k2" => LogUniformPrior(1.0, 100.0),
                           # Keep the checkpoint fixture's noise-toggle path fixed.
                           "sigma_I1" => NormalPrior(5.0, 5.0, 0.0, 50.0)), params_kw...)
+    # Keep the proposal mix used to select the noise-toggle checkpoint seed.
     td = TransDimConfig(; max_kplanet = 2, noise = true, toggleable = NoiseModel[ad],
-                          transdim_fraction = 0.3, alias_jump_fraction = 0.2, td_kw...)
+                          transdim_fraction = 0.3, alias_jump_fraction = 0.2,
+                          birth_weights = [0.3, 0.7], td_kw...)
     return NereusTarget(params, data; unconstrained = false), data, td
 end
 
