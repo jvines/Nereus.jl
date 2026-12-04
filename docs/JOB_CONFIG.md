@@ -501,6 +501,7 @@ rather than a single number trusted.
     "max_kplanet": 2,                      // REQUIRED
     // Without birth_strategies: PriorBirth + RV-only InformedBirth.
     "informed_weight": 0.5,                // number in [0,1]; only used without birth_strategies
+    "offset_shift": true,                  // bool; preserve weighted RV means on planet birth/death (transdim_pt_emcee)
     // Explicit birth_strategies override that default mixture:
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
     "birth_strategies": ["PriorBirth", "InformedBirth"],

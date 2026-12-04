@@ -215,6 +215,38 @@ function _newborn_slot(old_theta::Theta, new_theta::Theta, fallback::Int)
     return fallback
 end
 
+# Preserve the formal-error-weighted RV mean of each sampled gamma group.
+# `source` holds the newborn (birth, sign = -1) or killed (death, sign = +1)
+# planet, before a MoMS death resets its slots. Delta depends only on that
+# planet and the data: this triangular map has unit Jacobian, so log_q is unchanged.
+function _td_shift_rv_offsets!(proposal::Theta, source::Theta, k::Int,
+                                data::Data, sign::Float64)
+    source.params.config.parametrization.marginalize_gamma && return proposal
+    has_rv(source.params.config.planet_modes[k]) || return proposal
+    isempty(data.t_rv) && return proposal
+    layout = proposal.params.layout
+    gamma = layout.systemic.rv_gamma
+    sampled = filter(j -> j in layout.unfrozen_idx, unique(gamma))
+    isempty(sampled) && return proposal
+    # Prior births can fall outside the eccentricity disk. Leave those for the
+    # likelihood's hard rejection without evaluating a non-elliptic RV orbit.
+    e, _ = planet_e_w(source, k)
+    0 <= e < 1 || return proposal
+    signal = _add_planet_rv!(zeros(Float64, length(data.t_rv)), source, data, k)
+    for j in sampled
+        wsum = 0.0
+        wvsum = 0.0
+        for i in eachindex(data.t_rv)
+            gamma[data.rv_inst[i]] == j || continue
+            w = inv(data.rv_err[i]^2)
+            wsum += w
+            wvsum += w * signal[i]
+        end
+        wsum > 0 && (proposal.values[j] += sign * (wvsum / wsum))
+    end
+    return proposal
+end
+
 # Per-parameter RWM step size for post-birth refinement, in NATURAL units.
 # Period is BLS-precise so it gets a tiny step; geometry/eccentricity get
 # fixed moderate steps; K/rr scale with their value. `time_param` distinguishes
@@ -638,6 +670,15 @@ selection on planet count.
   When enabling informed births on a config with no informed strategy, the
   override uses RV-only `InformedBirth`.
 
+With `offset_shift::Bool = true`, each planet birth subtracts the newborn's
+RV signal averaged with weights `1/rv_err^2` from every sampled RV offset;
+death adds the killed planet's mean back. Shared offsets use all epochs in
+their group, and frozen or marginalised offsets are untouched. This preserves
+each offset group's weighted mean RV. The shift depends only on the planet
+and data and has unit Jacobian, so the Hastings ratio is unchanged; acceptance
+scores the shifted posterior, including the offset priors. Set
+`transdim.offset_shift` to `false` in a runner job to disable it.
+
 # PT / ensemble kwargs (same as `sample_pt_emcee`)
 - `n_temps::Int = 16` — was 5, for the reason `sample_pt_emcee` gives. On the
   12.3 d target with informed births, 5 temps left 47% of the cold rung in the
@@ -904,6 +945,7 @@ function sample_transdim_pt_emcee(
     inclusion_prior::Real = 0.5,
     moms_init_scale::Real = 1.0,
     informed_birth_fraction::Union{Nothing,Real} = nothing,
+    offset_shift::Bool = true,
     likelihood_off::Bool = false,
     target_birth_accept::Real = 0.234,
     n_birth_refine::Int = 0,
@@ -1086,7 +1128,7 @@ function sample_transdim_pt_emcee(
               exclusion = [Int[menu_pos(nm) for nm in g]
                            for g in td.noise_exclusion_groups],
               transdim_fraction = td.transdim_fraction),
-        inclusion_prior, moms_init_scale, informed_birth_fraction,
+        inclusion_prior, moms_init_scale, informed_birth_fraction, offset_shift,
         birth_mix = (blind = string.(blind_births), blind_weights = blind_w,
                      informed = content_hash(informed_births),
                      informed_weights = informed_w),
@@ -2418,6 +2460,9 @@ function sample_transdim_pt_emcee(
                        theta.td.n_planets_active > 0 && rand(trng) < 0.5
                         dead, lq_pd = propose_planet_death(theta, trng)
                         if isfinite(lq_pd)
+                            kd = findfirst(k -> theta.td.planet_active[k] &&
+                                                !dead.td.planet_active[k], 1:max_k)
+                            offset_shift && _td_shift_rv_offsets!(dead, theta, kd, data, 1.0)
                             Threads.atomic_add!(pswap_prop, 1)
                             best_α = -Inf; best_nt = nothing
                             best_lp = -Inf; best_ll = -Inf
@@ -2703,6 +2748,7 @@ function sample_transdim_pt_emcee(
                         kc == 0 && continue
                         # the sort may have moved the newborn off the bit-flip slot
                         kc = _newborn_slot(theta, cand, kc)
+                        offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0)
                         lpc = spike_slab_log_prior(cand, strategy, inclusion_prior)
                         isfinite(lpc) || continue
                         lpc, llc = split_ref(lpc, cand, slot)
@@ -2769,6 +2815,8 @@ function sample_transdim_pt_emcee(
                 end
                 k_touched == 0 && continue
                 do_birth && (k_touched = _newborn_slot(theta, new_theta, k_touched))
+                offset_shift && _td_shift_rv_offsets!(new_theta,
+                    do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0)
 
                 new_log_pi = spike_slab_log_prior(new_theta, strategy,
                                                     inclusion_prior)
