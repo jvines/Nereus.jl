@@ -7,8 +7,10 @@
 #
 # The split is set up, not waited for: one planet fitted to two sinusoids, P1 =
 # 4.23 d at 40 m/s and P2 = 4.40 d at 10 m/s, with the jitter held under 3 m/s
-# so neither residual is absorbed: P2 is a narrow local mode of the one-planet
-# posterior, down ~1900 in ln p from P1. A run is stopped after its first step
+# so neither residual is absorbed. The fit is circular to match the synthetic
+# signals and keep the P2 walkers from climbing an eccentric ridge. P2 is a
+# narrow local mode of the one-planet posterior, down ~1900 in ln p from P1.
+# A run is stopped after its first step
 # and its checkpoint rewritten with every walker in P2 but one β = 1 walker in
 # P1 (draws from runs on priors around each); the resumed runs then reach
 # n_burnin with that split, the pruning's first pass having only recorded it.
@@ -32,13 +34,13 @@ const _BE_P1, _BE_P2 = 4.23, 4.40
 
 _be_target(Plo = 4.0, Phi = 4.6) = build_target(
     planets = (b = (P = LogUniformPrior(Plo, Phi), K = LogUniformPrior(1.0, 90.0),
-                    sesinw = UniformPrior(-1.0, 1.0), secosw = UniformPrior(-1.0, 1.0),
+                    sesinw = FixedPrior(0.0), secosw = FixedPrior(0.0),
                     Mo = UniformPrior(0.0, 2pi)),),
     rv = (SIM = (data = (t = _BE_T, rv = _BE_RV, rv_err = fill(1.5, _BE_N)),
                  sigma = LogUniformPrior(0.5, 3.0)),))
 
 # Stretch moves only: the DE move's mode jumps (γ = 1) carry walkers between
-# two modes this close in a 7-parameter model within tens of steps.
+# two modes this close in a 5-parameter model within tens of steps.
 const _BE_KW = (n_temps = 2, betas = [1.0, 0.5], n_walkers = 32, n_burnin = 100,
                 seed = 7, de_move = 0, show_progress = false, bridge_headline = false)
 
