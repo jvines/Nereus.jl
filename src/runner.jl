@@ -679,6 +679,9 @@ function _validate_config(cfg::AbstractDict)
     if _has(cfg, :transdim) && _get(cfg, :transdim) !== false
         td = _get(cfg, :transdim)
         _has(td, :max_kplanet) || push!(errs, "missing `transdim.max_kplanet`")
+        if _has(td, :offset_shift) && !(_get(td, :offset_shift) isa Bool)
+            push!(errs, "transdim.offset_shift must be a bool")
+        end
         if _has(td, :informed_weight) &&
            !_valid_informed_weight(_get(td, :informed_weight))
             push!(errs, "transdim.informed_weight must be a number in [0, 1]")
@@ -2355,6 +2358,9 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         return sample_pt_emcee(target, data; kw...)
     elseif name == "transdim_pt_emcee"
         td === nothing && error("transdim_pt_emcee requires `transdim` block")
+        kw[:offset_shift] = (td_block !== nothing && td_block !== false &&
+                            _has(td_block, :offset_shift)) ?
+            _transdim_offset_shift(td_block) : get(kw, :offset_shift, true)
         return sample_transdim_pt_emcee(target, data; td = td, kw...)
     elseif name == "pt"
         # `pt_warm` used to be a second engine here; it is now
@@ -2626,6 +2632,13 @@ end
 _valid_informed_weight(w) =
     w isa Real && !(w isa Bool) && isfinite(w) && 0 <= w <= 1
 
+function _transdim_offset_shift(td_cfg)
+    flag = td_cfg === nothing || td_cfg === false ? true :
+        _get(td_cfg, :offset_shift; default = true)
+    flag isa Bool || throw(ArgumentError("transdim.offset_shift must be a bool"))
+    return flag
+end
+
 """
     _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                     noise_models_cfg = nothing) -> TransDimConfig
@@ -2652,9 +2665,12 @@ Without `birth_strategies`, planet proposals mix `PriorBirth` with RV-only
 An explicit strategy list and its `birth_weights` are used as given;
 `JointInformedBirth` must be listed to use photometric BLS proposals.
 The sampler's `informed_birth_fraction` kwarg overrides the informed share.
+`offset_shift` is a boolean (default true), forwarded to `transdim_pt_emcee`
+to preserve the weighted RV means during planet births and deaths.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                          noise_models_cfg = nothing)
+    _transdim_offset_shift(td_cfg)
     informed_weight = _has(td_cfg, :informed_weight) ?
         _get(td_cfg, :informed_weight) : 0.5
     _valid_informed_weight(informed_weight) || throw(ArgumentError(

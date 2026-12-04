@@ -270,6 +270,35 @@ function _per_instrument_medians(data::Data)
     end
 end
 
+# One planet's Keplerian RV signal alone, shared by residuals and offset shifts.
+# _comp_rv applies K_A / -K_B for an SB2 and masks ordinary planets on component B.
+function _add_planet_rv!(pred, theta::Theta, data::Data, k::Int)
+    has_rv(theta.params.config.planet_modes[k]) || return pred
+    block = theta.params.layout.planet_blocks[k]
+    parametrization = theta.params.config.parametrization
+    t_ref = data.t_ref
+    P = Float64(planet_P(theta, k))
+    KA, cB = if block isa SB2Block
+        Float64(planet_K_A(theta, k)), -Float64(planet_K_B(theta, k))
+    else
+        Float64(planet_K(theta, k)), 0.0
+    end
+    e, w = planet_e_w(theta, k)
+    e = Float64(e); w = Float64(w)
+    ta = Float64(planet_time_anchor(theta, k))
+    # Match the RV likelihood's relative anchor, retaining phase precision at BJD epochs.
+    Tpr = Float64(anchor_to_tp_rel(parametrization.time, ta, P, e, w, t_ref,
+                                   parametrization.t_ref_c))
+    for i in eachindex(data.t_rv)
+        M = 2π * ((data.t_rv[i] - t_ref) - Tpr) / P
+        E = kepler_solve(M, e)
+        f = true_anomaly(E, e)
+        geom = cos(f + w) + e * cos(w)
+        pred[i] += _comp_rv(geom, data.rv_comp[i], KA, cB)
+    end
+    return pred
+end
+
 """
     _compute_rv_residuals(theta, data) -> Vector{Float64}
 
@@ -287,8 +316,6 @@ planets. Empty by default, which subtracts every active planet as before.
 function _compute_rv_residuals(theta::Theta, data::Data; exclude = ())
     n_obs = length(data.t_rv)
     pred = zeros(Float64, n_obs)
-    parametrization = theta.params.config.parametrization
-    t_ref = data.t_ref
 
     medians = _per_instrument_medians(data)
     for i in 1:n_obs
@@ -297,32 +324,7 @@ function _compute_rv_residuals(theta::Theta, data::Data; exclude = ())
 
     for k in planet_indices(theta)
         k in exclude && continue
-        block = theta.params.layout.planet_blocks[k]
-        has_rv(theta.params.config.planet_modes[k]) || continue
-        P = Float64(planet_P(theta, k))
-        # SB2 binary: subtract BOTH channels (K_A on comp 1, −K_B on comp 2)
-        # via _comp_rv so the informed-birth residual is whitened of the
-        # binary too — else the periodogram is dominated by the binary and
-        # births propose at its period. planet_K throws on SB2, so branch.
-        KA, cB = if block isa SB2Block
-            Float64(planet_K_A(theta, k)), -Float64(planet_K_B(theta, k))
-        else
-            Float64(planet_K(theta, k)), 0.0
-        end
-        e, w = planet_e_w(theta, k)
-        e = Float64(e); w = Float64(w)
-        ta = Float64(planet_time_anchor(theta, k))
-
-        Tp = Float64(anchor_to_tp(parametrization.time, ta, P, e, w, t_ref,
-                                  parametrization.t_ref_c))
-
-        for i in 1:n_obs
-            M = 2π * (data.t_rv[i] - Tp) / P
-            E = kepler_solve(M, e)
-            f = true_anomaly(E, e)
-            geom = cos(f + w) + e * cos(w)
-            pred[i] += _comp_rv(geom, data.rv_comp[i], KA, cB)
-        end
+        _add_planet_rv!(pred, theta, data, k)
     end
 
     resid = data.rv .- pred
