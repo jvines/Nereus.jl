@@ -2758,14 +2758,10 @@ function sample_pt_emcee(
     kept_samples = @view samples[(r0 + 1):draws_end, :]
     kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
-    # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
-    ev_report = _with_halves(evidence_report(ev_acc, βs),
-                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
-    # H+ is the reddemcee recommended estimator; fall back to TI+
-    # if H+ is degenerate (β* selection failed), TI as last resort.
-    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
-            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
-            ev_report.ti[1]
+    # Collective drift of the cold ensemble, which R-hat cannot see (see
+    # `ensemble_drift`); warns when it finds one. Read before releasing draws.
+    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_emcee",
+                      de_move = p_de)
 
     # --- Output -------------------------------------------------------
     # Append :lp (log-posterior at β=1) so downstream plotting can do
@@ -2781,9 +2777,26 @@ function sample_pt_emcee(
     chains = MCMCChains.Chains(
         _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff),
         param_names)
+    # Release the draw buffers without changing the variables' types (a binding
+    # that can be `nothing` would make the sampling loop above type-unstable).
+    samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
+    kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl). The evidence and the
     # diagnostics below read the sampled columns by name.
     chains = with_density_columns(chains, target.params)
+    # The draw buffers and the replaced Chains cube each hold all draws.
+    # Collect them before the bridge to halve the finalisation peak.
+    GC.gc()
+
+    # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
+    # H+ is the reddemcee recommended estimator; fall back to TI+
+    # if H+ is degenerate (β* selection failed), TI as last resort.
+    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
+            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
+            ev_report.ti[1]
+
     acc_within = accept_within ./ max.(propose_within, 1)
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
 
@@ -2974,11 +2987,6 @@ function sample_pt_emcee(
               "mean_logL array, so their agreeing with EACH OTHER is not a " *
               "check." tempered = log_z_tempered reported = log_z
     end
-
-    # Collective drift of the cold ensemble, which R-hat cannot see (see
-    # `ensemble_drift`); warns when it finds one.
-    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_emcee",
-                      de_move = p_de)
 
     return PTemceeResult(
         chains, log_z, log_z_laplace, log_z_bridge, ev_report, acc_within,

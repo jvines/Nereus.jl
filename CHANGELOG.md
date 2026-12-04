@@ -58,6 +58,12 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (samplers)
 
+- **Parallel-tempering draw buffers are freed before evidence evaluation.** `pt_emcee`,
+  `transdim_pt_emcee` and `pt_whitening` compute drift immediately after trimming, release
+  the draw buffers after building chains, and collect discarded arrays before evidence work.
+  This reduces peak memory for large runs, especially before bridge sampling; chains,
+  evidence and drift are unchanged.
+
 - **Configurable post-fit bridge sampling.** `run_job` uses `sampler.kwargs.bridge_n`
   (default `20_000`) and `bridge_proposal` (`student`, the default, or `gaussian`),
   shared with `pt_emcee` and `pt_hmc`'s in-sampler bridge. Summaries record the
