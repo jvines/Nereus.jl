@@ -278,6 +278,8 @@ const TEST_UNITS = [
     (name = "test_evidence_settling_samplers.jl", seconds = 60, files = ["test_evidence_settling_samplers.jl"]),
     (name = "test_evidence_headline.jl", seconds = 14, files = ["test_evidence_headline.jl"]),
     (name = "test_mode_laplace.jl", seconds = 8, files = ["test_mode_laplace.jl"]),
+    # Streaming equivalence and allocation budget; estimate pending a Julia run.
+    (name = "test_laplace_streaming.jl", seconds = 10, files = ["test_laplace_streaming.jl"]),
     (name = "verify_rajpaul_kernel_fd.jl", seconds = 0, files = ["verify_rajpaul_kernel_fd.jl"]),
     (name = "test_plot_corner_thinning.jl", seconds = 5, files = ["test_plot_corner_thinning.jl"]),
     (name = "test_plot_corners_split.jl", seconds = 33, files = ["test_plot_corners_split.jl"]),

@@ -59,7 +59,7 @@ using Random
 end
 using MCMCChains
 using Statistics: cov, quantile, median, std
-using LinearAlgebra: cholesky, logdet, Symmetric, norm, I, issuccess
+using LinearAlgebra: cholesky, logdet, Symmetric, norm, I, issuccess, ldiv!
 import Dates, JSON3
 
 # Loaded here before all three PT ensemble samplers (see src/Nereus.jl).
@@ -197,53 +197,169 @@ function mode_laplace_evidence(target::NereusTarget, chains::MCMCChains.Chains;
         nms = target.params.layout.unfrozen_names
         d = length(nms)
         d >= 1 || return NaN
-        cols = [_draws(chains, Symbol(nm)) for nm in nms]
+        # Read the backing array directly, including non-Float64 chains: the
+        # general _draws_view fallback would copy those parameter columns.
+        data = chains.value.data
+        cnames = names(chains)
+        idx = indexin(Symbol.(nms), cnames)
+        any(isnothing, idx) && return NaN
+        cols = [vec(view(data, :, j::Int, :)) for j in idx]
         N = length(cols[1])
-        lp = :lp in names(chains) ? Float64.(_draws(chains, :lp)) : fill(NaN, N)
         N >= 2d + 2 || return NaN
-        pt = target.transform
-        # Cyclic inclinations folded to [0, π] (src/circular.jl), and the
-        # stellar spin put in its reported representative (`spin_flip`): one
-        # representative's mode, whose Laplace volume holds half of Z per fold
-        # -- the mirror ones hold the rest (`n_folds` below).
-        cinc = cyclic_inclination_indices(target.params)
-        sc = spin_canon(target.params)
-        Y = Matrix{Float64}(undef, d, N)
-        @inbounds for i in 1:N
-            xi = Float64[cols[j][i] for j in 1:d]
-            fold_cyclic_inclinations!(xi, target.params; idx = cinc, sf = nothing)
-            spin_canon!(xi, sc)
-            Y[:, i] = transform_forward(xi, pt)
-        end
-        good = vec(all(isfinite, Y; dims = 1))
-        any(isfinite, lp) && (good .&= isfinite.(lp))
-        count(good) >= 2d + 2 || return NaN
-        Y = Y[:, good]; lp = lp[good]; Nk = length(lp)
-        logq = _laplace_logq(target, Y, lp)
-        logq === nothing && return NaN
-        imax = argmax(logq); mode = Y[:, imax]
-        Σ  = cov(Y; dims = 2) + 1e-8 * I(d)
-        Lc = cholesky(Symmetric(Σ)).L
-        md = [norm(Lc \ (Y[:, i] .- mode)) for i in 1:Nk]
-        sel = md .< quantile(md, mode_frac)
-        # The draws within a Mahalanobis radius √q of a Gaussian's centre have
-        # covariance c·Σ, c = F_{d+2}(q) / F_d(q) (F_k the χ²_k CDF): for d = 7
-        # and the inner 30%, c = 0.46 and ½·logdet is short by 2.7 in ln Z. Undo it.
-        local_ = count(sel) >= 2d + 2
-        Yc = local_ ? Y[:, sel] : Y
-        Sc = cov(Yc; dims = 2) + 1e-8 * I(d)
-        shrink = 0.0
-        if local_
-            f = count(sel) / Nk
-            c = cdf(Chisq(d + 2), quantile(Chisq(d), f)) / f
-            shrink = d * log(c)
-        end
-        lz = logq[imax] + 0.5 * d * log(2π) + 0.5 * (logdet(Symmetric(Sc)) - shrink)
-        nf = n_folds(sc, cinc)
-        return nf == 0 ? lz : lz + nf * log(2.0)
+        jlp = findfirst(==(:lp), cnames)
+        lp = jlp === nothing ? nothing : vec(view(data, :, jlp, :))
+        return _mode_laplace_streaming(target, cols, lp, mode_frac)
     catch
         return NaN
     end
+end
+
+@inline _laplace_lp(::Nothing, i) = NaN
+@inline _laplace_lp(lp, i) = Float64(lp[i])
+
+# Exactly the former column preparation, with reusable bounded/unconstrained
+# buffers. The direct inclination loop avoids even a selectdim wrapper.
+function _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+    @inbounds for j in eachindex(xi)
+        xi[j] = cols[j][i]
+    end
+    @inbounds for j in cinc
+        xi[j] = fold_inclination(xi[j])
+    end
+    spin_canon!(xi, sc)
+    transform_forward!(yi, xi, pt)
+    return yi
+end
+
+# Welford's symmetric rank-one update. Only the upper triangle is accumulated;
+# (n-1)/n * δδ' is the same update as δ(y - new_mean)', without asymmetry.
+function _laplace_cov_update!(mu, M2, delta, y, n)
+    @inbounds for j in eachindex(mu)
+        delta[j] = y[j] - mu[j]
+        mu[j] += delta[j] / n
+    end
+    w = (n - 1) / n
+    @inbounds for j in eachindex(mu), k in 1:j
+        M2[k, j] += w * delta[k] * delta[j]
+    end
+    return nothing
+end
+
+# Unbiased sample covariance, with the same diagonal regularisation as before.
+function _laplace_cov_finish!(M2, n)
+    @inbounds for j in axes(M2, 2), k in 1:j
+        v = M2[k, j] / (n - 1)
+        M2[k, j] = M2[j, k] = v
+    end
+    @inbounds for j in axes(M2, 1)
+        M2[j, j] += 1e-8
+    end
+    return M2
+end
+
+# Function barrier keeps the concrete column-view and optional lp types in the
+# hot loops. Apart from md (and quantile's copy), storage is O(d²).
+function _mode_laplace_streaming(target, cols, lp, mode_frac)
+    pt = target.transform
+    d, N = length(cols), length(cols[1])
+    cinc = cyclic_inclination_indices(target.params)
+    sc = spin_canon(target.params)
+    xi, yi = zeros(d), zeros(d)
+    md = Vector{Float64}(undef, N)
+    filter_lp = lp !== nothing && any(isfinite, lp)
+
+    # Preflight: count the old `good` draws before choosing the eight probes.
+    # Reuse the eventual distance buffer as validity flags, with no N-bit mask.
+    Nk = 0
+    @inbounds for i in 1:N
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        good = all(isfinite, yi) && (!filter_lp || isfinite(_laplace_lp(lp, i)))
+        md[i] = good ? 0.0 : NaN
+        Nk += good
+    end
+    Nk >= 2d + 2 || return NaN
+    k = unique(round.(Int, range(1, Nk; length = min(Nk, 8))))
+    Yk, lpk = Matrix{Float64}(undef, d, length(k)), zeros(length(k))
+    rank, probe = 0, 1
+    @inbounds for i in 1:N
+        isnan(md[i]) && continue
+        rank += 1
+        rank == k[probe] || continue
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        Yk[:, probe] = yi
+        lpk[probe] = _laplace_lp(lp, i)
+        probe += 1
+        probe > length(k) && break
+    end
+    ev = _BridgeEvaluator(target)
+    convention = _laplace_lp_convention(ev, Yk, lpk)
+
+    # Pass 1: global covariance and the first argmax of logq (including argmax's
+    # ordering of NaNs), without retaining any transformed draws or densities.
+    mu, delta, mode = zeros(d), zeros(d), zeros(d)
+    Σ = zeros(d, d)
+    n, mode_logq, finite_q = 0, -Inf, false
+    @inbounds for i in 1:N
+        isnan(md[i]) && continue
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        q = _laplace_logq_draw(ev, yi, _laplace_lp(lp, i), convention, xi)
+        n += 1
+        _laplace_cov_update!(mu, Σ, delta, yi, n)
+        if n == 1 || isless(mode_logq, q)
+            mode_logq = q
+            copyto!(mode, yi)
+        end
+        finite_q |= isfinite(q)
+    end
+    convention === :evaluate && !finite_q && return NaN
+    _laplace_cov_finish!(Σ, Nk)
+    Lc = cholesky(Symmetric(Σ)).L
+
+    # Pass 2: compact the flags into distances. Writes are always at or behind
+    # the read position, so unvisited flags remain intact.
+    n = 0
+    @inbounds for i in 1:N
+        isnan(md[i]) && continue
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        for j in 1:d
+            delta[j] = yi[j] - mode[j]
+        end
+        ldiv!(Lc, delta)
+        n += 1
+        md[n] = norm(delta)
+    end
+    resize!(md, Nk)
+    cutoff = quantile(md, mode_frac)
+    nsel = count(v -> v < cutoff, md)
+    # The draws within a Mahalanobis radius √q of a Gaussian's centre have
+    # covariance c·Σ, c = F_{d+2}(q) / F_d(q) (F_k the χ²_k CDF): for d = 7
+    # and the inner 30%, c = 0.46 and ½·logdet is short by 2.7 in ln Z. Undo it.
+    local_ = nsel >= 2d + 2
+    Sc = Σ
+    shrink = 0.0
+    if local_
+        # Pass 3: recompute the same good predicate, then use distances in
+        # their original order (quantile is deliberately non-mutating).
+        Sc = zeros(d, d)
+        fill!(mu, 0.0)
+        rank, n = 0, 0
+        @inbounds for i in 1:N
+            _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+            all(isfinite, yi) || continue
+            filter_lp && !isfinite(_laplace_lp(lp, i)) && continue
+            rank += 1
+            md[rank] < cutoff || continue
+            n += 1
+            _laplace_cov_update!(mu, Sc, delta, yi, n)
+        end
+        _laplace_cov_finish!(Sc, nsel)
+        f = nsel / Nk
+        c = cdf(Chisq(d + 2), quantile(Chisq(d), f)) / f
+        shrink = d * log(c)
+    end
+    lz = mode_logq + 0.5 * d * log(2π) + 0.5 * (logdet(Symmetric(Sc)) - shrink)
+    nf = n_folds(sc, cinc)
+    return nf == 0 ? lz : lz + nf * log(2.0)
 end
 
 # The log posterior density in the unconstrained space at each column of `Y`
@@ -254,24 +370,35 @@ end
 # against a full evaluation; with neither (or no `:lp`) every draw is
 # evaluated. `nothing` if that leaves no finite value.
 function _laplace_logq(target::NereusTarget, Y::AbstractMatrix, lp::AbstractVector)
-    pt = target.transform
     N = size(Y, 2)
-    # bridge's per-task evaluators: thread-safe scratch, and the same
-    # unconstrained log density (`_bridge_logdensity!`).
-    evs = [_BridgeEvaluator(target) for _ in 1:max(1, _bridge_ntasks(N))]
-    lj = [Float64(transform_logabsdetjac_inv(Y[:, i], pt)) for i in 1:N]
+    ev = _BridgeEvaluator(target)
     k = unique(round.(Int, range(1, N; length = min(N, 8))))
-    fk = [_bridge_logdensity!(evs[1], Y[:, i]) for i in k]
+    convention = _laplace_lp_convention(ev, view(Y, :, k), view(lp, k))
+    xi = zeros(size(Y, 1))
+    q = [_laplace_logq_draw(ev, view(Y, :, i), lp[i], convention, xi) for i in 1:N]
+    return convention !== :evaluate || any(isfinite, q) ? q : nothing
+end
+
+# Y/lp here contain only the convention probes, already chosen from good draws.
+function _laplace_lp_convention(ev, Y, lp)
+    lj = [Float64(transform_logabsdetjac_inv(view(Y, :, i), ev.target.transform))
+          for i in axes(Y, 2)]
+    fk = [_bridge_logdensity!(ev, view(Y, :, i)) for i in axes(Y, 2)]
     tol(v) = 1e-6 + 1e-10 * abs(v)
-    if all(isfinite, lp[k]) && all(isfinite, fk)
-        all(abs(lp[i] + lj[i] - f) <= tol(f) for (i, f) in zip(k, fk)) && return lp .+ lj
-        all(abs(lp[i] - f) <= tol(f) for (i, f) in zip(k, fk)) && return Vector{Float64}(lp)
+    if all(isfinite, lp) && all(isfinite, fk)
+        all(abs(lp[i] + lj[i] - fk[i]) <= tol(fk[i]) for i in eachindex(lp)) && return :bounded
+        all(abs(lp[i] - fk[i]) <= tol(fk[i]) for i in eachindex(lp)) && return :unconstrained
     end
-    q = Vector{Float64}(undef, N)
-    _bridge_eval!(q) do c, i
-        _bridge_logdensity!(evs[c], Y[:, i])
+    return :evaluate
+end
+
+@inline function _laplace_logq_draw(ev, y, lp, convention, xi)
+    if convention === :bounded
+        return Float64(lp) + Float64(transform_logabsdetjac_inv(y, ev.target.transform))
+    elseif convention === :unconstrained
+        return Float64(lp)
     end
-    return any(isfinite, q) ? q : nothing
+    return _bridge_logdensity!(ev, y, xi)
 end
 
 # ------------------------------------------------------------------
