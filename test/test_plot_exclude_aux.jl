@@ -20,6 +20,56 @@ function _exclude_aux_with(f, keys)
     end
 end
 
+@testset "activity correlations retain full-data fits for hidden instruments" begin
+    x = collect(range(-1.0, 1.0; length = 24))
+    t_rv = 2_460_000.0 .+ collect(1.0:48.0)
+    rv_inst = vcat(fill(1, 24), fill(2, 24))
+    rv = vcat(5 .* x, 2 .* x)
+    rv[36] = 20_000.0
+    data = Data(; t_rv, rv, rv_err = ones(48), rv_inst,
+                 indicators = Dict("bis" => vcat(x, x)))
+    rv_names = ["HARPS", "GAIA_RVS"]
+    params = Params(; max_kplanet = 0, planet_modes = PlanetDataSources[], data,
+                    instruments = InstrumentConfig(rv = rv_names), stability = :none)
+    names = params.layout.unfrozen_names
+    row = [startswith(name, "sigma_") ? 1.0 : 0.0 for name in names]
+    chains = Chains(repeat(reshape(row, 1, :, 1), 4, 1, 1), Symbol.(names))
+    make_plot() = plot_rv_activity_corr(chains, params, data; subtract_gp = false,
+                                       n_samples = 128)
+
+    full = _exclude_aux_with(make_plot, String[])
+    partial = _exclude_aux_with(make_plot, ["GAIA_RVS"])
+    hidden = _exclude_aux_with(make_plot, rv_names)
+    @test length(full) == length(partial) == length(hidden) == 2
+    M = _ExcludeAuxMakie
+    fit_series(ax) = ([p[1][] for p in _exclude_aux_series(ax, M.Lines)],
+                      [(p[1][], p[2][]) for p in _exclude_aux_series(ax, M.Band)])
+    @test count(c -> c isa M.Colorbar, first(partial).content) == 1
+    partial_axes = _exclude_aux_axes(first(partial))
+    for (a, b) in zip(_exclude_aux_axes(first(full)), partial_axes)
+        @test only(_exclude_aux_series(a, M.Scatter))[1][] == only(_exclude_aux_series(b, M.Scatter))[1][]
+        @test fit_series(a) == fit_series(b)
+        @test a.limits[] == b.limits[]
+    end
+    for (j, figs) in ((2, partial), (1, hidden), (2, hidden))
+        j <= length(figs) || continue
+        @test all(c -> !(c isa M.Colorbar || c isa M.Legend), figs[j].content)
+        old_axes = _exclude_aux_axes(full[j])
+        new_axes = _exclude_aux_axes(figs[j])
+        @test length(old_axes) == length(new_axes) == 2
+        for (old, new) in zip(old_axes, new_axes)
+            @test fit_series(new) == fit_series(old)
+            @test new.limits[][2] === nothing
+            for kind in (M.Scatter, M.Errorbars, M.Text)
+                @test isempty(_exclude_aux_series(new, kind))
+            end
+            if j == 2
+                @test _exclude_aux_yspan(new) < last(old.limits[][2]) - first(old.limits[][2])
+            end
+        end
+    end
+end
+
 @testset "PPC residual plots exclude the named instruments" begin
     t = [2_460_000.0, 2_460_001.0, 2_460_002.0, 2_460_003.0]
     inst = [1, 2, 1, 2]
