@@ -5,8 +5,6 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
-- `output.plot_exclude_instruments` hides selected instrument keys from plotted observations, residuals, legends and data-driven axis limits while retaining all fitted data, summaries, tables, model curves and credible bands. The default empty list preserves the existing plots.
-
 - Relative astrometry accepts optional per-row instrument names in values and CSV inputs. Sky, time-series and residual plots show separate cool-palette series with `output.instrument_names` display labels; names survive saved inputs and provenance without changing the likelihood or jitter groups.
 
 - RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.

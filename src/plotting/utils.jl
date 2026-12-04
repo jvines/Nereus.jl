@@ -390,10 +390,7 @@ function _ylim_keep_inst(inst::AbstractVector{<:Integer}, params;
         ids = Set(_rv_inst_index(names, x) for x in wrap(ylim_exclude))
         BitVector([!(i in ids) for i in inst])
     end
-    isempty(_plot_excluded_keys()) && return any(keep) ? keep : trues(length(inst))
-    visible = _plot_instrument_keep(inst, names)
-    keep .&= visible
-    return any(keep) ? keep : visible
+    return any(keep) ? keep : trues(length(inst))
 end
 
 """
@@ -2032,43 +2029,6 @@ end
 # legend name, missions "Hipparcos"/"Gaia"). Without an entry the key is shown as is.
 const INSTRUMENT_NAMES = Ref(Dict{String,String}())
 const ASTROMETRY_NAMES = Ref(Dict{String,String}())
-const PLOT_EXCLUDE_INSTRUMENTS = Ref(Set{String}())
-const PLOT_IAD_KEYS = Ref(String[])
-const _PLOT_EXCLUDE_CONTEXT = :nereus_plot_exclude_instruments
-const _PLOT_IAD_CONTEXT = :nereus_plot_iad_keys
-_plot_excluded_keys() = get(task_local_storage(), _PLOT_EXCLUDE_CONTEXT, PLOT_EXCLUDE_INSTRUMENTS[])
-_current_iad_plot_keys() = get(task_local_storage(), _PLOT_IAD_CONTEXT, PLOT_IAD_KEYS[])
-
-function _plot_exclusion_keys(value)
-    value isa AbstractVector && all(x -> x isa AbstractString, value) ||
-        throw(ArgumentError("output.plot_exclude_instruments must be a list of instrument keys (strings)"))
-    return Set(String.(value))
-end
-_plot_inst_visible(ins) = !(String(ins) in _plot_excluded_keys())
-function _with_plot_context(f, cfg)
-    out = _get(cfg, :output; default = Dict())
-    keys = _plot_exclusion_keys(_get(out, :plot_exclude_instruments; default = String[]))
-    iad_keys = String.(_get(cfg, :_plot_iad_keys; default = String[]))
-    return task_local_storage(_PLOT_EXCLUDE_CONTEXT, keys) do
-        task_local_storage(f, _PLOT_IAD_CONTEXT, iad_keys)
-    end
-end
-function _plot_instrument_keep(inst, names)
-    isempty(_plot_excluded_keys()) && return trues(length(inst))
-    return BitVector(!checkbounds(Bool, names, i) || _plot_inst_visible(names[i]) for i in inst)
-end
-_plot_rv_keep(params, data) = _plot_instrument_keep(data.rv_inst, params.config.instruments.rv_names)
-function _plot_iad_names(params, iad)
-    raw = _current_iad_plot_keys()
-    if length(raw) == n_iad_inst(iad)
-        fallback = _iad_mission_names(iad)
-        return [raw[i] == _IAD_AUTO_NAME ? fallback[i] : raw[i] for i in eachindex(raw)]
-    end
-    keys = params.config.instruments.iad_names
-    return length(keys) == n_iad_inst(iad) ? keys : _iad_mission_names(iad)
-end
-_has_plot_labels(ax) = any(p -> haskey(p.attributes, :label) &&
-    p[:label][] !== nothing && p[:label][] !== Makie.automatic, ax.scene.plots)
 # Legend names of instruments that `output.instrument_names` does not name:
 # the Gaia RVS epoch RVs read "Gaia" under any of their names.
 const DEFAULT_INSTRUMENT_DISPLAY = Dict("GAIA_RVS" => "Gaia", "Gaia RVS" => "Gaia",
@@ -2091,7 +2051,7 @@ function _relast_plot_groups(relast::RelAstromData, rows = eachindex(relast.t);
     return [(; key, indices = findall(==(key), selected),
                label = isempty(key) ? "Relative astrometry" : _inst_display(key),
                color = cols[offset + i], marker = sky_inst_marker(offset + i))
-            for (i, key) in enumerate(keys) if _plot_inst_visible(key) && any(==(key), selected)]
+            for (i, key) in enumerate(keys) if any(==(key), selected)]
 end
 
 # The Gaia RVS epoch RVs, under the name Nereus gives them or a legacy one.

@@ -548,7 +548,6 @@ rather than a single number trusted.
     "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
     "bin_gap":      0.01,                  // epoch-astrometry normal-point gap (days): one line per Gaia FoV transit / Hipparcos orbit (default 0.01); 0 = every abscissa
     "instrument_names": {},                // legend name per RV or relative-astrometry instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key (the Gaia RVS epoch RVs: "Gaia")
-    "plot_exclude_instruments": [],        // raw instrument keys hidden from observational plot layers, e.g. ["GAIA_RVS"]; fitting and model curves/bands are unchanged
     "gaia_rv_alpha": null,                 // opacity of the Gaia RVS markers in the RV plots (error bars at half), e.g. 0.5; unset: opaque like every instrument
     "astrometry_names": {},                // legend name per astrometry mission, e.g. {"Gaia": "Gaia epoch astrometry"}; default: "Hipparcos IAD", "Gaia epoch astrometry"
 
@@ -1257,15 +1256,6 @@ prior when that degeneracy is present.
   `Symbol` so `"multi"`, `"rslice"`, `"stretch"`, etc. work as expected.
 
 ### `output` plots
-- `plot_exclude_instruments` is a list of **raw, case-sensitive instrument
-  keys**, before `instrument_names` display mapping. For example,
-  `["GAIA_RVS"]` hides Gaia RVS observations from the RV time series,
-  component and phase-fold figures (including the combined RV/sky figure),
-  residual panels, legends and data-driven y limits. The same selection
-  applies to named relative-astrometry series and other instrument-indexed
-  observational plots. It does not remove fitted data or alter likelihoods,
-  summary statistics, tables, model grids, curves or credible bands. Unknown
-  keys have no effect. The default `[]` preserves existing plots.
 - `auto` expands to the applicable set from the data + model present
   (`src/runner.jl:1760-1791`): always the posterior/trace/corner family; RV →
   `rv_timeseries`+`rv_phasefold` (+`rv_activity_corr` when indicators are present; +`rv_components` when ≥2 planets or a GP/AGP);

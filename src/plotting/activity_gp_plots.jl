@@ -114,11 +114,7 @@ function plot_activity_gp_decomposition(chains, params::Params, data::Data;
 
     insts = sort!(unique(decomp.rv_inst))
     n_inst = maximum(insts)
-    rv_names = params.config.instruments.rv_names
     for ii in insts
-        if checkbounds(Bool, rv_names, ii)
-            _plot_inst_visible(rv_names[ii]) || continue
-        end
         mask = decomp.rv_inst .== ii
         # The formal RV errors, as fitted, opaque and under the marker.
         errorbars!(ax_top, decomp.t_rv[mask], decomp.rv_data[mask], data.rv_err[mask];

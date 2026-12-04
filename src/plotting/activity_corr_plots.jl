@@ -164,7 +164,6 @@ function plot_rv_activity_corr(chains, params, data;
         inst_names = params.config.instruments.rv_names
         ind_names = _ind_sorted(keys(data.indicators))
         for (ii, ins) in enumerate(inst_names)
-            show_obs = _plot_inst_visible(ins)
             inst_mask = data.rv_inst .== ii
             _is_sb2_data(data) && (inst_mask = inst_mask .& (data.rv_comp .== 1))
             count(inst_mask) >= 3 || continue
@@ -283,37 +282,34 @@ function plot_rv_activity_corr(chains, params, data;
                     lines!(ax, xs, q[4, :]; color = :black, linewidth = 3)
                     r == 2 && hlines!(ax, 0; color = NEREUS_COLORS.zero_line,
                                       linestyle = :dash, linewidth = MODEL_LW)
-                    if show_obs
-                        errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
-                                   colorrange = (0, span_t), linewidth = ERRBAR_LW)
-                        scatter!(ax, xo, yo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
-                                 colorrange = (0, span_t), marker = :circle, markersize = 13,
-                                 strokewidth = 1.5, strokecolor = :black, alpha = data_alpha)
-                        rho = length(xo) >= 3 ? cor(xo, yo) : NaN
-                        rtxt = isfinite(rho) ? replace("r = " * @sprintf("%.2f", rho), "-" => "−") : "r = n/a"
-                        isfinite(bsl / sdb) &&
-                            (rtxt *= replace(@sprintf(", b/σ = %.1f", bsl / sdb), "-" => "−"))
-                        text!(ax, 0.05, 0.95; text = rtxt, space = :relative,
-                              align = (:left, :top), fontsize = 20)
-                    end
+                    errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
+                               colorrange = (0, span_t), linewidth = ERRBAR_LW)
+                    scatter!(ax, xo, yo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
+                             colorrange = (0, span_t), marker = :circle, markersize = 13,
+                             strokewidth = 1.5, strokecolor = :black, alpha = data_alpha)
+                    rho = length(xo) >= 3 ? cor(xo, yo) : NaN
+                    rtxt = isfinite(rho) ? replace("r = " * @sprintf("%.2f", rho), "-" => "−") : "r = n/a"
+                    isfinite(bsl / sdb) &&
+                        (rtxt *= replace(@sprintf(", b/σ = %.1f", bsl / sdb), "-" => "−"))
+                    text!(ax, 0.05, 0.95; text = rtxt, space = :relative,
+                          align = (:left, :top), fontsize = 20)
                     xlims!(ax, xs[1], xs[end])
                 end
             end
-            if show_obs
-                # Shared y limits with headroom above the data for the r labels.
-                for (r, y) in enumerate(nrow == 4 ? (rv, res, rv, res) : (rv, res))
-                    okr = isfinite.(y) .& isfinite.(err)
-                    lo = minimum(y[okr] .- err[okr]); hi = maximum(y[okr] .+ err[okr])
-                    r == 2 && (lo = min(lo, 0.0); hi = max(hi, 0.0))
-                    span = hi > lo ? hi - lo : 1.0
-                    for c in 1:ncol
-                        (r <= 2 || xcomb[c] !== nothing) &&
-                            (ylims!(axs[r, c], lo - 0.08 * span, hi + 0.28 * span); break)
-                    end
+            # y limits shared per row, with headroom above the data for the r labels
+            for (r, y) in enumerate(nrow == 4 ? (rv, res, rv, res) : (rv, res))
+                okr = isfinite.(y) .& isfinite.(err)
+                lo = minimum(y[okr] .- err[okr]); hi = maximum(y[okr] .+ err[okr])
+                r == 2 && (lo = min(lo, 0.0); hi = max(hi, 0.0))
+                span = hi > lo ? hi - lo : 1.0
+                for c in 1:ncol
+                    (r <= 2 || xcomb[c] !== nothing) &&
+                        (ylims!(axs[r, c], lo - 0.08 * span, hi + 0.28 * span); break)
                 end
-                Colorbar(ga[1:nrow, ncol + 1]; colormap = NEREUS_CMAP, limits = (0, span_t),
-                         label = "BJD - $(round(Int, tmin))", labelsize = 20, ticklabelsize = 16)
             end
+
+            Colorbar(ga[1:nrow, ncol + 1]; colormap = NEREUS_CMAP, limits = (0, span_t),
+                     label = "BJD - $(round(Int, tmin))", labelsize = 20, ticklabelsize = 16)
 
             if output !== nothing
                 mkpath(joinpath(output, "models"))

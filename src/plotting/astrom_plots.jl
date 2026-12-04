@@ -446,8 +446,8 @@ function plot_orbit_skyplane(chains, params, data;
         # Project each RV observation onto the median sky-plane orbit.
         # Per-instrument marker shape, colour-coded by BJD with the
         # cool colormap (matches plot_rv_phasefold's convention).
-        shown_rv = _plot_rv_keep(params, data)
-        if isfinite(P_med) && P_med > 0 && any(shown_rv)
+        plotted_inst_obs = false
+        if isfinite(P_med) && P_med > 0 && n_rv(data) > 0
             try
                 orb_for_obs, Ms_obs = Nereus._planet_orbit(theta_med, planet_idx,
                                                        astrom_M_pri(theta_med),
@@ -455,10 +455,10 @@ function plot_orbit_skyplane(chains, params, data;
                                                        data.t_ref)
                 Ms_obs_sky = reflex ? Ms_obs : nothing
                 t_obs = data.t_rv
-                t_min, t_max = extrema(t_obs[shown_rv])
+                t_min = minimum(t_obs)
+                t_max = maximum(t_obs)
                 inst_names = params.config.instruments.rv_names
                 for (i, ins) in enumerate(inst_names)
-                    _plot_inst_visible(ins) || continue
                     mask = data.rv_inst .== i
                     any(mask) || continue
                     t_i = t_obs[mask]
@@ -479,6 +479,7 @@ function plot_orbit_skyplane(chains, params, data;
                 Colorbar(ga[1, 2]; colormap = NEREUS_CMAP,
                           limits = (0, t_max - t_min),
                           label = "BJD - $(round(Int, t_min))")
+                plotted_inst_obs = true
             catch err
                 @warn "Could not project RV epochs onto orbit" exception=err
             end
@@ -634,24 +635,31 @@ function plot_iad_residuals(chains, params, data;
         σs = fit.σ          # jitter included: what the likelihood weighted by
 
         # Marker shape carries the instrument; colour is already spent on time.
-        shown = _plot_instrument_keep(iad.inst, _plot_iad_names(params, iad))
-        times = iad.t[shown]
-        if !isempty(times)
-            t_min_iad, t_max_iad = extrema(times)
-            t_span_iad = t_max_iad - t_min_iad
-            _inst_marker = (:circle, :rect, :utriangle, :diamond, :cross, :star5)
-            markers = [_inst_marker[mod1(m, length(_inst_marker))] for m in iad.inst[shown]]
-            for (ax, x) in ((ax_psi, iad.psi[shown]), (ax_t, times))
-                errorbars!(ax, x, resid[shown], σs[shown]; color = :black,
-                           linewidth = ERRBAR_LW)
-                scatter!(ax, x, resid[shown]; color = times .- t_min_iad,
-                         colormap = NEREUS_CMAP, colorrange = (0, t_span_iad),
-                         marker = markers, markersize = 11, strokewidth = 1.0,
-                         strokecolor = :black)
-            end
-        end
+        _inst_marker = (:circle, :rect, :utriangle, :diamond, :cross, :star5)
+        markers = [_inst_marker[mod1(m, length(_inst_marker))] for m in iad.inst]
 
+        # Plot vs ψ
+        errorbars!(ax_psi, iad.psi, resid, σs;
+                    color = :black, linewidth = ERRBAR_LW)
+        scatter!(ax_psi, iad.psi, resid;
+                  color = iad.t .- minimum(iad.t),
+                  colormap = NEREUS_CMAP,
+                  colorrange = (0, maximum(iad.t) - minimum(iad.t)),
+                  marker = markers,
+                  markersize = 11, strokewidth = 1.0,
+                  strokecolor = :black)
         hlines!(ax_psi, 0; color = :black, linestyle = :dash, linewidth = 1.5)
+
+        # Plot vs t
+        errorbars!(ax_t, iad.t, resid, σs;
+                    color = :black, linewidth = ERRBAR_LW)
+        scatter!(ax_t, iad.t, resid;
+                  color = iad.t .- minimum(iad.t),
+                  colormap = NEREUS_CMAP,
+                  colorrange = (0, maximum(iad.t) - minimum(iad.t)),
+                  marker = markers,
+                  markersize = 11, strokewidth = 1.0,
+                  strokecolor = :black)
         hlines!(ax_t, 0; color = :black, linestyle = :dash, linewidth = 1.5)
 
         # Summary statistics as a corner annotation (titles are not used
@@ -662,12 +670,12 @@ function plot_iad_residuals(chains, params, data;
                align = (:left, :top), space = :relative, fontsize = 16)
 
         # Colorbar for the time encoding (markers colored by BJD)
-        if !isempty(times)
-            Colorbar(fig[1:2, 2]; colormap = NEREUS_CMAP,
-                     limits = (0.0, t_span_iad),
-                     label = "BJD − $(round(Int, t_min_iad))",
-                     labelsize = 16, ticklabelsize = 14)
-        end
+        t_min_iad = minimum(iad.t); t_span_iad = maximum(iad.t) - t_min_iad
+        Colorbar(fig[1:2, 2];
+                  colormap = NEREUS_CMAP,
+                  limits = (0.0, t_span_iad),
+                  label = "BJD − $(round(Int, t_min_iad))",
+                  labelsize = 16, ticklabelsize = 14)
 
         _angle_units!([ax_psi, ax_t]; dims = :y, label = _abscissa_label)
 
@@ -1082,8 +1090,8 @@ function plot_relastrom_timeseries(chains, params, data;
             end
         end
 
-        _has_plot_labels(ax_sep) &&
-            axislegend(ax_sep; position = :rt, framevisible = false, labelsize = 14)
+        axislegend(ax_sep; position = :rt, framevisible = false,
+                    labelsize = 14)
 
         _angle_units!([ax_sep]; dims = :y, label = _sep_label)
 
@@ -1187,8 +1195,7 @@ function plot_relastrom_residuals(chains, params, data;
                           label = g.label)
             end
         end
-        _has_plot_labels(ax_sep) &&
-            axislegend(ax_sep; position = :rt, framevisible = false, labelsize = 14)
+        axislegend(ax_sep; position = :rt, framevisible = false, labelsize = 14)
 
         _angle_units!([ax_sep]; dims = :y, label = _dsep_label)
 

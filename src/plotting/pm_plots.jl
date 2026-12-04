@@ -46,7 +46,6 @@ function plot_pm_timeseries(chains, params, data;
         for (ins_idx, ins) in enumerate(inst_names)
             mask = data.phot_inst .== ins_idx
             count(mask) == 0 && continue
-            show_obs = _plot_inst_visible(ins)
 
             t_i    = data.t_phot[mask]
             flux_i = data.flux[mask]
@@ -66,9 +65,9 @@ function plot_pm_timeseries(chains, params, data;
             ax_r = Axis(ga[2, 1]; xlabel="BJD", ylabel="O \u2212 C (ppm)", ylabelpadding = 4.0,
                         yticks = LinearTicks(3),
                         ytickformat = vs -> [string(round(Int, v)) for v in vs])
-            show_obs && text!(ax, 0.035, 0.92; text = ins, align = (:left, :top),
-                              space = :relative,
-                              fontsize = clamp(figsize[2] / 22, 12, 22))
+            text!(ax, 0.035, 0.92; text = ins, align = (:left, :top),
+                   space = :relative,
+                   fontsize = clamp(figsize[2] / 22, 12, 22))
             rowsize!(ga, 1, Relative(3/4))
             rowsize!(ga, 2, Relative(1/4))
             linkxaxes!(ax, ax_r)
@@ -80,16 +79,13 @@ function plot_pm_timeseries(chains, params, data;
             # box: the raw-cadence quantiles, widened to the model's dips
             # (`_fold_flux_ylims` with no bins), so a transit the cadences
             # under-sample is not clipped off the bottom.
-            raw_flux = show_obs ? flux_i : Float64[]
-            flims = _fold_flux_ylims(model_at_data, Float64[], Float64[], raw_flux)
+            flims = _fold_flux_ylims(model_at_data, Float64[], Float64[], flux_i)
             flims === nothing || ylims!(ax, flims...)
-            if show_obs
-                _tight_ylims!(ax_r, res_ppm; pad_frac = 0.30, symmetric=true)
-                ylo, yhi = flims === nothing ? extrema(filter(isfinite, flux_i)) : flims
-                alpha, alpha_bar = _overlap_alpha(ax, t_i, flux_i, err_i, extrema(t_i), (ylo, yhi);
-                                                  markersize = 5)
-                _raw_points!(ax, t_i, flux_i, err_i, alpha, alpha_bar; markersize = 5)
-            end
+            _tight_ylims!(ax_r, res_ppm; pad_frac = 0.30, symmetric=true)
+            ylo, yhi = flims === nothing ? extrema(filter(isfinite, flux_i)) : flims
+            alpha, alpha_bar = _overlap_alpha(ax, t_i, flux_i, err_i, extrema(t_i), (ylo, yhi);
+                                          markersize = 5)
+            _raw_points!(ax, t_i, flux_i, err_i, alpha, alpha_bar; markersize = 5)
 
             # Model overlay as a scatter at data cadences. With many
             # short transits across a long span, drawing model lines
@@ -101,11 +97,9 @@ function plot_pm_timeseries(chains, params, data;
                       color=NEREUS_COLORS.model, markersize=3,
                       strokewidth=0)
 
-            if show_obs
-                scatter!(ax_r, t_i, res_ppm;
-                          color=(NEREUS_COLORS.pm_marker, alpha),
-                          markersize=5, strokewidth=0)
-            end
+            scatter!(ax_r, t_i, res_ppm;
+                      color=(NEREUS_COLORS.pm_marker, alpha),
+                      markersize=5, strokewidth=0)
             hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line,
                      linestyle=:dash, linewidth=MODEL_LW)
 
@@ -212,7 +206,6 @@ function plot_pm_phasefold(chains, params, data;
         for (ins_idx, ins) in enumerate(inst_names)
             mask = data.phot_inst .== ins_idx
             count(mask) == 0 && continue
-            show_obs = _plot_inst_visible(ins)
 
             ph_i   = phases[mask]
             flux_i = data.flux[mask]
@@ -232,9 +225,9 @@ function plot_pm_phasefold(chains, params, data;
                         ytickformat = vs -> [string(round(Int, v)) for v in vs])
             # Name the band: one file is written per instrument, so without it
             # the panels are indistinguishable once they are in a paper.
-            show_obs && text!(ax, 0.035, 0.92; text = ins, align = (:left, :top),
-                              space = :relative,
-                              fontsize = clamp(figsize[2] / 22, 12, 22))
+            text!(ax, 0.035, 0.92; text = ins, align = (:left, :top),
+                  space = :relative,
+                  fontsize = clamp(figsize[2] / 22, 12, 22))
             rowsize!(ga, 1, Relative(3/4))
             rowsize!(ga, 2, Relative(1/4))
             linkxaxes!(ax, ax_r)
@@ -270,7 +263,7 @@ function plot_pm_phasefold(chains, params, data;
             # bins (measured: n_bins=40 over ~100 in-window cadences → 1 bin).
             nb_kw = n_bins isa Int && n_bins > 0 ? n_bins : nothing
             xb = Float64[]; yb = Float64[]; eb = Float64[]; rb = Float64[]; erb = Float64[]
-            if show_obs && bin
+            if bin
                 xb, yb, eb = bin_phasefold(ph_i, flux_i; target = bin_target,
                                             nbins = nb_kw, xlo = ph_lo, xhi = ph_hi)
                 _, rb, erb = bin_phasefold(ph_i, res_ppm; target = bin_target,
@@ -284,19 +277,16 @@ function plot_pm_phasefold(chains, params, data;
             # The 3σ band is drawn, so it is framed: its transit floor lies
             # below the median's, and framed on the median it was cut off at
             # the bottom edge. `top_extra` leaves a strip free for the label.
-            raw_flux = show_obs ? flux_i[in_window] : Float64[]
             flims = _fold_flux_ylims(vcat(ci.lo3, ci.hi3, ci.median), yb, eb,
-                                     raw_flux; top_extra = show_obs ? 0.12 : 0.0)
+                                     flux_i[in_window]; top_extra = 0.12)
             flims === nothing || ylims!(ax, flims...)
-            if show_obs
-                rlims = _fold_resid_ylims(rb, erb, res_ppm[in_window])
-                rlims === nothing || ylims!(ax_r, rlims...)
+            rlims = _fold_resid_ylims(rb, erb, res_ppm[in_window])
+            rlims === nothing || ylims!(ax_r, rlims...)
 
-                ylo, yhi = flims === nothing ? extrema(filter(isfinite, flux_i)) : flims
-                alpha, alpha_bar = _overlap_alpha(ax, ph_i, flux_i, err_i, (ph_lo, ph_hi), (ylo, yhi);
-                                                  markersize = 4)
-                _raw_points!(ax, ph_i, flux_i, err_i, alpha, alpha_bar; markersize = 4)
-            end
+            ylo, yhi = flims === nothing ? extrema(filter(isfinite, flux_i)) : flims
+            alpha, alpha_bar = _overlap_alpha(ax, ph_i, flux_i, err_i, (ph_lo, ph_hi), (ylo, yhi);
+                                          markersize = 4)
+            _raw_points!(ax, ph_i, flux_i, err_i, alpha, alpha_bar; markersize = 4)
 
             band!(ax, ph_fine, ci.lo3, ci.hi3;
                    color=(NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
@@ -323,11 +313,9 @@ function plot_pm_phasefold(chains, params, data;
                           strokewidth=1.5, strokecolor=:black)
             end
 
-            if show_obs
-                scatter!(ax_r, ph_i, res_ppm;
-                          color=(NEREUS_COLORS.pm_marker, alpha),
-                          markersize=4, strokewidth=0)
-            end
+            scatter!(ax_r, ph_i, res_ppm;
+                      color=(NEREUS_COLORS.pm_marker, alpha),
+                      markersize=4, strokewidth=0)
             hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line,
                      linestyle=:dash, linewidth=MODEL_LW)
 

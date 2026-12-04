@@ -85,10 +85,8 @@ function run_job(cfg::AbstractDict)
                                    "(actual threading honours JULIA_NUM_THREADS)"
 
         # --- Build data + star + params --------------------------------
-        plot_iad_keys = String[]
         data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
             iad_outliers, gaia_dr4_prov = _build_data(_get(cfg, :data; default = Dict());
-                                       plot_iad_keys,
                                        star = _get(cfg, :star; default = nothing),
                                        obliquity = _obliquity_cfg(cfg),
                                        pm_planets = _cfg_pm_planets(cfg))
@@ -144,9 +142,7 @@ function run_job(cfg::AbstractDict)
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
 
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
-        plot_cfg = Dict{String, Any}(String(k) => v for (k, v) in pairs(cfg))
-        plot_cfg["_plot_iad_keys"] = plot_iad_keys
-        plot_paths = _make_plots(plot_cfg, chains, params, data, out_dir; result = result)
+        plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
         # the period mode each RV fold's band is made of (a multimodal period
         # posterior: the line's mode only), for the text to report
@@ -710,14 +706,6 @@ function _validate_config(cfg::AbstractDict)
     # ---- output ----
     if _has(cfg, :output)
         out = _get(cfg, :output)
-        if _has(out, :plot_exclude_instruments)
-            try
-                _plot_exclusion_keys(_get(out, :plot_exclude_instruments))
-            catch err
-                err isa ArgumentError || rethrow()
-                push!(errs, err.msg)
-            end
-        end
         if _has(out, :plots)
             for p in _get(out, :plots)
                 if String(p) in keys(_REMOVED_PLOTS)
@@ -845,8 +833,7 @@ end
 # Data builder
 # =====================================================================
 
-function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing,
-                     plot_iad_keys = nothing)
+function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing)
     # Every time read here goes to full BJD_TDB (src/timebase.jl): a block's
     # `time_format` (mjd, rjd, btjd, bkjd, hjd_utc, hjd_tdb, ...) or `source`
     # (TESS, Kepler, K2) says what it is in; undeclared it must be full BJD.
@@ -936,7 +923,6 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
         for (i, b) in enumerate(blocks)
             d = _parse_iad_block(b)
             name = _iad_block_name(b, i)
-            plot_iad_keys === nothing || append!(plot_iad_keys, fill(name, n_iad_inst(d)))
             push!(iad_names, name)
             d, reps = _iad_block_prepare(d, b, name)
             append!(iad_outliers, reps)
@@ -954,7 +940,6 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
             "block: the same transits would be counted twice. Drop one, or name the " *
             "gaia_dr4 one with `instrument`"))
         d = gaia_dr4.astrometry.iad
-        plot_iad_keys === nothing || append!(plot_iad_keys, fill(name, n_iad_inst(d)))
         d, reps = _iad_block_prepare(d, gblock, name;
                                      transit_id = gaia_dr4.astrometry.transit_id)
         append!(iad_outliers, reps)
@@ -2932,12 +2917,6 @@ function _occupancy_noise_labels(cfg, params, data)
 end
 
 function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
-    return _with_plot_context(cfg) do
-        _make_plots_impl(cfg, chains, params, data, out_dir; result)
-    end
-end
-
-function _make_plots_impl(cfg, chains, params, data, out_dir; result = nothing)
     out_cfg = _get(cfg, :output; default = Dict())
     plot_list = _get(out_cfg, :plots; default = String[])
     plot_kwargs_raw = _get(out_cfg, :plot_kwargs; default = Dict())
@@ -3452,11 +3431,7 @@ function _run_ppc!(cfg, chains, params::Params, data::Data,
                                           rng = MersenneTwister(seed))
         # Figure
         fig_path = joinpath(out_dir, "ppc.png")
-        _with_plot_context(cfg) do
-            plot_ppc(ppc; filename = fig_path, save_pdf = save_pdf,
-                     rv_names = params.config.instruments.rv_names,
-                     pm_names = params.config.instruments.pm_names)
-        end
+        plot_ppc(ppc; filename = fig_path, save_pdf = save_pdf)
         plots = get(summary, "plots", String[])
         push!(plots, fig_path)
         summary["plots"] = plots
