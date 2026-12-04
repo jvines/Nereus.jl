@@ -193,7 +193,8 @@ function load_orvara_relast(path::AbstractString)
         ρ_sP  = parse(Float64, toks[6])
         pid   = parse(Int,     toks[7])
         push!(rows, (date, sep, ε_sep, pa, ε_pa, ρ_sP, pid))
-        push!(names, has_instrument_column && length(toks) >= 8 ? toks[8] : "")
+        name = has_instrument_column && length(toks) >= 8 ? toks[8] : ""
+        push!(names, startswith(name, '#') ? "" : name)
     end
     isempty(rows) && throw(ArgumentError("relAST file empty: $path"))
 
@@ -278,7 +279,6 @@ function _load_relastrom_file(path::AbstractString)
         dec_err = col(Float64, "dec_err"; required = true),
         corr = col(Float64, "corr"),
         planet_idx = col(Int, "planet_idx"),
-        inst = col(Int, "inst"),
         instrument = col(String, "instrument"),
     )
 end

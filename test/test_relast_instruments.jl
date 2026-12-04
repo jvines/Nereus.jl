@@ -47,8 +47,15 @@ using Nereus, Test, JSON3, MCMCChains
             d = Nereus._parse_relastrom_block(Dict("csv" => csv))
             @test d.instrument == ["Keck,NIRC2", "007", ""]
             @test d.planet_idx == [1, 2, 2]
-            @test d.inst == [1, 2, 2]
+            @test d.inst == [1, 1, 1]
             @test d.corr == [0.1, -0.2, 0.0]
+
+            blocks = [Dict("csv" => csv, "instrument" => "imagerA"), named_block]
+            merged, _, _, jitter_names = Nereus._build_data(Dict("relastrom" => blocks))
+            @test merged.relastrom.instrument == ["Keck,NIRC2", "007", "", keys...]
+            @test merged.relastrom.inst == [1, 1, 1, 2, 2]
+            @test jitter_names == ["imagerA", "AS2"]
+
             write(csv, "t,ra_off,dec_off,ra_err,dec_err\n55000,10,0,1,1\n")
             @test Nereus._parse_relastrom_block(Dict("csv" => csv)).instrument == [""]
             legacy = joinpath(dir, "orvara.txt")
@@ -132,9 +139,10 @@ end
     mktemp() do path, io
         print(io, "# Date Sep Err_sep PA Err_PA Corr_Sep_PA PlanetID instrument\n",
               "2012.48 2.594 0.014 298.6 0.1 0 0 NACO\n",
-              "2013.48 2.594 0.014 298.6 0.1 0 0\n")
+              "2013.48 2.594 0.014 298.6 0.1 0 0\n",
+              "2014.48 2.594 0.014 298.6 0.1 0 0 # unnamed\n")
         flush(io)
-        @test load_orvara_relast(path).instrument == ["NACO", ""]
-        @test Nereus._parse_relastrom_block(Dict("csv" => path)).instrument == ["NACO", ""]
+        @test load_orvara_relast(path).instrument == ["NACO", "", ""]
+        @test Nereus._parse_relastrom_block(Dict("csv" => path)).instrument == ["NACO", "", ""]
     end
 end
