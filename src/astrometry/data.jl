@@ -471,7 +471,17 @@ struct IADData
     # of its head, so nothing is assumed about global ordering: unsorted or
     # unclustered input simply yields singleton groups and the old behaviour.
     grp_head::Vector{Int}
+    # Per-instrument provenance. Gaia epoch loaders set this; generic IAD and
+    # Hipparcos default to false. Used only by the opt-in DR4 noise model.
+    dr4::Vector{Bool}
 end
+
+# Full positional form predating DR4 provenance; generic IAD remains unmarked.
+IADData(t, abscissa, abscissa_err, psi, parallax_factor, pm_factor, inst,
+        ref_params, abscissa_kind, sinpsi, cospsi, weight, log_sigma_sum, grp_head) =
+    IADData(t, abscissa, abscissa_err, psi, parallax_factor, pm_factor, inst,
+            ref_params, abscissa_kind, sinpsi, cospsi, weight, log_sigma_sum,
+            grp_head, fill(false, length(abscissa_kind)))
 
 """
 Epoch-group window, in days. 0.01 d = 14.4 min, comfortably wider than a Gaia
@@ -482,7 +492,7 @@ const _IAD_GROUP_TOL = 0.01
 """
     IADData(; t, abscissa, abscissa_err, psi, parallax_factor=nothing,
               pm_factor=nothing, inst=nothing, ref_params=nothing,
-              abscissa_kind=nothing)
+              abscissa_kind=nothing, dr4=false)
 
 Keyword constructor. `parallax_factor` and `pm_factor` default to
 zeros when not supplied (forward-modeling-only use case).
@@ -507,6 +517,7 @@ function IADData(;
     inst::Union{Nothing, AbstractVector{<:Integer}} = nothing,
     ref_params::Union{Nothing, AbstractVector} = nothing,
     abscissa_kind::Union{Nothing, Symbol, AbstractVector{Symbol}} = nothing,
+    dr4::Union{Bool, AbstractVector{Bool}} = false,
 )
     n = length(t)
     n > 0 || throw(ArgumentError("IADData requires at least one transit"))
@@ -669,6 +680,8 @@ function IADData(;
         end
     end
 
+    dr4_vec = dr4 isa Bool ? fill(dr4, n_inst) : Vector{Bool}(dr4)
+    length(dr4_vec) == n_inst || throw(ArgumentError("dr4 must have one entry per IAD instrument"))
     return IADData(
         t_vec,
         Vector{Float64}(abscissa),
@@ -684,6 +697,7 @@ function IADData(;
         w_vec,
         log_sigma_sum,
         grp_vec,
+        dr4_vec,
     )
 end
 
@@ -749,6 +763,7 @@ function merge_iad(sources::AbstractVector{IADData})
     inst     = Int[]
     refs     = NTuple{5, Float64}[]
     kinds    = Symbol[]
+    dr4      = Bool[]
 
     offset = 0
     for src in sources
@@ -761,12 +776,13 @@ function merge_iad(sources::AbstractVector{IADData})
         append!(inst,     src.inst .+ offset)
         append!(refs,     src.ref_params)
         append!(kinds,    src.abscissa_kind)
+        append!(dr4,      src.dr4)
         offset += n_iad_inst(src)
     end
 
     return IADData(; t = t, abscissa = abscissa, abscissa_err = abs_err,
                    psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac,
-                   inst = inst, ref_params = refs, abscissa_kind = kinds)
+                   inst = inst, ref_params = refs, abscissa_kind = kinds, dr4 = dr4)
 end
 
 merge_iad(sources::IADData...) = merge_iad(collect(IADData, sources))
@@ -792,7 +808,7 @@ function iad_for_inst(d::IADData, m::Integer)
                    parallax_factor = d.parallax_factor[keep],
                    pm_factor = d.pm_factor[keep],
                    ref_params = [d.ref_params[m]],
-                   abscissa_kind = [d.abscissa_kind[m]])
+                   abscissa_kind = [d.abscissa_kind[m]], dr4 = [d.dr4[m]])
 end
 
 """
@@ -952,7 +968,7 @@ function clip_transit_outliers(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
     return clean, report
 end
 
@@ -1006,7 +1022,7 @@ function _iad_bin_groups(iad::IADData, groups)
     end
     return IADData(; t = t, abscissa = a, abscissa_err = e, psi = ψ,
                    parallax_factor = plx, pm_factor = pmf, inst = inst,
-                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
 end
 
 """
@@ -1158,7 +1174,7 @@ function clip_outlier_transits(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
     return clean, report
 end
 
@@ -1204,7 +1220,7 @@ function exclude_transits(iad::IADData, transit_id::AbstractVector{<:Integer},
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
     return clean, report
 end
 

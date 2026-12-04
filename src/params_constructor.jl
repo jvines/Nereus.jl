@@ -81,6 +81,8 @@ fallback bounds are used.
   0.08 M☉, dark below, so planets and brown dwarfs are unchanged. Also a mode
   for every astrometric slot (`:dark`, `"ms"`, …), a vector with one entry per
   slot, or a dictionary `k => spec`; see `resolve_companion_light`.
+- `dr4_transit_jitter::Bool = false` — add a shared along-scan noise scale per
+  DR4 instrument (`IADData.dr4`), in mas; retain independent CCD jitter too.
 
 # Examples
 
@@ -120,6 +122,7 @@ function Params(;
     gaia_plx = nothing,
     tt_jitter::Union{Nothing, AbstractVector{<:Integer}} = nothing,
     companion_light = nothing,
+    dr4_transit_jitter::Bool = false,
 )
     # `time = :auto` (no anchor given): the anchor the priors name, else the
     # default. Resolved first, so everything below -- and the Params, its
@@ -233,7 +236,7 @@ function Params(;
                           trend_order, phot_trend_order, nm_vec, stability, M_s, R_s,
                           external_priors, sharing, ttv_n_transits,
                           ttv_backend, obliquity, tt_jit, ttv_ep, phot_trend_orders,
-                          comp_light)
+                          comp_light, dr4_transit_jitter)
 
     # Generate defaults from data (or use generic fallbacks)
     data_for_priors = data !== nothing ? data :
@@ -287,7 +290,7 @@ function Params(;
                           instruments, defaults, trend_order, phot_trend_order, nm_vec,
                           stability, M_s, R_s, external_priors, sharing,
                           ttv_n_transits, ttv_backend, obliquity, tt_jit, ttv_ep,
-                          phot_trend_orders, comp_light)
+                          phot_trend_orders, comp_light, dr4_transit_jitter)
     layout = _build_layout(config; data=data)
     return Params(config, layout)
 end

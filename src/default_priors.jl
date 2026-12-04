@@ -347,6 +347,17 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
         dic["sigma_iad_$label"] = HalfCauchyPrior(knee, 1000 * knee)
     end
 
+    # Shared along-scan calibration error, one independent offset per DR4
+    # field-of-view transit. The scale uses the same formal errors as CCD jitter.
+    if config.dr4_transit_jitter && data.iad !== nothing
+        iad = data.iad
+        for m in eachindex(iad.dr4)
+            iad.dr4[m] || continue
+            knee = _jitter_scale(iad.abscissa_err[iad.inst .== m], 1.0)
+            dic[_dr4_transit_name(config, m, n_iad_inst(iad))] = HalfCauchyPrior(knee, 1000 * knee)
+        end
+    end
+
     # --- Transit-time jitter (per planet, opt-in; days) ---
     for k in config.tt_jitter
         dic["sigma_tt_k$k"] = _tt_jitter_prior(tt_sets, k)
