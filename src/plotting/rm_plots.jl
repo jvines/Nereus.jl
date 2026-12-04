@@ -167,7 +167,7 @@ function plot_rm(chains, params, data;
         end
         hlines!(ax_r, 0.0; color = NEREUS_COLORS.zero_line, linestyle = :dash, linewidth = MODEL_LW)
         xlims!(ax, -half * 24.0, half * 24.0)
-        if has_visible_rv || isempty(PLOT_EXCLUDE_INSTRUMENTS[])
+        if has_visible_rv || isempty(_plot_excluded_keys())
             axislegend(ax; position = :rb, framevisible = false)
         end
 

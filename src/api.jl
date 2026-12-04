@@ -240,7 +240,8 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                       # Gaia DR4 epoch data: the dict of a job config's
                       # `data.gaia_dr4` block, read by the same code as the job
                       # route. Its provenance is pushed into `gaia_dr4_report`.
-                      gaia_dr4 = nothing, gaia_dr4_report = nothing)
+                      gaia_dr4 = nothing, gaia_dr4_report = nothing,
+                      plot_iad_keys = nothing)
     rv    = NamedTuple()
     phot  = NamedTuple()
     iad = hgca = gost = relast = nothing
@@ -295,7 +296,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                     b isa AbstractDict && push!(iad_spec_names, _iad_block_name(b, i))
                 end
             end
-            ch_iad, ch_names, ch_reps = _resolve_iad(get(ch, "iad", nothing))
+            ch_iad, ch_names, ch_reps = _resolve_iad(get(ch, "iad", nothing); plot_iad_keys)
             if ch_iad !== nothing
                 iad = iad === nothing ? ch_iad : merge_iad(iad, ch_iad)
                 append!(iad_names, ch_names)
@@ -377,6 +378,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                 "channel `iad` entry: the same transits would be counted twice. Drop the " *
                 "iad entry, give `epoch_astrometry = false`, or name one with `instrument`"))
             d = g.astrometry.iad
+            plot_iad_keys === nothing || append!(plot_iad_keys, fill(aname, n_iad_inst(d)))
             d, reps = _iad_block_prepare(d, gd, aname; transit_id = g.astrometry.transit_id)
             iad_reports === nothing || append!(iad_reports, reps)
             jit = _iad_jitter_flag(get(gd, "jitter", true))
@@ -682,10 +684,13 @@ function fit_rv(rv; planets = 1, engine = nothing, transdim = nothing,
     end
     star, kwargs = _split_star_kwargs(kwargs)
     menu = Any[]
+    plot_iad_keys = String[]
     tgt = _target_from([ch], planets; gaia_dr4, gaia_dr4_report = g4,
+                       plot_iad_keys,
                        trend_order, noise_models = noise, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_rv", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, photometry_specs=(ch,), gaia_dr4 = g4, menu = isempty(menu) ? nothing : menu[1])
+                   star, photometry_specs=(ch,), gaia_dr4 = g4, plot_iad_keys,
+                   menu = isempty(menu) ? nothing : menu[1])
 end
 
 """
@@ -793,10 +798,10 @@ resolve_astrometry(spec) = first(_resolve_iad(spec))
 `<name>` is the spec's `"instrument"` if given, else `HIP<hip>` /
 `GaiaDR4_<source_id>` -- the names a run_job `data.iad` block gets.
 """
-function _resolve_iad(spec)
+function _resolve_iad(spec; plot_iad_keys = nothing)
     spec === nothing && return (nothing, String[], Any[])
     if spec isa AbstractVector && !isempty(spec) && !(spec isa AbstractVector{<:Real})
-        parts = [_resolve_iad(s) for s in spec]
+        parts = [_resolve_iad(s; plot_iad_keys) for s in spec]
         filter!(p -> p[1] !== nothing, parts)
         isempty(parts) && return (nothing, String[], Any[])
         return (merge_iad(collect(IADData, first.(parts))),
@@ -804,10 +809,14 @@ function _resolve_iad(spec)
                 reduce(vcat, [p[3] for p in parts]))
     end
     if !(spec isa AbstractDict)                    # already an IADData
+        if plot_iad_keys !== nothing && spec isa IADData
+            append!(plot_iad_keys, fill(_IAD_AUTO_NAME, n_iad_inst(spec)))
+        end
         return (spec, spec isa IADData ? fill(_IAD_AUTO_NAME, n_iad_inst(spec)) : String[], Any[])
     end
     iad = _load_iad_spec(spec)
     name = _iad_block_name(spec, 1)
+    plot_iad_keys === nothing || append!(plot_iad_keys, fill(name, n_iad_inst(iad)))
     iad, reports = _iad_block_prepare(iad, spec, name)
     jit = _iad_jitter_flag(_get(spec, :jitter; default = true))
     return (iad, fill(jit ? name : "", n_iad_inst(iad)), reports)
@@ -995,10 +1004,12 @@ function fit_astrometry(; iad = nothing, hgca = nothing, gost = nothing,
     reps = Any[]
     greps = Any[]
     menu = Any[]
+    plot_iad_keys = String[]
     tgt = _target_from([ch], planets; iad_reports = reps, gaia_report = greps,
+                       plot_iad_keys,
                        gaia_dr4, gaia_dr4_report = g4, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_astrometry", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, photometry_specs=(ch,), gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
+                   star, photometry_specs=(ch,), gaia_dr4 = g4, iad_outliers = reps, gaia = greps, plot_iad_keys,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1045,11 +1056,13 @@ function fit_joint(channels...; planets = 1, use_rho_s::Bool = false,
     reps = Any[]
     greps = Any[]
     menu = Any[]
+    plot_iad_keys = String[]
     tgt = _target_from(collect(channels), planets; iad_reports = reps,
+                       plot_iad_keys,
                        gaia_report = greps, gaia_dr4, gaia_dr4_report = g4,
                        use_rho_s, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_joint", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, photometry_specs=channels, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
+                   star, photometry_specs=channels, gaia_dr4 = g4, iad_outliers = reps, gaia = greps, plot_iad_keys,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1733,7 +1746,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
                  transdim = nothing, plots = nothing, plot_kwargs = nothing,
                  save_pdf::Bool = false, star = Dict{Symbol,Any}(),
                  iad_outliers = nothing, gaia = nothing, menu = nothing,
-                 gaia_dr4 = nothing, photometry_specs=())
+                 gaia_dr4 = nothing, photometry_specs=(), plot_iad_keys = nothing)
     t0 = time()
     # `Stopping` and `stop_file` are folded into the engine's own options below,
     # once the engine is known; a field the engine cannot honour throws.
@@ -1912,6 +1925,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
             # _ensemble_n_walkers reads this to de-interleave per-walker traces
             "sampler" => Dict{String,Any}("name" => spec_name,
                                           "kwargs" => spec_opts))
+        plot_iad_keys === nothing || (cfg["_plot_iad_keys"] = copy(plot_iad_keys))
         if plots !== nothing
             pcfg = cfg
             proot = joinpath(output_dir, "plots")

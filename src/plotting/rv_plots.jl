@@ -170,6 +170,7 @@ function plot_rv_timeseries(chains, params, data;
 
             # Data (γ-subtracted) + residuals = data − Total at the data times.
             for (i, ins) in enumerate(inst_names)
+                _plot_inst_visible(ins) || continue
                 mask = data.rv_inst .== i
                 any(mask) || continue
                 t_i   = data.t_rv[mask] .- tmin
@@ -226,6 +227,7 @@ function plot_rv_timeseries(chains, params, data;
             # === Legacy decorrelation view (raw vs activity-decorrelated) =====
             raw_labeled = false
             for (i, ins) in enumerate(inst_names)
+                _plot_inst_visible(ins) || continue
                 mask = data.rv_inst .== i
                 any(mask) || continue
                 t_i   = data.t_rv[mask] .- tmin
@@ -274,7 +276,7 @@ function plot_rv_timeseries(chains, params, data;
         ax_r.xlabel = "Time (BJD - $(round(Int, tmin)))"
         # Legend below the panels — never overlaps the data, regardless
         # of orbit phase coverage or scatter range.
-        Legend(ga[3, 1], ax;
+        _has_plot_labels(ax) && Legend(ga[3, 1], ax;
                 framevisible=false, labelsize=16,
                 orientation=:horizontal,
                 tellheight=true, tellwidth=false,
@@ -464,7 +466,7 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
 
         for (cval, ccol, clab) in ((1, SB2_PRI_COLOR, "primary (A)"),
                                     (2, SB2_SEC_COLOR, "secondary (B)"))
-            mask = data.rv_comp .== cval; any(mask) || continue
+            mask = (data.rv_comp .== cval) .& _plot_rv_keep(params, data); any(mask) || continue
             t_i = data.t_rv[mask] .- tmin; raw_i = data.rv[mask] .- g_at[mask]
             err_i = data.rv_err[mask]; res_i = residuals[mask]
             errorbars!(ax, t_i, raw_i, err_i; color=ccol, linewidth=ERRBAR_LW)
@@ -479,9 +481,10 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
                tellheight=true, tellwidth=false, nbanks=2)
         if robust_ylim
             _tight_ylims_rv!(ax, ax_r, data.rv .- g_at, residuals;
-                             errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
+                             errs = data.rv_err, extra = vcat(curve_pri, curve_sec),
+                             keep = _plot_rv_keep(params, data))
         else
-            drawn = (data.rv_comp .== 1) .| (data.rv_comp .== 2)
+            drawn = ((data.rv_comp .== 1) .| (data.rv_comp .== 2)) .& _plot_rv_keep(params, data)
             _frame_all_ylims!(ax, ax_r, (data.rv .- g_at)[drawn], residuals[drawn],
                               data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
@@ -539,7 +542,7 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
 
         for (cval, ccol, clab) in ((1, SB2_PRI_COLOR, "primary (A)"),
                                     (2, SB2_SEC_COLOR, "secondary (B)"))
-            mask = data.rv_comp .== cval; any(mask) || continue
+            mask = (data.rv_comp .== cval) .& _plot_rv_keep(params, data); any(mask) || continue
             errorbars!(ax, phases[mask], rv_folded[mask], data.rv_err[mask]; color=ccol, linewidth=ERRBAR_LW)
             scatter!(ax, phases[mask], rv_folded[mask]; color=ccol, markersize=11,
                      strokewidth=1.5, strokecolor=:black, label=clab)
@@ -552,9 +555,10 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
                tellheight=true, tellwidth=false, nbanks=2)
         if robust_ylim
             _tight_ylims_rv!(ax, ax_r, rv_folded, residuals;
-                             errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
+                             errs = data.rv_err, extra = vcat(curve_pri, curve_sec),
+                             keep = _plot_rv_keep(params, data))
         else
-            drawn = (data.rv_comp .== 1) .| (data.rv_comp .== 2)
+            drawn = ((data.rv_comp .== 1) .| (data.rv_comp .== 2)) .& _plot_rv_keep(params, data)
             _frame_all_ylims!(ax, ax_r, rv_folded[drawn], residuals[drawn],
                               data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
@@ -691,6 +695,7 @@ function plot_rv_phasefold(chains, params, data;
         # in the dedicated rm_anomaly plot instead. In-transit window = where the
         # RM model is non-negligible around the folded planet's conjunction t0.
         keep = trues(length(data.t_rv))
+        isempty(_plot_excluded_keys()) || (keep .&= _plot_rv_keep(params, data))
         # SB2: a circumprimary planet is invisible in the secondary's lines —
         # fold only the primary (component-1) points.
         _is_sb2_data(data) && (keep .&= data.rv_comp .== 1)
@@ -758,6 +763,7 @@ function plot_rv_phasefold(chains, params, data;
             (color = inst_color(i, length(inst_names); palette=inst_palette),)
         leg_elems = Any[]; leg_names = String[]
         for (i, ins) in enumerate(inst_names)
+            _plot_inst_visible(ins) || continue
             mask = (data.rv_inst .== i) .& keep
             ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
 
@@ -895,9 +901,11 @@ function plot_rv_phasefold(chains, params, data;
         # parks over the emptiest quadrant of the phase-fold. The
         # semi-transparent white background still keeps any stray
         # marker readable through it.
-        corner = _best_legend_corner(phases_data, rv_folded)
+        shown = _plot_rv_keep(params, data)
+        corner = all(shown) ? _best_legend_corner(phases_data, rv_folded) :
+                 _best_legend_corner(phases_data[shown], rv_folded[shown])
         n_inst = length(inst_names)
-        axislegend(ax, leg_elems, leg_names;
+        isempty(leg_names) || axislegend(ax, leg_elems, leg_names;
                     position = corner,
                     framevisible = true,
                     framecolor = (:black, 0.3),
