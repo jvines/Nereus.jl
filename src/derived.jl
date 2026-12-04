@@ -602,13 +602,13 @@ function _photocentre(k::Int)
     end
 end
 
-# (sky separation [mas], position angle [rad, east of north]) of planet k's
-# companion relative to its host at `t_sep`, for one draw.
-function _sep_pa(k::Int, t_ref::Float64, t_sep::Float64)
+# Sky separation [mas] of planet k's companion relative to its host at
+# `t_sep`, for one draw (a one-element tuple for `_per_draw`).
+function _companion_separation(k::Int, t_ref::Float64, t_sep::Float64)
     return function (theta)
         orb, _ = _planet_orbit(theta, k, astrom_M_pri(theta), astrom_plx(theta), t_ref)
         dra, ddec = relastrom_offset(orb, t_sep)
-        return (Float64(hypot(dra, ddec)), Float64(atan(dra, ddec)))
+        return (Float64(hypot(dra, ddec)),)
     end
 end
 
@@ -653,10 +653,10 @@ radii, temperatures, transit observables) a planet reports:
   inclination.
 - `omega_deg` is the star's argument of periastron (the RV convention, as in
   orvara and Exo-Striker); the companion's is ω + 180° and is not reported.
-- `sep_mas` (mas) and `pa_deg` (deg, east of north): the companion's sky
-  separation and position angle at `separation_epoch` (same time system as the
-  data; default `t_ref`, the data's reference epoch), for planets whose block
-  carries astrometry. Evaluated with the relative-astrometry model's own orbit.
+- `sep_mas` (mas): the companion's sky separation at `separation_epoch` (same
+  time system as the data; default `t_ref`, the data's reference epoch), for
+  planets whose block carries astrometry. Evaluated with the relative-astrometry
+  model's own orbit.
 - `a_mas` (mas) and `alpha_star_uas` (μas) for planets whose block carries
   absolute astrometry: the relative orbit's semi-major axis as an angle,
   `a·ϖ`, and the host's reflex orbit, `a·ϖ·M_sec/(M_pri+M_sec)`, the
@@ -987,20 +987,17 @@ function compute_derived(chains, params::Params;
             end
         end
 
-        # Companion separation and position angle on the sky at the separation
+        # Companion separation on the sky at the separation
         # epoch (default: the data's reference epoch `t_ref`), from the SAME
         # orbit and projection the relative-astrometry likelihood uses
         # (`_planet_orbit`, `relastrom_offset`). Needs a block with astrometry
         # (inclination, Ω, parallax); skipped silently otherwise.
         t_sep = separation_epoch === nothing ? t_ref : separation_epoch
         if want_ang && t_sep !== nothing && t_ref !== nothing
-            sep_mas, pa_rad = _per_draw(_sep_pa(k, Float64(t_ref), Float64(t_sep)),
-                                        chains, params, k, Val(2))
+            sep_mas, = _per_draw(_companion_separation(k, Float64(t_ref), Float64(t_sep)),
+                                chains, params, k, Val(1))
             if any(isfinite, sep_mas)
                 derived["sep_mas"] = sep_mas
-                derived["pa_deg"] = all(isfinite, pa_rad) ?
-                    _contiguous_deg(pa_rad, active, 0.0) :
-                    mod.(rad2deg.(pa_rad), 360.0)
             end
         end
 

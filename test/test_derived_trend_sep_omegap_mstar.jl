@@ -1,4 +1,4 @@
-# omega (the star's only), RV-trend companion bounds, sky separation/PA at an epoch, and the
+# omega (the star's only), RV-trend companion bounds, sky separation at an epoch, and the
 # stellar mass and log g from rho_star -- the derived rows added together.
 
 using Nereus, Test, MCMCChains, Random, Statistics
@@ -108,7 +108,7 @@ end
     @test Nereus._first_rho_transit(dp) == [1.4, 1.5]
 end
 
-@testset "separation and PA at an epoch" begin
+@testset "separation at an epoch without derived PA" begin
     relast = RelAstromData(t = [55000.0, 56000.0, 57000.0],
                            ra_off = [10.0, 12.0, 8.0], dec_off = [-5.0, -3.0, -7.0],
                            ra_err = [1.0, 1.0, 1.0], dec_err = [1.0, 1.0, 1.0])
@@ -136,13 +136,15 @@ end
     d0 = only(compute_derived(chains, params; M_s = 1.0, t_ref = data.t_ref)).values
     d1 = only(compute_derived(chains, params; M_s = 1.0, t_ref = data.t_ref,
                               separation_epoch = (56500.0 + 2_400_000.5))).values
-    @test haskey(d0, "sep_mas") && haskey(d0, "pa_deg")
+    for d in (d0, d1)
+        @test haskey(d, "sep_mas")
+        @test !haskey(d, "pa_deg")
+    end
     for (d, t_ep) in ((d0, data.t_ref), (d1, (56500.0 + 2_400_000.5))), i in 1:n
         th = _dt_theta(params, chains, i)
         orb, _ = Nereus._planet_orbit(th, 1, astrom_M_pri(th), astrom_plx(th), data.t_ref)
         dra, ddec = Nereus.relastrom_offset(orb, t_ep)
         @test d["sep_mas"][i] ≈ hypot(dra, ddec) rtol = 1e-10
-        @test mod(d["pa_deg"][i], 360) ≈ mod(rad2deg(atan(dra, ddec)), 360) atol = 1e-8
     end
     @test d0["sep_mas"] != d1["sep_mas"]
     # bounded by the apocentre: a(1+e) (mas)

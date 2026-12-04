@@ -175,7 +175,7 @@ rather than a single number trusted.
     // Optional inputs to derived rows (see "derived" below). `distance_pc` (pc) and
     // `trend_sep_arcsec` (imaging separation, arcsec) give the Torres (1999) RV-trend
     // bound `trend_Mc_min_torres`. `separation_epoch` is the epoch (same time system as
-    // the data) at which `sep_mas_k<n>` / `pa_deg_k<n>` are evaluated; default is the
+    // the data) at which `sep_mas_k<n>` is evaluated; default is the
     // data's reference epoch (`data.t_ref`, the median RV epoch).
     "distance_pc": null, "trend_sep_arcsec": null, "separation_epoch": null,
     // Gaia DR3 parallax at runtime, for the default `plx` prior of an
@@ -1351,8 +1351,8 @@ magnitude uncertainties are not sampled.
       // luminous single-lined companions (companion_light, β > 0): beta_G_k1, dG_k1 (mag),
       //   alpha_phot_k1 (mas, photocentre semi-major axis a ϖ (B − β))
       // omega_deg_k1 (deg) is the star's argument of periastron; the companion's is omega + 180 (not reported).
-      // sep_mas_k1 (mas) / pa_deg_k1 (deg, east of north): companion sky separation and position
-      //   angle at star.separation_epoch (default data.t_ref), astrometric planets only.
+      // sep_mas_k1 (mas): companion sky separation at star.separation_epoch
+      //   (default data.t_ref), astrometric planets only.
       // System and stellar rows carry no _k suffix:
       //   RV trend (trend_order >= 1): trend_P_min (d) = T, the RV baseline; trend_K_min (m/s) =
       //     |dv/dt| T / 2pi; trend_Msini_min (M_jup), the minimum M sin i of an unseen companion at

@@ -75,9 +75,8 @@ using Random
         @test astrom_log_likelihood(tp_eq, data_jd) ≈
               astrom_log_likelihood(th_j, data_jd) rtol = 1e-9
         # the derived sky separation at a BJD epoch
-        s_m = Nereus._sep_pa(1, data_mjd.t_ref, 58_768.02 + JD)(th_m)
-        s_j = Nereus._sep_pa(1, data_jd.t_ref, 58_768.02 + JD)(th_j)
+        s_m = Nereus._companion_separation(1, data_mjd.t_ref, 58_768.02 + JD)(th_m)
+        s_j = Nereus._companion_separation(1, data_jd.t_ref, 58_768.02 + JD)(th_j)
         @test s_j[1] ≈ s_m[1] rtol = 1e-12
-        @test s_j[2] ≈ s_m[2] atol = 1e-12
     end
 end
