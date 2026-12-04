@@ -1838,6 +1838,12 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
         summary["diagnostics"] = Dict{String,Any}("error" => sprint(showerror, err))
     end
     summary["provenance"] = provenance_block(spec_name, target.params)
+    relastrom = _relastrom_provenance(target.data.relastrom)
+    if relastrom !== nothing
+        info = get!(() -> Dict{String, Any}(), summary, "run_info")
+        prov = get!(() -> Dict{String, Any}(), info, "data_provenance")
+        prov["relastrom"] = relastrom
+    end
     summary["params"] = _summarise_params(chains, target.params)
     _n_planets_posterior!(summary, chains)
     try

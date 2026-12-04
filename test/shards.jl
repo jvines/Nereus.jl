@@ -130,6 +130,7 @@ const TEST_UNITS = [
     (name = "test_prior_dicts.jl", seconds = 2, files = ["test_prior_dicts.jl"]),
     (name = "test_fit_binary_sb2.jl", seconds = 100, files = ["test_fit_binary_sb2.jl"]),
     (name = "test_relast_channel.jl", seconds = 6, files = ["test_relast_channel.jl"]),
+    (name = "test_relast_instruments.jl", seconds = 8, files = ["test_relast_instruments.jl"]),
     (name = "test_hgca_gost_channel.jl", seconds = 8, files = ["test_hgca_gost_channel.jl"]),
     (name = "test_gaia_parallax.jl", seconds = 3, files = ["test_gaia_parallax.jl"]),
     (name = "test_gaia_plx_prior.jl", seconds = 2, files = ["test_gaia_plx_prior.jl"]),

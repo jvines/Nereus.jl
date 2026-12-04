@@ -135,6 +135,7 @@ _hash_skip(x::Data, f::Symbol) = (f === :hip_scans && x.hip_scans === nothing) |
                                  (f === :transit_times && isempty(x.transit_times)) ||
                                  (f === :ccf && isempty(x.ccf)) ||
                                  f === :t_phot_sorted
+_hash_skip(x::RelAstromData, f::Symbol) = f === :instrument && all(isempty, x.instrument)
 # CCF options added after 0.9.6, at the values that reproduce its model: no γ
 # trend (and then no use for its reference time), independent widths and
 # pixels.
