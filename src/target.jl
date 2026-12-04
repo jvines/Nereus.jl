@@ -59,6 +59,7 @@ function without_density_reparam(target::NereusTarget)
 end
 
 function NereusTarget(params::Params, data::Data; unconstrained::Bool=true)
+    require_as_only_data(params.config.planet_modes, data)
     params = with_phic_epoch(params, data)
     # A layout built without the data cannot know that intermediate astrometry
     # needs the parallax at K = 0 (`needs_plx_slot`); fitted with no slot, the

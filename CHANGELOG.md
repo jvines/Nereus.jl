@@ -5,6 +5,21 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+### Added (astrometry)
+
+- **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,
+  derived outputs and photocentre handling while contributing exactly zero to the RV and
+  transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an outer companion from absolute
+  astrometry alone. Measured absolute astrometry is required; relative astrometry and scan
+  geometry alone are rejected. The unchanged `K_k<k>` parameter is labelled **implied K**,
+  astrometric plots include the companion, and its RV phase folds are skipped.
+- **Posterior true-mass sensitivity limits** for a selected astrometric companion slot
+  (`output.detection_limits_planet`, e.g. `2`). The normal detection-limit stage retains
+  K and adds 95%/99.7% true-mass upper limits per log-period bin in Jupiter masses,
+  posterior samples in cool colours, and shading above the 99.7% curve. Native PNG/PDF
+  figures and NetCDF arrays support `RVAS` and `AS_ONLY`; the latter needs no RV data.
+  These are prior-dependent posterior credible limits, not a companion-detection claim.
+
 ### Fixed (astrometry)
 
 - **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute

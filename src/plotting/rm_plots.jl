@@ -15,7 +15,7 @@ function _rm_curve_at(theta, data, t_grid)
     p_idx = planet_indices(theta)
     Ps = Float64[]; es = Float64[]; ws = Float64[]; Tps = Float64[]
     for k in p_idx
-        has_K(theta.params.layout.planet_blocks[k]) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         P = Float64(planet_P(theta, k)); e, w = planet_e_w(theta, k)
         e = clamp(Float64(e), 0.0, 0.999); w = Float64(w)
         ta = Float64(planet_time_anchor(theta, k))

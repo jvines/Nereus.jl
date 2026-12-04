@@ -647,9 +647,9 @@ for the array fields; the scalar metadata (`planet_index`,
 `confidence`, `prior_P_lo`, `prior_P_hi`) is still small enough to
 keep in `summary.json`.
 
-The reading side gets a NamedTuple matching the original
-`DetectionLimitResult` field names so downstream plot code is
-unaffected.
+Astrometric slots also store `M_limit_95`, `M_limit_997` (Jupiter masses)
+and `n_mass_in_bin`. The posterior overlay draws are kept in the chain,
+not duplicated in this per-bin sidecar.
 """
 function save_detection_limits(path::String, res)
     n = length(res.P_centers)
@@ -660,6 +660,22 @@ function save_detection_limits(path::String, res)
         defVar(ds, "P_edges",   Float64, ("edge",))[:] = collect(Float64, res.P_edges)
         defVar(ds, "K_limit",   Float64, ("bin",))[:] = collect(Float64, res.K_limit)
         defVar(ds, "n_in_bin",  Int32,   ("bin",))[:] = Int32.(res.n_in_bin)
+        ds["P_centers"].attrib["units"] = "day"
+        ds["P_edges"].attrib["units"] = "day"
+        ds["K_limit"].attrib["units"] = "m s-1"
+        if hasproperty(res, :M_limit_95) && res.M_limit_95 !== nothing
+            for (name, values, confidence) in (("M_limit_95", res.M_limit_95, 0.95),
+                                               ("M_limit_997", res.M_limit_997, 0.997))
+                var = defVar(ds, name, Float64, ("bin",))
+                var[:] = values
+                var.attrib["units"] = "M_jup"
+                var.attrib["confidence"] = confidence
+                var.attrib["quantity"] = "true companion mass"
+            end
+            defVar(ds, "n_mass_in_bin", Int32, ("bin",))[:] = Int32.(res.n_mass_in_bin)
+        end
+        hasproperty(res, :min_samples_per_bin) &&
+            (ds.attrib["min_samples_per_bin"] = Int(res.min_samples_per_bin))
         ds.attrib["planet_index"] = Int(res.planet_index)
         ds.attrib["confidence"]   = Float64(res.confidence)
         ds.attrib["prior_P_lo"]   = Float64(res.prior_P_lo)

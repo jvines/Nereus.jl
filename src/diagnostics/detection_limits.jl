@@ -32,6 +32,13 @@ Fields:
 - `confidence::Float64` — quantile level used (e.g., `0.95`)
 - `planet_index::Int` — planet slot the (P, K) marginal was taken from
 - `prior_P_lo`, `prior_P_hi` — period prior bounds (for coverage diagnostics)
+- `M_limit_95`, `M_limit_997` — true companion-mass upper limits in Jupiter
+  masses for astrometric slots, or `nothing` without astrometry; `NaN` in
+  bins with fewer than `min_samples_per_bin` valid mass draws
+- `n_mass_in_bin` — valid positive true-mass draws per period bin
+- `P_samples`, `M_samples` — active, valid posterior period (days) and true
+  mass (Jupiter masses) draws, retained for the mass-plot overlay
+- `min_samples_per_bin` — minimum occupancy required for a limit
 """
 struct DetectionLimitResult
     P_centers::Vector{Float64}
@@ -42,7 +49,19 @@ struct DetectionLimitResult
     planet_index::Int
     prior_P_lo::Float64
     prior_P_hi::Float64
+    M_limit_95::Union{Nothing, Vector{Float64}}
+    M_limit_997::Union{Nothing, Vector{Float64}}
+    n_mass_in_bin::Vector{Int}
+    P_samples::Vector{Float64}
+    M_samples::Vector{Float64}
+    min_samples_per_bin::Int
 end
+
+# Preserve the original K-only construction API.
+DetectionLimitResult(P, edges, K, counts, confidence, planet, lo, hi) =
+    DetectionLimitResult(P, edges, K, counts, confidence, planet, lo, hi,
+                         nothing, nothing, zeros(Int, length(P)),
+                         Float64[], Float64[], 10)
 
 # =====================================================================
 # Top-level API
@@ -56,9 +75,14 @@ end
 
 Compute the Bayesian K upper-limit curve `K_lim(P)` from a posterior
 chain. For each log-spaced P-bin, takes the `confidence`-quantile of
-the K marginal as the detection limit. The interpretation is "given
-my data and priors, anything with K above this curve at period P
-would have been detected at the stated credible level."
+the K marginal as the upper credible limit, conditional on the period bin,
+data, model and priors. This is a posterior constraint, not an
+injection-recovery completeness measurement.
+
+For astrometric slots (including `RVAS` and `AS_ONLY`), also computes the
+95% and 99.7% TRUE companion-mass limits in Jupiter masses. Mass is decoded
+with the model's exact `planet_M_sec` accessor, including each draw's host
+mass and inclination; no low-mass approximation or photocentre mass is used.
 
 The input chain must span the prior on P meaningfully for this to be
 honest — EMPEROR-style prior-seeded pt_emcee
@@ -81,6 +105,8 @@ function detection_limits(chains, params::Params;
     0.5 < confidence < 1.0 ||
         throw(ArgumentError("confidence must be in (0.5, 1.0)"))
     n_bins >= 4 || throw(ArgumentError("n_bins must be ≥ 4"))
+    min_samples_per_bin >= 1 ||
+        throw(ArgumentError("min_samples_per_bin must be ≥ 1"))
 
     cv = _detection_coverage(chains, params, planet)
     P_vals, K_vals = cv.P, cv.K
@@ -104,6 +130,18 @@ function detection_limits(chains, params::Params;
 
     K_lim   = fill(NaN, n_bins)
     counts  = zeros(Int, n_bins)
+    mass_draws = if has_AS(params.layout.planet_blocks[planet])
+        first(_per_draw(th -> (Float64(planet_M_sec(th, planet)) * MSUN_PER_MJUP,),
+                        chains, params, planet, Val(1)))[cv.active]
+    else
+        nothing
+    end
+    M95 = mass_draws === nothing ? nothing : fill(NaN, n_bins)
+    M997 = mass_draws === nothing ? nothing : fill(NaN, n_bins)
+    mass_counts = zeros(Int, n_bins)
+    good_mass = mass_draws === nothing ? falses(length(P_vals)) :
+                isfinite.(mass_draws) .& (mass_draws .> 0) .&
+                isfinite.(P_vals) .& (P_vals .> 0)
     @inbounds for b in 1:n_bins
         lo, hi = edges[b], edges[b+1]
         # Right-open, except for the very last bin (closed on both ends).
@@ -117,12 +155,22 @@ function detection_limits(chains, params::Params;
         if n >= min_samples_per_bin
             K_lim[b] = quantile(K_vals[mask], Float64(confidence))
         end
+        if mass_draws !== nothing
+            mass_mask = mask .& good_mass
+            mass_counts[b] = count(mass_mask)
+            if mass_counts[b] >= min_samples_per_bin
+                M95[b], M997[b] = quantile(mass_draws[mass_mask], [0.95, 0.997])
+            end
+        end
     end
 
     return DetectionLimitResult(
         collect(Float64, centers), collect(Float64, edges),
         K_lim, counts, Float64(confidence), planet,
         Float64(lo_prior), Float64(hi_prior),
+        M95, M997, mass_counts, P_vals[good_mass],
+        mass_draws === nothing ? Float64[] : mass_draws[good_mass],
+        min_samples_per_bin,
     )
 end
 
@@ -148,6 +196,7 @@ function _detection_coverage(chains, params::Params, planet::Int)
     # `planet_active_<k>`, not `n_planets ≥ k`, which after a death mid-list
     # keeps a parked slot's values and drops live ones.
     tdc = _td_cols(chains, params)
+    active = trues(length(P_vals))
     if tdc !== nothing
         active = planet <= length(tdc.planet) ? tdc.planet[planet] :
                                                 falses(length(P_vals))
@@ -172,7 +221,7 @@ function _detection_coverage(chains, params::Params, planet::Int)
     coverage = span_log_prior > 0 ?
         log(quantile(P_vals, 0.99) / quantile(P_vals, 0.01)) / span_log_prior : 1.0
     return (; P = P_vals, K = K_vals, prior_lo = Float64(lo_prior),
-              prior_hi = Float64(hi_prior), coverage = Float64(coverage))
+              prior_hi = Float64(hi_prior), coverage = Float64(coverage), active)
 end
 
 # (P [days], K [m/s]) of `planet` for every draw, from the model's own

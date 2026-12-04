@@ -114,7 +114,7 @@ function period_jump_plan(params::Params, data::Data)
     if !isempty(data.t_rv) && cfg.parametrization.mass !== :a_driven
         for (k, block) in enumerate(L.planet_blocks)
             k <= cfg.max_kplanet || break
-            (has_K(block) && !(block isa SB2Block)) || continue
+            (has_rv(cfg.planet_modes[k]) && !(block isa SB2Block)) || continue
             uf(block.P) === nothing && continue
             sl = [block.P]
             cfg.parametrization.mass === :K_driven && uf(block.K) !== nothing &&

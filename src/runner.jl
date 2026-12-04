@@ -361,7 +361,7 @@ end
 
 # Schema-known string sets. Kept inline (no dependency on later constants)
 # so the validator can run before the rest of the module is fully built.
-const _KNOWN_PLANET_MODES   = ("RV_ONLY", "PM_ONLY", "RVPM", "RVAS",
+const _KNOWN_PLANET_MODES   = ("RV_ONLY", "PM_ONLY", "RVPM", "RVAS", "AS_ONLY",
                                 "RVPMAS", "RVPM_RM", "RVPMAS_RM",
                                 "RVPM_TTV", "RVPMAS_TTV",
                                 "RVPM_RM_TTV", "PM_TTV",
@@ -1806,7 +1806,7 @@ const _GEOM_PARAM = Dict("b_rr" => :b_rr, "b_r" => :b_r)
 const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman)
 const _PLANET_MODES = Dict(
     "RV_ONLY" => RV_ONLY, "PM_ONLY" => PM_ONLY,
-    "RVPM" => RVPM, "RVAS" => RVAS, "RVPMAS" => RVPMAS,
+    "RVPM" => RVPM, "RVAS" => RVAS, "AS_ONLY" => AS_ONLY, "RVPMAS" => RVPMAS,
     "RVPM_RM" => RVPM_RM, "RVPMAS_RM" => RVPMAS_RM,
     "RVPM_TTV" => RVPM_TTV, "RVPMAS_TTV" => RVPMAS_TTV,
     "RVPM_RM_TTV" => RVPM_RM_TTV, "PM_TTV" => PM_TTV,
@@ -1831,6 +1831,7 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
     modes_str = String.(_get(mdl, :planet_modes;
                               default = fill("RV_ONLY", max_k)))
     pm = PlanetDataSources[_PLANET_MODES[m] for m in modes_str]
+    require_as_only_data(pm, data)
 
     par = _get(mdl, :parametrization; default = Dict())
     # `time`, when absent, is ParametrizationConfig's default `:auto`, as in
@@ -3110,6 +3111,7 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
         n_rv(data) > 0 || return nothing
         return _per_planet("rv_phasefold", "models/RV_phasefold_K*.png", out_dir,
                            params.config.max_kplanet) do k
+            has_rv(params.config.planet_modes[k]) || return nothing
             plot_rv_phasefold(chains, params, data; planet = k, output = out_dir,
                 _kw_for(plot_rv_phasefold, kw; except = (:output, :filename, :planet))...)
         end
@@ -3180,6 +3182,7 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
         (n_rv(data) > 0 && data.iad !== nothing) || return nothing
         return _per_planet(name, "models/rv_phasefold_astrom_sky_K*.png", out_dir,
                            params.config.max_kplanet) do k
+            has_rv(params.config.planet_modes[k]) || return nothing
             plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx = k,
                 output = out_dir,
                 _kw_for(plot_rv_phasefold_astrom_sky, kw; except = (:output, :filename, :planet_idx))...)
@@ -3696,8 +3699,7 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
         Bool(explicit) || return
     end
 
-    n_rv(data) > 0 || return                          # only RV makes sense here
-    "P_k1" in params.layout.unfrozen_names || return  # need an RV-planet column
+    (n_rv(data) > 0 || has_astrometry(data)) || return
 
     n_bins = Int(_get(out_cfg, :detection_limits_n_bins; default = 30))
     confidence = Float64(_get(out_cfg, :detection_limits_confidence;
@@ -3750,6 +3752,12 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
         plot_detection_limits(res; filename = fig_path, save_pdf = save_pdf)
         plots = get(summary, "plots", String[])
         push!(plots, fig_path)
+        if res.M_limit_95 !== nothing
+            mass_path = joinpath(out_dir, "detection_limits_mass.png")
+            plot_detection_limits(res; quantity = :mass, filename = mass_path,
+                                  save_pdf = save_pdf)
+            push!(plots, mass_path)
+        end
         summary["plots"] = plots
 
         # Write the per-bin arrays to a NetCDF sidecar — `summary.json`
@@ -3767,7 +3775,17 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
             "prior_P_hi"    => res.prior_P_hi,
             "n_bins"        => length(res.P_centers),
             "arrays_path"   => "detection_limits.nc",
+            "min_samples_per_bin" => res.min_samples_per_bin,
         )
+        if res.M_limit_95 !== nothing
+            dl_summary = summary["detection_limits"]
+            dl_summary["mass_units"] = "M_jup"
+            dl_summary["mass_quantity"] = "true companion mass"
+            dl_summary["mass_confidences"] = [0.95, 0.997]
+            dl_summary["mass_plot_path"] = "detection_limits_mass.png"
+            occupied = filter(>(0), res.n_mass_in_bin)
+            dl_summary["min_mass_bin_occupancy"] = isempty(occupied) ? 0 : minimum(occupied)
+        end
     catch err
         @warn "Detection limits failed (continuing)" exception = (err, catch_backtrace())
         summary["detection_limits"] = Dict("status" => "failed",
@@ -4409,13 +4427,13 @@ end
 # client listing `summary["figures"]` never found them. They run after that walk
 # (the manifest is built first), so this adds them once they exist: only those
 # THIS job wrote (they are in `summary["plots"]`, pushed by the step that wrote
-# them), keyed by their basename without extension ("ppc", "detection_limits"),
+# them), keyed by their basename without extension ("ppc", "detection_limits", …),
 # with the .pdf beside each in `figures_pdf` when one was saved. The files stay
 # where they are, so the documented layout of JOB_CONFIG.md is unchanged.
 function _add_root_figures!(summary::AbstractDict, out_dir::AbstractString)
     listed = get(summary, "plots", nothing)
     listed isa AbstractVector || return summary
-    for name in ("ppc", "detection_limits")
+    for name in ("ppc", "detection_limits", "detection_limits_mass")
         png = joinpath(out_dir, name * ".png")
         (png in listed && isfile(png)) || continue
         figs = get!(() -> Dict{String, Any}(), summary, "figures")

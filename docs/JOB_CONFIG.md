@@ -37,7 +37,8 @@ output_dir/
 ├── progress.jsonl             # pt_emcee: one JSON line per convergence check, during the run
 ├── ppc.png / ppc.json         # posterior predictive check (default on)
 ├── detection_limits.png       # K_lim(P) curve (PT samplers, when P explored its prior)
-├── detection_limits.nc        # per-bin arrays sidecar
+├── detection_limits_mass.png  # true-mass 95%/99.7% limits for an astrometric slot (M_J)
+├── detection_limits.nc        # per-bin K/mass arrays sidecar
 ├── tables/                    # science tables (fitted/derived, multi-format)
 │   ├── fitted.{json,csv,ecsv,dat,tex}
 │   └── derived.{json,csv,ecsv,dat,tex}
@@ -274,6 +275,7 @@ rather than a single number trusted.
     //   PM_ONLY        — transit photometry only
     //   RVPM           — RV + photometry
     //   RVAS           — RV + astrometry
+    //   AS_ONLY        — astrometry only; implied K sets mass, zero RV/transit contribution
     //   RVPMAS         — RV + photometry + astrometry
     //   RVPM_RM        — RVPM + Rossiter-McLaughlin (Hirano+ 2011)   [adds v_sin_i_star, lambda_k<k>]
     //   RVPMAS_RM      — RVPMAS + RM (Hirano)
@@ -585,9 +587,12 @@ rather than a single number trusted.
     // Bayesian K upper-limit curve K_lim(P). Default ON for PT samplers
     // (pt_emcee/transdim_pt_emcee/pt) when the central 98% of the planet's
     // period draws spans at least 10% of its prior's log range, OFF otherwise:
-    // a fit that detected the planet is recorded as "skipped" in summary.json.
+    // a narrow-period posterior is recorded as "skipped" in summary.json.
     // Set true/false to
-    // force. Needs RV + a P_k1 column. Per-bin arrays go to detection_limits.nc.
+    // force. Select the companion slot with detection_limits_planet. Astrometric
+    // slots also emit detection_limits_mass.png: true mass (M_J), 95% and 99.7%.
+    // AS_ONLY needs no RV data. Per-bin K/mass arrays go to detection_limits.nc.
+    // save_pdf=true emits matching K/mass PDFs.
     "detection_limits":            true,
     "detection_limits_n_bins":     30,
     "detection_limits_confidence": 0.95,
@@ -896,6 +901,55 @@ astrometry). A **circumprimary planet** is a SEPARATE slot (e.g. `RV_ONLY` /
   planet slot is primary-only. `M_pri` is vestigial for a pure SB2 (M_A is
   derived from the two amplitudes).
 
+### Astrometry-only companions (`AS_ONLY`)
+
+`model.planet_modes = ["RVPMAS", "AS_ONLY"]` fits a transiting RV planet and an
+astrometric companion whose contribution to the RV and transit models is exactly
+zero. `AS_ONLY` has the same orbital slots, default priors, mass parametrizations,
+derived masses/separations and astrometric plots as `RVAS`. Under `K_driven`,
+`K_k<k>` remains the mass scale and is reported as **implied K**; the RVs do not
+constrain that companion's K. It uses every applicable absolute-astrometry term
+(Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H / DR2–DR3 proper motions and the joint IAD/Gaia
+catalogue constraint), plus relative astrometry when supplied. Its RV phase-fold
+plots are skipped.
+
+An `AS_ONLY` slot requires measured absolute astrometry: a nonempty `iad`, `hgca` or
+`g23h` payload. A `gaia_dr4` fetch supplies the `iad` channel.
+Relative astrometry, `gost`, `hip_scans` and a standalone `gaia_dr3` constraint
+are insufficient; scan geometry is not a measurement and the Gaia catalogue
+constraint is scored only together with IAD and GOST. `companion_light` applies to `AS_ONLY` exactly as below.
+
+### Companion sensitivity limits (`output.detection_limits`)
+
+For a transiting inner planet and an outer-companion sensitivity calculation,
+select the outer slot explicitly:
+
+```json
+"output": {
+  "detection_limits": true,
+  "detection_limits_planet": 2,
+  "detection_limits_n_bins": 30,
+  "detection_limits_confidence": 0.95,
+  "save_pdf": true
+}
+```
+
+The selected astrometric slot (`RVAS`, `AS_ONLY`, or another single-lined AS
+mode) gets a true-mass limit in Jupiter masses alongside the retained K limit.
+`detection_limits_mass.png` and `.pdf` show the 95% and 99.7% posterior mass
+quantiles per log-period bin, posterior samples in pastel cool colours, and
+shading above the 99.7% curve. Empty or undersampled bins remain gaps.
+`detection_limits.png` / `.pdf` retain K; `detection_limits_confidence` controls
+that curve. `detection_limits.nc` stores the K/mass curves and bin counts.
+
+These are conditional posterior credible upper limits under the chosen priors
+and photocentre model. A sensitivity curve does not establish an outer-companion
+detection or injection-recovery completeness. Check posterior coverage across
+the period range and the sample count in each bin. For the LTT 9779 paper's
+long-period comparison, use the same broad outer priors in the `AS_ONLY` and
+`RVAS` fits: `P_k2 ~ LogUniformPrior(2, 1e6)` days and
+`K_k2 ~ LogUniformPrior(0.1, 3e4)` m/s, with the inner planet unchanged.
+
 ### Luminous single-lined companions (`model.companion_light`)
 
 Absolute astrometry (Gaia DR4 epoch astrometry, Hipparcos IAD, HGCA, G23H and
@@ -906,7 +960,7 @@ mass fraction `B = M_sec/(M_pri+M_sec)` and light fraction
 companion treated as dark therefore has too large an astrometric orbit for its
 RV, and a joint fit pulls K low (HIP 54104, G5V + 0.45 M☉, ΔG ≈ 4.3: 9σ).
 
-Every single-lined astrometric slot (`RVAS`, `RVPMAS`, …) scales its
+Every single-lined astrometric slot (`RVAS`, `AS_ONLY`, `RVPMAS`, …) scales its
 absolute-astrometry reflex by `(B − β)/B`. The RV is the primary's and the
 **relative** astrometry of the companion (which measures `a_rel`) is not scaled.
 

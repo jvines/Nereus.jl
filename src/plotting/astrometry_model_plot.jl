@@ -551,6 +551,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                                       bin::Bool = false,
                                       gaia_rv_alpha = nothing,
                                       mission_names = nothing)
+    has_rv(params.config.planet_modes[planet_idx]) || return nothing
     color_by = Symbol(color_by)   # a job config passes a String
     color_by in (:instrument, :bjd) || throw(ArgumentError(
         "color_by must be :instrument or :bjd, got :$color_by"))

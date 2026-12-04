@@ -229,6 +229,31 @@ end
 sci_unit_known(name::AbstractString, params::Params) =
     _sci_unit_lookup(name, params) !== nothing
 
+# Keep the sampled/output key K_k<n>; only its interpretation changes when
+# absolute astrometry supplies the mass scale and no RV signal is emitted.
+function is_implied_K(name::AbstractString, params::Params)
+    m = match(r"^K_k(\d+)$", name)
+    m === nothing && return false
+    k = parse(Int, m.captures[1])
+    return 1 <= k <= length(params.config.planet_modes) &&
+           params.config.planet_modes[k] == AS_ONLY
+end
+
+_param_display_name(name, params::Params) =
+    is_implied_K(String(name), params) ? "$name (implied K)" : String(name)
+
+_implied_K_label!(entry, name, params) =
+    (is_implied_K(name, params) && (entry["label"] = "implied K"); entry)
+
+function _implied_K_notes!(entries, conditioning)
+    implied = [name for (name, d) in entries if get(d, "label", nothing) == "implied K"]
+    isempty(implied) || (conditioning["implied_rv_amplitudes"] = implied;
+        conditioning["implied_rv_note"] =
+            "AS_ONLY K is implied by the astrometric orbit and mass; " *
+            "this companion contributes zero RV and no transit signal")
+    return nothing
+end
+
 """
     chain_param_unit(name, params) -> Union{String, Nothing}
 
@@ -370,6 +395,7 @@ function science_fitted(chains, params::Params)
         e = sci_param_entry(chains, params, name)
         e === nothing && continue
         d = sci_entry_dict(e)
+        _implied_K_label!(d, name, params)
         # Flag params whose 3σ CI rails against a prior bound. A full-circle
         # angle has no bound to rail against -- its window is a chart whose seam
         # was moved off the posterior -- so it is never flagged. Every other
@@ -419,6 +445,7 @@ function science_fitted(chains, params::Params)
     end
     _spin_sense_notes!(entries, conditioning, params,
                        name -> name == "i_star" || startswith(name, "lambda_k"))
+    _implied_K_notes!(entries, conditioning)
     return entries, conditioning
 end
 
@@ -594,7 +621,8 @@ function science_derived(chains, params::Params;
                 e = (stats=ParamStats!(s), unit=unit,
                      occupancy = mask === nothing ? 1.0 : mean(mask),
                      n_used = mask === nothing ? length(samp) : count(mask))
-                push!(entries, "$(key)_k$k" => sci_entry_dict(e))
+                row_name = "$(key)_k$k"
+                push!(entries, row_name => _implied_K_label!(sci_entry_dict(e), row_name, params))
             end
         end
     end
@@ -623,6 +651,7 @@ function science_derived(chains, params::Params;
                        k -> any(p -> startswith(k, p),
                                 ("psi_deg_k", "i_star_deg_k", "lambda_deg_k",
                                  "lambda_abs_deg_k")))
+    _implied_K_notes!(entries, conditioning)
     return entries, conditioning
 end
 
@@ -671,8 +700,11 @@ end
 # =====================================================================
 const _SCI_COLS = ("parameter", "value", "err_lo", "err_hi", "ci3_lo", "ci3_hi",
                    "unit", "occupancy")
-_sci_row(name, v) = (name, v["value"], v["err_lo"], v["err_hi"],
-                     v["ci3"][1], v["ci3"][2], v["unit"], v["occupancy"])
+function _sci_row(name, v; label = false)
+    row = (name, v["value"], v["err_lo"], v["err_hi"],
+           v["ci3"][1], v["ci3"][2], v["unit"], v["occupancy"])
+    return label ? (row..., get(v, "label", "")) : row
+end
 
 # Display rounding: 2 sig figs on the smaller error, value matched (human formats).
 function _fmt3(value, lo, hi)
@@ -808,10 +840,12 @@ _texunit(u) = (f = get(_UNIT_FORMS, String(u), nothing);
                f === nothing ? _texesc(u) : f[1])
 
 function _write_csv(path, entries; delim=",")
+    label = any(haskey(v, "label") for (_, v) in entries)
+    cols = label ? (_SCI_COLS..., "label") : _SCI_COLS
     open(path, "w") do io
-        println(io, join(_SCI_COLS, delim))
+        println(io, join(cols, delim))
         for (k, v) in entries
-            println(io, join(_sci_row(k, v), delim))
+            println(io, join(_sci_row(k, v; label), delim))
         end
     end
 end
@@ -820,12 +854,15 @@ end
 # table meta carries the conditioning. Units live in a per-row `unit` column
 # because each parameter has its own unit (ECSV column-units can't vary by row).
 function _write_ecsv(path, entries, meta)
+    label = any(haskey(v, "label") for (_, v) in entries)
+    cols = label ? (_SCI_COLS..., "label") : _SCI_COLS
+    types = ("string","float64","float64","float64","float64","float64","string","float64")
+    label && (types = (types..., "string"))
     open(path, "w") do io
         println(io, "# %ECSV 1.0")
         println(io, "# ---")
         println(io, "# datatype:")
-        for (c, dt) in zip(_SCI_COLS,
-                ("string","float64","float64","float64","float64","float64","string","float64"))
+        for (c, dt) in zip(cols, types)
             println(io, "# - {name: $c, datatype: $dt}")
         end
         # only scalar/string/vector meta in the ECSV YAML line — nested Dicts
@@ -835,10 +872,11 @@ function _write_ecsv(path, entries, meta)
                       if !(v isa AbstractDict)], ", ")
         println(io, "# meta: {", mline, "}")
         println(io, "# schema: astropy-2.0")
-        println(io, join(_SCI_COLS, " "))
+        println(io, join(cols, " "))
         for (k, v) in entries
-            r = _sci_row(k, v)
-            cells = [i == 7 && r[i] == "" ? "\"\"" : string(r[i]) for i in 1:length(r)]
+            r = _sci_row(k, v; label)
+            cells = [types[i] == "string" && (isempty(r[i]) || occursin(' ', r[i])) ?
+                     "\"$(r[i])\"" : string(r[i]) for i in 1:length(r)]
             println(io, join(cells, " "))
         end
     end
@@ -862,7 +900,8 @@ function _write_dat(path, entries, title; note = nothing)
             vs, lo, hi = _fmt3(v["value"], v["err_lo"], v["err_hi"])
             rail = (get(v, "railed", false) ? "  railed" : "") *
                    (haskey(v, "spin_sense_note") ? "  *" : "") *
-                   (haskey(v, "epoch") ? "  epoch $(v["epoch"])" : "")
+                   (haskey(v, "epoch") ? "  epoch $(v["epoch"])" : "") *
+                   (haskey(v, "label") ? "  $(v["label"])" : "")
             @printf(io, "%-24s %16s %14s %16s %-8s %8.3f%s\n",
                     k, vs, "-"*lo, "+"*hi, v["unit"], v["occupancy"], rail)
         end
@@ -892,6 +931,7 @@ function _write_tex(path, entries, caption; note = nothing)
             any_spin && haskey(v, "spin_sense_note") &&
                 (dag *= "\\textsuperscript{\$\\ddagger\$}")
             ep = haskey(v, "epoch") ? " (epoch $(v["epoch"]))" : ""
+            haskey(v, "label") && (ep *= " ($(v["label"]))")
             println(io, _texsym(k), ep, " & ",
                     "\$$(vs)^{+$(hi)}_{-$(lo)}\$", dag, " & ", _texunit(v["unit"]), " \\\\")
         end

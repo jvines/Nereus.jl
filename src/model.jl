@@ -154,6 +154,15 @@ given planet; the set decides which parameter block is built for it.
 """
 const RVAS    = PlanetDataSources(RV_SOURCE, AS_SOURCE)
 """
+    AS_ONLY :: PlanetDataSources
+
+Companion constrained by absolute astrometry (and relative astrometry when
+provided), with no RV or transit contribution. Uses the same `RVASBlock`,
+orbital parametrization, priors and photocentre model as `RVAS`. Its `K_k<k>`
+is an implied RV semi-amplitude that still sets the companion mass.
+"""
+const AS_ONLY = PlanetDataSources(AS_SOURCE)
+"""
     RVPMAS :: PlanetDataSources
 
 Planet model driven by:
@@ -1077,7 +1086,7 @@ end
 """
     RVASBlock(P, K, e1, e2, t, inc, Omega)
 
-Index block for an RV + astrometry planet (no transit). Same as
+Index block for an RVAS or AS_ONLY companion (no transit). Same as
 `RVOnlyBlock` plus two astrometry slots:
 
 - `inc::Int`   : orbit inclination slot (rad)
@@ -1179,6 +1188,9 @@ end
     has_K(block) -> Bool
 
 Whether this planet's parameter block carries an RV semi-amplitude `K`.
+
+This describes the mass scale, not an RV contribution: `AS_ONLY` also carries
+K. Use `has_rv(config.planet_modes[k])` when constructing RV signals.
 
 False for a photometry-only block, which constrains geometry but no RV
 reflex. Dispatches on the block type, so it answers what was actually
@@ -1403,7 +1415,7 @@ const COMPANION_LIGHT_MIN_MASS = 0.08
 """
     CompanionLight(mode; value = NaN, min_mass = COMPANION_LIGHT_MIN_MASS)
 
-How much light companion `k` of a SINGLE-LINED astrometric orbit (`RVAS`,
+How much light companion `k` of a SINGLE-LINED astrometric orbit (`RVAS`, `AS_ONLY`,
 `RVPMAS`, …) adds in the astrometric band, i.e. how far it moves the
 photocentre. Absolute astrometry (Gaia DR4 epoch astrometry, Hipparcos IAD,
 HGCA, G23H / DR2–DR3 proper motions) measures the PHOTOCENTRE, whose orbit
@@ -1941,7 +1953,7 @@ function _planet_param_names(pc::ParametrizationConfig,
         push!(names, "P" * suffix)
     end
 
-    # Second slot (if RV planet): K (m/s) under :K_driven, M_sec (M_sun)
+    # Second slot (RV or AS_ONLY): K (m/s) under :K_driven, M_sec (M_sun)
     # under :M_sec_driven and :a_driven. Stored in `block.K` regardless.
     #
     # SB2 binary: TWO amplitude slots K_A, K_B (m/s) — always sampled
@@ -1951,7 +1963,7 @@ function _planet_param_names(pc::ParametrizationConfig,
     if has_sb(modes)
         push!(names, "K_A" * suffix)
         push!(names, "K_B" * suffix)
-    elseif has_rv(modes)
+    elseif has_rv(modes) || modes == AS_ONLY
         if pc.mass === :K_driven
             push!(names, "K" * suffix)
         else
@@ -2055,14 +2067,12 @@ function _make_block(modes::PlanetDataSources, start::Int)
     pm = has_pm(modes)
     as = has_as(modes)
 
-    # Phase 1 supports the four configurations the user can produce in
-    # Nereus today: RV-only, PM-only, RV+PM, RV+AS, RV+PM+AS. Pure
-    # AS-only and PM+AS configurations are uncommon for an RV-first
-    # fitter — guard against them with a clear error.
-    if as && !rv
+    # AS_ONLY shares RVAS's mass/orientation slots. PM+AS without RV still
+    # needs a separate transit/mass layout and is not supported.
+    if as && !rv && modes != AS_ONLY
         throw(ArgumentError(
-            "Phase 1 astrometry requires RV — got modes=$(modes). " *
-            "Pure AS-only or PM+AS support is a future extension."))
+            "astrometry without RV supports AS_ONLY only — got modes=$(modes). " *
+            "PM+AS without RV is not supported."))
     end
 
     if rv && pm && as
@@ -2071,8 +2081,8 @@ function _make_block(modes::PlanetDataSources, start::Int)
         # sampled — see RVPMASBlock docstring for the relation.
         return RVPMASBlock(start, start+1, start+2, start+3, start+4,
                            start+5, start+6, start+7)
-    elseif rv && as
-        # RVAS: [P, K, e1, e2, t, inc, Omega]
+    elseif (rv && as) || modes == AS_ONLY
+        # RVAS / AS_ONLY: [P, K, e1, e2, t, inc, Omega]
         return RVASBlock(start, start+1, start+2, start+3, start+4,
                          start+5, start+6)
     elseif rv && pm
