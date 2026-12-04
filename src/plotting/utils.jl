@@ -2025,7 +2025,7 @@ function _angle_units!(axes::AbstractVector; dims = :y, label)
 end
 
 # Legend names come from the job config, never from code: `output.instrument_names`
-# (RV instrument key => legend name) and `output.astrometry_names` (mission =>
+# (RV or relative-astrometry instrument key => legend name) and `output.astrometry_names` (mission =>
 # legend name, missions "Hipparcos"/"Gaia"). Without an entry the key is shown as is.
 const INSTRUMENT_NAMES = Ref(Dict{String,String}())
 const ASTROMETRY_NAMES = Ref(Dict{String,String}())
@@ -2035,6 +2035,24 @@ const DEFAULT_INSTRUMENT_DISPLAY = Dict("GAIA_RVS" => "Gaia", "Gaia RVS" => "Gai
                                         "GAIA RVS" => "Gaia", "Gaia_RVS" => "Gaia")
 _inst_display(ins) = get(INSTRUMENT_NAMES[], String(ins),
                          get(DEFAULT_INSTRUMENT_DISPLAY, String(ins), String(ins)))
+
+"""Relative-astrometry series in input order, with indices local to `rows`.
+
+Styles are assigned before selecting rows, so a companion with only one of
+several imagers keeps that imager's colour and marker. `offset` reserves the
+first styles for the absolute-astrometry missions in a shared sky panel.
+The numeric jitter groups in `relast.inst` do not enter display grouping.
+"""
+function _relast_plot_groups(relast::RelAstromData, rows = eachindex(relast.t);
+                              offset::Int = 0)
+    keys = unique(relast.instrument)
+    cols = cool_pastel(offset + length(keys))
+    selected = relast.instrument[rows]
+    return [(; key, indices = findall(==(key), selected),
+               label = isempty(key) ? "Relative astrometry" : _inst_display(key),
+               color = cols[offset + i], marker = sky_inst_marker(offset + i))
+            for (i, key) in enumerate(keys) if any(==(key), selected)]
+end
 
 # The Gaia RVS epoch RVs, under the name Nereus gives them or a legacy one.
 _is_gaia_rv(ins) = uppercase(String(ins)) in ("GAIA", "GAIA_RVS", "GAIA RVS") ||

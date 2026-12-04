@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- Relative astrometry accepts optional per-row instrument names in values and CSV inputs. Sky, time-series and residual plots show separate cool-palette series with `output.instrument_names` display labels; names survive saved inputs and provenance without changing the likelihood or jitter groups.
+
 - RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.
 - `transdim_pt_emcee` preserves weighted RV means by shifting sampled offsets on planet birth/death (default on; `transdim.offset_shift = false` disables it).
 - Informed RV births and spectral windows use a re-anchored trigonometric recurrence on uniform frequency grids, reducing periodogram cost while preserving the weighted fixed-mean statistic.

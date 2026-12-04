@@ -55,6 +55,53 @@ function _rvsky_target(; seed = 5, relAST = nothing)
     return target, Chains(arr, vcat(Symbol.(nm), :lp))
 end
 
+@testset "relative astrometry instrument legends across all figures" begin
+    rel = RelAstromData(t = [56900.0, 57300.0, 58000.0, 58700.0],
+        ra_off = [100.0, 101.0, 98.0, 96.0], dec_off = [-40.0, -42.0, -45.0, -48.0],
+        ra_err = fill(0.5, 4), dec_err = fill(0.7, 4),
+        instrument = ["SPHERE_RAW", "NACO_RAW", "SPHERE_RAW", "NACO_RAW"])
+    target, chains = _rvsky_target(; relAST = rel)
+    scene = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+    @test length(unique(vcat(scene.cols, [g.color for g in scene.relative.groups]))) == 4
+    old_names = copy(Nereus.INSTRUMENT_NAMES[])
+    try
+        Nereus.INSTRUMENT_NAMES[] = Dict("SPHERE_RAW" => "SPHERE", "NACO_RAW" => "NACO")
+        for plotter in (plot_orbit_skyplane, plot_relastrom_timeseries,
+                        plot_relastrom_residuals, plot_astrometry_model,
+                        plot_epoch_astrometry_orbit, plot_rv_phasefold_astrom_sky)
+            kwargs = plotter in (plot_relastrom_residuals, plot_astrometry_model,
+                                 plot_epoch_astrometry_orbit) ? (;) : (; n_draws = 2)
+            fig = plotter(chains, target.params, target.data; kwargs...)
+            panels = 0
+            for ax in filter(x -> x isa Nereus.Axis, fig.content)
+                series = [p for p in ax.scene.plots if haskey(p.attributes, :label) &&
+                          p[:label][] in ("SPHERE", "NACO")]
+                isempty(series) && continue
+                panels += 1
+                @test sort([p[:label][] for p in series]) == ["NACO", "SPHERE"]
+                @test all(length(p[1][]) == 2 for p in series)
+                @test series[1][:marker][] != series[2][:marker][]
+                @test series[1][:color][] != series[2][:color][]
+            end
+            @test panels > 0
+            legends = filter(x -> x isa Nereus.Legend, fig.content)
+            @test any(legends) do legend
+                labels = [entry.label[] for (_, entries) in legend.entrygroups[]
+                          for entry in entries]
+                count(==("SPHERE"), labels) == 1 && count(==("NACO"), labels) == 1
+            end
+        end
+        # The series are keyed before display-name mapping; filtering a planet
+        # must not mix its rows with another companion or renumber its style.
+        groups = Nereus._relast_plot_groups(target.data.relastrom, [2, 4])
+        @test length(groups) == 1
+        @test only(groups).label == "NACO"
+        @test only(groups).indices == [1, 2]
+    finally
+        Nereus.INSTRUMENT_NAMES[] = old_names
+    end
+end
+
 @testset "rv_phasefold_astrom_sky" begin
     target, chains = _rvsky_target()
     for cb in (:instrument, :bjd)
@@ -102,7 +149,7 @@ end
         @test length(axes_) == 3      # RV, RV residuals, sky: no extra panel
         sky = last(axes_)
         lab = [p for p in sky.scene.plots if haskey(p.attributes, :label) &&
-               p[:label][] == "Relative astrometry (scaled to host)"]
+               p[:label][] == "Relative astrometry"]
         @test length(lab) == 1
         @test first.(Tuple.(only(lab)[1][])) ≈ R.xn
     end

@@ -73,8 +73,8 @@ const TEST_UNITS = [
     (name = "astrometry/test_hgca_residual_plot.jl", seconds = 52, files = ["astrometry/test_hgca_residual_plot.jl"]),
     (name = "astrometry/test_pm_anomaly_gaia_releases.jl", seconds = 48, files = ["astrometry/test_pm_anomaly_gaia_releases.jl"]),
     (name = "astrometry/test_astrometry_model_plot.jl", seconds = 51, files = ["astrometry/test_astrometry_model_plot.jl"]),
-    # RV fold over the astrometry_model sky panel, both colourings. Estimated (2026-12-02).
-    (name = "astrometry/test_rv_phasefold_astrom_sky.jl", seconds = 40, files = ["astrometry/test_rv_phasefold_astrom_sky.jl"]),
+    # RV/sky panels and named-imager legends across all six astrometry plotters.
+    (name = "astrometry/test_rv_phasefold_astrom_sky.jl", seconds = 80, files = ["astrometry/test_rv_phasefold_astrom_sky.jl"]),
     (name = "astrometry/test_iad_multi_instrument_e2e.jl", seconds = 22, files = ["astrometry/test_iad_multi_instrument_e2e.jl"]),
     (name = "astrometry/test_gaia_epoch_guards.jl", seconds = 2, files = ["astrometry/test_gaia_epoch_guards.jl"]),
     (name = "astrometry/test_gaia_dr4_archive.jl", seconds = 90, files = ["astrometry/test_gaia_dr4_archive.jl"]),
