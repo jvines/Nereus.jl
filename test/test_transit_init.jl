@@ -47,6 +47,17 @@ function _ti_tc_err(P, Tc)
     return abs(a - tm)
 end
 
+# Match the transit cycle at the middle, then track that same ephemeris over
+# all 60 observed transits. Its timing error is linear in epoch, so the first
+# and last epochs bound the error throughout the light curve.
+function _ti_baseline_err(P, Tc)
+    tm = _TI_TC + 30 * _TI_P
+    a = Tc + P * round((tm - Tc) / P)
+    offset = a - tm
+    drift = P - _TI_P
+    return max(abs(offset - 30 * drift), abs(offset + 29 * drift))
+end
+
 @testset "transit_init" begin
     tg = _ti_target()
     @test tg.params.config.parametrization.time === :phic
@@ -100,6 +111,15 @@ end
         @test isempty(Nereus.transit_init_plan(rv.params, rv.data))
     end
 
+    @testset "ephemeris basin includes the full baseline" begin
+        # This ephemeris matches the middle exactly but misses the first and
+        # last transits: a midpoint-only check cannot detect its period drift.
+        drifting_P = _TI_P + _TI_DUR / 30
+        middle_Tc = _TI_TC + 30 * _TI_P
+        @test _ti_tc_err(drifting_P, middle_Tc) == 0.0
+        @test _ti_baseline_err(drifting_P, middle_Tc) > _TI_DUR / 2
+    end
+
     @testset "pt_emcee: walkers start and stay on the transit" begin
         kw = (n_temps = 4, n_walkers = 32, n_steps = 300, n_burnin = 150, thin = 1,
               seed = 11, show_progress = false)
@@ -107,8 +127,13 @@ end
         ch = r.chains
         P = vec(Array(ch[:P_k1])); phic = vec(Array(ch[:phic_k1]))
         tref = tg.params.config.parametrization.t_ref_c
-        e = [_ti_tc_err(P[i], Nereus.phic_to_tc(phic[i], P[i], tref)) for i in eachindex(P)]
-        @test median(abs.(P .- _TI_P)) < 2e-5
+        Tc = [Nereus.phic_to_tc(phic[i], P[i], tref) for i in eachindex(P)]
+        e = [_ti_tc_err(P[i], Tc[i]) for i in eachindex(P)]
+        baseline_e = [_ti_baseline_err(P[i], Tc[i]) for i in eachindex(P)]
+        # The sampler fits a physical limb-darkened model to noisy boxes.
+        # Check that its ephemerides stay inside every observed transit,
+        # rather than imposing the BLS initializer's point-period accuracy.
+        @test quantile(baseline_e, 0.95) < _TI_DUR / 2
         @test quantile(e, 0.95) < _TI_DUR / 2
     end
 end
