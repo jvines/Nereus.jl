@@ -48,6 +48,9 @@ _prior_family(d::Distributions.AffineDistribution{<:Any, <:Any, <:Beta}) =
 _prior_family(d::ModJeffreys) =
     ("modified_jeffreys", Dict{String, Any}("knee" => _prov_num(d.knee),
                                             "upper" => _prov_num(d.upper)))
+_prior_family(d::HalfCauchy) =
+    ("half_cauchy", Dict{String, Any}("scale" => _prov_num(d.scale),
+                                      "upper" => _prov_num(d.upper)))
 function _prior_family(d::PolarFold)
     fam, par = _prior_family(d.base.dist)
     return ("polar_fold", merge(par, Dict{String, Any}("base" => fam)))

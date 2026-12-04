@@ -42,6 +42,8 @@ using Random, Statistics
 
     @testset "slots exist and are per-night" begin
         d = make_data(); p = build(d)
+        @test p.config.priors["tomo_jit_HARPS"].dist isa Nereus.HalfCauchy
+        @test p.config.priors["tomo_jit_HARPS"].dist.scale == p.config.priors["tomo_jit_HARPS"].hi / 1000
         @test "tomo_alpha_HARPS" in p.layout.names
         @test "tomo_sigma_line_HARPS" in p.layout.names
         @test length(p.layout.systemic.tomo_alpha) == 1

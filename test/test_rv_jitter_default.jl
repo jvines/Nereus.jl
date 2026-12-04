@@ -1,5 +1,4 @@
-# Default RV jitter prior: Gaia RVS gets LogUniform(0.1, 2e4) m/s, an imprecise
-# instrument's cap follows its own errors, precise instruments keep N(5, 5^2) on (0, 50].
+# RV jitter scales follow each instrument's formal errors; existing caps remain.
 
 using Nereus, Test, Distributions, Random, Statistics, MCMCChains
 
@@ -20,24 +19,25 @@ using Nereus, Test, Distributions, Random, Statistics, MCMCChains
                    instruments = InstrumentConfig(rv = names), data = d, stability = :none)
         return p.config.priors["sigma_$label"]
     end
-    stats(pr) = (pr.dist.untruncated.μ, pr.dist.untruncated.σ, bounds(pr)...)
+    stats(pr) = (pr.dist.scale, bounds(pr)...)
 
     names = ["HARPS", "GAIA_RVS"]
     errs = [fill(1.0, 30), fill(500.0, 20)]
     g = sigma_prior(names, errs; label = "GAIA_RVS")
-    @test g.dist isa Distributions.LogUniform
-    @test bounds(g) == (0.1, 2.0e4)
-    @test bounds(sigma_prior(["HARPS", "Gaia"], errs; label = "Gaia")) == (0.1, 2.0e4)
+    @test g.dist isa Nereus.HalfCauchy
+    @test bounds(g) == (0.0, 2.0e4)
+    @test bounds(sigma_prior(["HARPS", "Gaia"], errs; label = "Gaia")) == (0.0, 2.0e4)
 
-    # precise instruments are unchanged, next to a Gaia series or alone
-    @test stats(sigma_prior(names, errs; label = "HARPS")) == (5.0, 5.0, 0.0, 50.0)
-    @test stats(sigma_prior(["HARPS"], [fill(3.0, 30)]; label = "HARPS")) == (5.0, 5.0, 0.0, 50.0)
-    @test stats(sigma_prior(["X"], [fill(16.0, 30)]; label = "X")) == (5.0, 5.0, 0.0, 50.0)
+    # Each scale is the median formal error, next to a Gaia series or alone.
+    @test stats(sigma_prior(names, errs; label = "HARPS")) == (1.0, 0.0, 50.0)
+    @test stats(sigma_prior(["HARPS"], [fill(3.0, 30)]; label = "HARPS")) == (3.0, 0.0, 50.0)
+    @test stats(sigma_prior(["X"], [fill(16.0, 30)]; label = "X")) == (16.0, 0.0, 50.0)
 
     # an imprecise (non-Gaia) instrument is not capped below 3x its errors
-    mu, sd, lo, hi = stats(sigma_prior(["LOW"], [fill(200.0, 30)]; label = "LOW"))
+    scale, lo, hi = stats(sigma_prior(["LOW"], [fill(200.0, 30)]; label = "LOW"))
     @test lo == 0.0 && hi >= 3 * 200.0
-    @test mu > 5.0 && sd > 5.0
+    @test scale == 200.0
+    @test g.dist.scale == 500.0
 
     # A capped jitter biases the fit: 400 m/s of real scatter on top of 100 m/s errors.
     # The best jitter within the old cap is the cap itself and the likelihood

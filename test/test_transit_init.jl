@@ -81,15 +81,25 @@ end
         tref = tg.params.config.parametrization.t_ref_c
         rng = MersenneTwister(7)
         errs = Float64[]
+        jitters = Float64[]
+        jpos = findfirst(==("jitter_CoRoT"), tg.params.layout.unfrozen_names)
+        @test jpos !== nothing
+        @test pri[jpos].dist isa Nereus.HalfCauchy
+        scale = median(tg.data.flux_err)
+        @test pri[jpos].dist.scale ≈ scale
         for _ in 1:200
             x = Nereus._draw_from_prior(tg, rng)
+            jitter = x[jpos]
             Nereus._transit_init_draw!(x, plan, pri, rng)
+            @test x[jpos] === jitter
+            push!(jitters, jitter)
             P = x[p.pos_P]; phic = x[p.pos_t]
             lo, hi = Nereus.bounds(pri[p.pos_t])
             @test lo <= phic <= hi
             push!(errs, _ti_tc_err(P, Nereus.phic_to_tc(phic, P, tref)))
         end
         @test maximum(errs) < _TI_DUR / 2
+        @test 0.5 * scale < median(jitters) < 2 * scale
         # Prior draws, for contrast: most miss the transit entirely.
         rng = MersenneTwister(7)
         miss = count(1:200) do _
@@ -130,10 +140,13 @@ end
         Tc = [Nereus.phic_to_tc(phic[i], P[i], tref) for i in eachindex(P)]
         e = [_ti_tc_err(P[i], Tc[i]) for i in eachindex(P)]
         baseline_e = [_ti_baseline_err(P[i], Tc[i]) for i in eachindex(P)]
-        # The sampler fits a physical limb-darkened model to noisy boxes.
-        # Check that its ephemerides stay inside every observed transit,
-        # rather than imposing the BLS initializer's point-period accuracy.
+        # The physical transit fit stays inside every observed transit.
         @test quantile(baseline_e, 0.95) < _TI_DUR / 2
+        # Period uncertainty stays below one observing cadence of accumulated
+        # timing error across the full baseline.
+        cadence = median(diff(tg.data.t_phot))
+        baseline = last(tg.data.t_phot) - first(tg.data.t_phot)
+        @test quantile(abs.(P .- _TI_P), 0.95) * baseline / _TI_P < cadence
         @test quantile(e, 0.95) < _TI_DUR / 2
     end
 end

@@ -56,6 +56,12 @@ using Random, Statistics
         # private offset and jitter per night, which is why they are instruments
         @test "gamma_CORALIE" in p.layout.names && "gamma_HARPS" in p.layout.names
         @test "sigma_CORALIE" in p.layout.names && "sigma_HARPS" in p.layout.names
+        for (idx, name) in enumerate(names)
+            pr = p.config.priors["sigma_$name"]
+            @test pr.dist isa Nereus.HalfCauchy
+            @test pr.dist.scale == median(d.rv_err[d.rv_inst .== idx])
+            @test pr.hi == 10^3.5
+        end
         rng = MersenneTwister(1)
         dup = [mk("A", Tc, 5, 1.0, rng), mk("A", Tc + P, 5, 1.0, rng)]
         @test_throws ArgumentError obliquity_data(dup)

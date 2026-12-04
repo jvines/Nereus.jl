@@ -1989,6 +1989,7 @@ const _PRIOR_TYPES = Dict{Symbol, Any}(
     :truncnorm      => _truncnorm_from_args,
     :loguniform     => LogUniformPrior,
     :modjeffreys    => ModJeffreysPrior,
+    :halfcauchy     => HalfCauchyPrior,
     :fixed          => FixedPrior,
     :sine           => SinePrior,
     :beta           => BetaPrior,

@@ -28,11 +28,41 @@ function _floor_params(data, noise)
 end
 
 # Same value up to the workspace kernel's angle-difference sine; -Inf alike.
-# The kernels agree to ≲ 1e-12; log L inherits that times the conditioning of
-# Σ, which over raw prior draws (λe ~ 10³ d on a 300 d baseline, tiny
-# jitters) reaches 1e-9 relative. A wrong identity would be O(1).
 _floor_close(a, b; rtol = 1e-6) = a === b ||
     (isfinite(a) && isfinite(b) && abs(a - b) <= rtol * max(1.0, abs(a)))
+
+function _floor_prior_close(a, b, theta, data)
+    _floor_close(a, b) && return true
+    (isfinite(a) && isfinite(b)) || return false
+
+    # A tiny half-Cauchy jitter draw in a channel without formal errors
+    # produced κ₂(Σ) ≈ 2.35e11, amplifying Float64 roundoff to a few ppm
+    # in log L. The PSD, unit-diagonal kernel has λmax(K) ≤ tr(K) = n.
+    # Adding the white diagonal bounds λmin(Σ) below by its smallest
+    # entry and λmax(Σ) above by n*amp² plus its largest entry.
+    models = theta.params.config.noise_models
+    slots = theta.params.layout.name_to_idx
+    κ_bound = 1.0
+    for (i, model) in enumerate(models)
+        model isa IndicatorFloor || continue
+        Nereus.is_noise_model_active(theta, i) || continue
+        for ch in model.channels
+            Nereus._floor_channel_covered(theta, models, ch) && continue
+            name = String(ch)
+            haskey(data.indicators, name) || continue
+            n = length(data.indicators[name])
+            amp = theta.values[slots["ind_floor_$(ch)_amp"]]
+            jit = theta.values[slots["ind_floor_$(ch)_jit"]]
+            errs = get(data.indicator_errs, name, nothing)
+            min_err, max_err = errs === nothing ? (0.0, 0.0) : extrema(errs)
+            min_white = min_err^2 + jit^2
+            max_white = max_err^2 + jit^2
+            κ_bound = max(κ_bound, (n * amp^2 + max_white) / min_white)
+        end
+        break
+    end
+    return _floor_close(a, b; rtol = clamp(eps(Float64) * κ_bound, 1e-6, 1e-3))
+end
 
 _ws(p, d) = PTWorkspace(p, p.config.max_kplanet, length(p.config.noise_models);
                         n_obs = length(d.t_rv))
@@ -73,11 +103,12 @@ _floor_ws_alloc(th, d, ws) = @allocated indicator_floor_log_likelihood(th, d, ws
             _set!(th, p, x)
             a = indicator_floor_log_likelihood(th, d)
             b = indicator_floor_log_likelihood(th, d, ws)
-            @test _floor_close(a, b)
+            @test _floor_prior_close(a, b, th, d)
             isfinite(a) && (nfin += 1)
             @test Nereus._rv_log_likelihood_core(th, d) ===
                   Nereus._rv_log_likelihood_core(th, d, ws)
-            @test _floor_close(rv_log_likelihood(th, d), rv_log_likelihood(th, d, ws))
+            @test _floor_prior_close(rv_log_likelihood(th, d),
+                                     rv_log_likelihood(th, d, ws), th, d)
         end
         @test nfin > 50
     end

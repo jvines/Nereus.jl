@@ -79,7 +79,8 @@ end
     @test occursin("head", why)
 end
 
-# A small RV target for the end-to-end checks.
+# A fixed RV target for evidence-selection and mixing regressions. Set its
+# jitter prior explicitly so its short-chain convergence is reproducible.
 function _ee_rv(; P = NormalPrior(4.16, 0.05, 4.0, 4.3))
     rng = MersenneTwister(7)
     t0 = sort(rand(rng, 40) .* 30.0)
@@ -88,7 +89,8 @@ function _ee_rv(; P = NormalPrior(4.16, 0.05, 4.0, 4.3))
     data = Data(; t_rv = t, rv = rv, rv_err = fill(1.5, 40))
     params = Params(max_kplanet = 1, planet_modes = [RV_ONLY],
                     instruments = InstrumentConfig(rv = ["X"]), data = data, M_s = 1.0,
-                    priors = Dict{String,PriorSpec}("P_k1" => P))
+                    priors = Dict{String,PriorSpec}("P_k1" => P,
+                        "sigma_X" => NormalPrior(5.0, 5.0, 0.0, 50.0)))
     return NereusTarget(params, data; unconstrained = false), data
 end
 

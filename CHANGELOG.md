@@ -20,6 +20,16 @@ git history (`git log --first-parent develop`).
   figures and NetCDF arrays support `RVAS` and `AS_ONLY`; the latter needs no RV data.
   These are prior-dependent posterior credible limits, not a companion-detection claim.
 
+### Added (priors)
+
+- **Half-Cauchy jitter priors.** `HalfCauchyPrior(scale[, upper])` is normalised
+  on `[0, upper]` and supports sampling, gradients, packed evaluation, saved
+  prior metadata, and config names `halfcauchy`, `HalfCauchyPrior`, and
+  `half_cauchy`. Additive jitter defaults in `Params` and job configs use the data set's median formal
+  uncertainty as their scale and retain their upper bounds. Prior-drawn
+  walkers start with median jitter near that scale; explicit priors override
+  the defaults. This changes jitter prior densities and therefore evidences.
+
 ### Fixed (astrometry)
 
 - **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute

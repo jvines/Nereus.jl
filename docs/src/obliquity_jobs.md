@@ -88,14 +88,14 @@ summarised.
 | `K_k1` | N(μ, σ) truncated at 0 | with velocities |
 | `sesinw_k1`, `secosw_k1` | fixed at 0 | `ecc = "free"` samples them |
 | `gamma_<tag>` | U(μ_n ± s) | μ_n the night's mean RV; s the Nereus γ rule: max(3 × largest per-night MAD, 3 × the night's std, 100 m/s) |
-| `sigma_<tag>` | logU(0.1, 3162) m/s | |
+| `sigma_<tag>` | HalfCauchy(median formal RV error, 3162) m/s | |
 | `gp_log_S0_<tag>` | U(ln 1e-2, ln 1e12) | |
 | `gp_log_Q_<tag>` | U(ln 0.2, ln 100) | |
 | `gp_log_omega0_<tag>` | U(ln 0.2, ln 60) | rad/day |
 | `tomo_alpha_<tag>` | U(0, 20) | in units of the naive shadow |
 | `tomo_sigma_line_<tag>` | U(2, 25) km/s | |
 | `tomo_ell_v_<tag>` | logU(1, 60) km/s | |
-| `tomo_jit_<tag>` | logU(1e-6, 1) | maps in unit line depth* |
+| `tomo_jit_<tag>` | HalfCauchy(1e-3, 1) | maps in unit line depth*; scale = upper / 1000 |
 | `matern_sigma_tomo_<tag>` | logU(1e-6, 1) | the Kronecker amplitude A* |
 | `matern_rho_tomo_<tag>` | logU(0.05/24, 12/24) d | 0.05–12 h |
 | `u1_spec`, `u2_spec` | fixed at `limb_darkening` | |

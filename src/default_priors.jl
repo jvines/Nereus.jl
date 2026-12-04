@@ -86,30 +86,23 @@ _inst_rv_errors(data, idxs) =
     isempty(data.rv_err) ? Float64[] :
     Float64[e for (e, i) in zip(data.rv_err, data.rv_inst) if i in idxs]
 
+# A missing data set uses the channel's nominal formal-error scale. Ignore
+# non-finite or non-positive entries when only a subset of errors is reported.
+function _jitter_scale(errs, fallback::Real)
+    valid = filter(e -> isfinite(e) && e > 0, errs)
+    return isempty(valid) ? Float64(fallback) : Float64(median(valid))
+end
+
 """
     _default_rv_jitter_prior(label, errs) -> PriorSpec
 
-Default prior of an RV jitter `sigma_<label>`, `errs` being that instrument's
-reported errors (m/s).
-
-- Gaia RVS (`_is_gaia_rvs_name`): `LogUniform(0.1, 2e4)` m/s. Its epochs carry
-  errors of 0.3-1 km/s and can need km/s of jitter; a cap in tens of m/s makes
-  the jitter of every precise instrument absorb the RVS scatter instead (HIP 57468:
-  36 RVS epochs at 1.47 km/s rms, every other jitter pushed to 600-1200 m/s).
-- Everything else: Vines+ 2023 Table 7, `N(5, 5^2)` truncated to (0, 50] m/s,
-  scaled up when the instrument is not precise. With `m` the median reported error,
-  the prior is `N(5f, (5f)^2)` on (0, 50f] with `f = max(1, 3m/50)`: the cap is
-  `max(50 m/s, 3m)`, so an instrument whose errors exceed ~17 m/s is never capped
-  below three times its own errors, and one at or below it (every spectrograph
-  with a precise pipeline) gets exactly `N(5, 5^2)` on (0, 50]. The truncated
-  normal keeps the paper's reasoning: the old ModJeffreys prior peaked near 0
-  and added mass to noise-eats-signal modes.
+Half-Cauchy RV jitter (m/s), scaled by the instrument's median formal error.
+The upper bound is 2e4 m/s for Gaia RVS, otherwise max(50 m/s, 3 × scale).
 """
 function _default_rv_jitter_prior(label::AbstractString, errs::AbstractVector{<:Real})
-    _is_gaia_rvs_name(label) && return LogUniformPrior(0.1, 2.0e4)
-    m = isempty(errs) ? 0.0 : median(errs)
-    f = max(1.0, 3 * m / 50.0)
-    return NormalPrior(5.0 * f, 5.0 * f, 0.0, 50.0 * f)
+    scale = _jitter_scale(errs, 5.0)
+    upper = _is_gaia_rvs_name(label) ? 2.0e4 : max(50.0, 3 * scale)
+    return HalfCauchyPrior(scale, upper)
 end
 
 """
@@ -337,21 +330,8 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
     end
 
     # --- Relative-astrometry instrumental (sharing-aware) ---
-    # Additive jitter in mas, per imager. Scaled off the REPORTED errors,
-    # because "mas" means something different for a speckle camera and for
-    # an extreme-AO integral-field spectrograph, and a fixed prior in mas
-    # would be informative for one and vacuous for the other.
-    #
-    # ModJeffreys with the knee at the median reported error: flat below it
-    # (the region where "the quoted errors are already right" lives, and it
-    # gets real prior mass, including zero), Jeffreys above (scale-free for
-    # a genuinely underestimated budget). The cap at 10x the median error
-    # stops the jitter from eating a companion signal wholesale.
-    # Driven by the NAME LIST, not by the data: `_build_layout` allocates a
-    # slot for every configured imager unconditionally, so a prior must exist
-    # for every one of them or the layout has an unpriored parameter. The
-    # reported errors only set the SCALE, and fall back to 1 mas when there
-    # are none to look at.
+    # Jitter in mas: median formal error, with the existing 10× cap.
+    # Configured instruments without data use a 1 mas scale.
     for (label, idxs) in _instrument_groups(instruments.as_names,
                                              get(sh, :as_jitter, nothing))
         errs = Float64[]
@@ -363,41 +343,22 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
                 append!(errs, relast.dec_err[mask])
             end
         end
-        knee = isempty(errs) ? 1.0 : max(median(errs), 1e-3)
-        dic["sigma_as_$label"] = ModJeffreysPrior(knee, 10 * knee)
+        knee = _jitter_scale(errs, 1.0)
+        dic["sigma_as_$label"] = HalfCauchyPrior(knee, 10 * max(knee, 1e-3))
     end
 
     # --- Intermediate-astrometry jitter (per instrument, opt-in) ---
-    # The same prior as `sigma_as_*` and for the same reason: "mas" is not a
-    # scale. A Gaia DR4 per-CCD abscissa error is ~0.05-0.2 mas and a
-    # Hipparcos one ~1-5 mas, so a fixed prior in mas would be informative for
-    # one mission and vacuous for the other. Knee at the instrument's median
-    # reported error: flat below it, where "the quoted errors are right" lives
-    # (zero included -- a jitter at zero is a result, not a failure), Jeffreys
-    # above it for a genuinely underestimated budget. The cap at 10x the median
-    # error is well above the excess seen in real DR4 data: HD 114762 wants
-    # 2.9x (0.36 mas) with its outlier transits left in, 0.5x once they are
-    # clipped. The cap does NOT stop a jitter from absorbing a reflex: a jitter
-    # of order the reflex amplitude is a second, noise-instead-of-orbit mode,
-    # and on HD 114762 RV + DR4 (1.9 mas reflex) pt_emcee's prior-drawn walkers
-    # settled in it, Δln p = 500-970 below the orbit, with a 5x cap as with 10x.
-    # What keeps them out is in the samplers, not here: the PT ensembles hold
-    # every `sigma_iad_*` at 0 for at least half of burn-in (`burnin_hold`,
-    # src/samplers/burnin_hold.jl). Override through `priors` like any other.
+    # Hipparcos and Gaia epoch astrometry use their own median abscissa error
+    # in mas, with the existing 10× cap. Zero is in the support.
     for (m, label) in enumerate(instruments.iad_names)
         isempty(label) && continue
         errs = (data.iad !== nothing && m <= n_iad_inst(data.iad)) ?
                data.iad.abscissa_err[data.iad.inst .== m] : Float64[]
-        knee = isempty(errs) ? 1.0 : max(median(errs), 1e-3)
-        dic["sigma_iad_$label"] = ModJeffreysPrior(knee, 10 * knee)
+        knee = _jitter_scale(errs, 1.0)
+        dic["sigma_iad_$label"] = HalfCauchyPrior(knee, 10 * max(knee, 1e-3))
     end
 
-    # --- Transit-time jitter (per planet, opt-in) ---
-    # Log-uniform, as a jitter whose scale is unknown over decades. From
-    # 1e-3 x the median quoted error, where the jitter is negligible against
-    # every point, up to 10 x the larger of that median and the RMS of the
-    # times about their least-squares ephemeris: an excess scatter beyond ten
-    # times the one the data show is not a jitter. Days, as tc_err.
+    # --- Transit-time jitter (per planet, opt-in; days) ---
     for k in config.tt_jitter
         dic["sigma_tt_k$k"] = _tt_jitter_prior(tt_sets, k)
     end
@@ -407,13 +368,10 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
                                           get(sh, :pm_offset, nothing))
         dic["offset_$label"] = NormalPrior(0.0, 0.005, -1.0, 1.0)
     end
-    for (label, _) in _instrument_groups(instruments.pm_names,
-                                          get(sh, :pm_jitter, nothing))
-        # Photometry jitter is in FLUX units (around 1.0), not m/s.
-        # Typical TESS / Kepler post-detrending scatter ~ 1e-4 to 1e-2.
-        # ModJeffreys with knee at 1e-4 transitions from ~uniform below
-        # to Jeffreys above; upper bound 1e-1 catches the noisy stars.
-        dic["jitter_$label"] = ModJeffreysPrior(1e-4, 1e-1)
+    for (label, idxs) in _instrument_groups(instruments.pm_names,
+                                             get(sh, :pm_jitter, nothing))
+        errs = Float64[e for (e, i) in zip(data.flux_err, data.phot_inst) if i in idxs]
+        dic["jitter_$label"] = HalfCauchyPrior(_jitter_scale(errs, 1e-4), 1e-1)
     end
     # Third-light dilution D = L_diluting / L_total (per photometric band).
     # Default 0 (no third light) for a normal fit. When the system has an
@@ -522,8 +480,8 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
     #
     # tomo_jit is the white term σ_n of Σ_n = K_t ⊗ K_v + σ_n² I, in the map's
     # own units (unit line depth for `tomogram_residuals`' default
-    # normalisation). Log-uniform from 1e-6 to 1 -- or to ten times the map's
-    # scatter for a map that is not in line-depth units (scatter ≥ 1).
+    # normalisation). Maps carry no formal errors: use 1/1000 of the existing
+    # cap as the scale (1, or ten times the scatter outside line-depth units).
     obl = config.obliquity
     tomo_nights = data === nothing ? TomoNight[] : data.tomo
     obl.shared_alpha && !isempty(tomo_nights) &&
@@ -533,7 +491,8 @@ function default_priors(config::ParamsConfig, data::Data; gaia_plx = nothing)
         dic["tomo_sigma_line_$(nt.tag)"] = UniformPrior(2.0, 25.0)   # km/s
         # Velocity correlation length: at least a CCF bin, at most the line.
         dic["tomo_ell_v_$(nt.tag)"]      = LogUniformPrior(0.5, 60.0)  # km/s
-        dic["tomo_jit_$(nt.tag)"]        = LogUniformPrior(1e-6, _tomo_scale_hi(nt))
+        upper = _tomo_scale_hi(nt)
+        dic["tomo_jit_$(nt.tag)"] = HalfCauchyPrior(upper / 1000, upper)
     end
     # CCF line components, per set (src/ccf_data.jl).
     if data !== nothing
@@ -731,11 +690,12 @@ end
 
 function _default_noise_priors!(dic, m::ActivityJitter,
                                  instruments, data, rv_max, min_cadence)
-    for ins in instruments.rv_names
+    for (idx, ins) in enumerate(instruments.rv_names)
         # Key on indicator too — must match noise_param_names(::ActivityJitter)
         # so the prior lands on the right layout slot when ≥2 jitter models
         # (one per indicator) target the same instrument.
-        dic["jit_base_$(m.indicator)_$(ins)"] = UniformPrior(0.0, 3 * rv_max)
+        errs = data === nothing ? Float64[] : _inst_rv_errors(data, [idx])
+        dic["jit_base_$(m.indicator)_$(ins)"] = HalfCauchyPrior(_jitter_scale(errs, 5.0), 3 * rv_max)
         dic["jit_act_$(m.indicator)_$(ins)"]  = UniformPrior(-50.0, 50.0)
     end
 end
@@ -752,6 +712,10 @@ function _default_noise_priors!(dic, m::IndicatorFloor,
             1.0
         end
     end
+    _chan_error(ch) = begin
+        errs = data === nothing ? Float64[] : get(data.indicator_errs, String(ch), Float64[])
+        _jitter_scale(errs, _chan_scale(ch) / 10)
+    end
     if m.kernel === :qp
         # Quasi-periodic GP floor — SAME kernel-hyperparameter scales as
         # ActivityGP (so the floor's indicator evidence is comparable to
@@ -763,14 +727,14 @@ function _default_noise_priors!(dic, m::IndicatorFloor,
             scale = _chan_scale(ch)
             # GP amplitude (channel units) + a white jitter floor.
             dic["ind_floor_$(ch)_amp"] = LogUniformPrior(0.05 * scale, 20.0 * scale)
-            dic["ind_floor_$(ch)_jit"] = LogUniformPrior(1e-3 * scale, 5.0 * scale)
+            dic["ind_floor_$(ch)_jit"] = HalfCauchyPrior(_chan_error(ch), 5.0 * scale)
         end
         return
     end
     # :white — per-channel white floor σ, scaled by the channel's robust
     # spread (brackets "white scatter at the data's own level").
     for ch in m.channels
-        dic["ind_floor_$(ch)"] = LogUniformPrior(0.05 * _chan_scale(ch), 20.0 * _chan_scale(ch))
+        dic["ind_floor_$(ch)"] = HalfCauchyPrior(_chan_error(ch), 20.0 * _chan_scale(ch))
     end
 end
 
@@ -1087,23 +1051,20 @@ function _default_noise_priors!(dic, m::ActivityGP,
         else
             mad / 10
         end
-        dic["gp_act_jit_$(ch)$s"] = LogUniformPrior(0.05 * med_err,
-                                                     30.0 * med_err)
+        dic["gp_act_jit_$(ch)$s"] = HalfCauchyPrior(med_err, 30.0 * med_err)
     end
 end
 
-# The default prior of planet k's transit-time jitter `sigma_tt_k<k>` (days):
-# log-uniform from 1e-3 x the median tc_err to 10 x max(median tc_err, RMS of
-# the times about their least-squares ephemeris). Without the set (a Params
-# built without data), 1e-6 d to 1 d.
+# Transit-time jitter (days): median used formal error, retaining the cap at
+# 10× max(formal error, ephemeris residual RMS). No-data scale is 1e-3 d.
 function _tt_jitter_prior(sets, k::Int)
     i = findfirst(s -> s.planet == k, sets)
-    (i === nothing || n_tt(sets[i]) == 0) && return LogUniformPrior(1e-6, 1.0)
+    (i === nothing || n_tt(sets[i]) == 0) && return HalfCauchyPrior(1e-3, 1.0)
     s = sets[i]
-    med = median(s.tc_err[s.used])
+    med = _jitter_scale(s.tc_err[s.used], 1e-3)
     fit = _tt_linear_fit(s)
     scatter = fit === nothing ? med : max(med, fit.rms)
-    return LogUniformPrior(1e-3 * med, 10 * scatter)
+    return HalfCauchyPrior(med, 10 * scatter)
 end
 
 # The default period prior of a planet with measured transit times, `(lo, hi)`,
@@ -1157,8 +1118,9 @@ end
 #              the edges pin the level to far better than 5%, and a box much wider
 #              than the posterior leaves walkers drawn from it a long way out;
 #   ccf_scale  Uniform(0.2, 3);
-#   ccf_jit    LogUniform(1e-6 h, h), h = max(1, 10 × the largest CCF scatter)
-#              when normalised, else 10 × that scatter.
+#   ccf_jit    HalfCauchy(median formal pixel error, h), with h = max(1,
+#              10 × largest CCF scatter) when normalised, otherwise 10 × scatter.
+#              No formal errors: scale h/1000. Errors are in normalised units.
 function _default_ccf_priors!(dic, s::CCFSet)
     lo = minimum(first, s.v); hi = maximum(last, s.v)
     span = hi - lo
@@ -1188,7 +1150,10 @@ function _default_ccf_priors!(dic, s::CCFSet)
         startswith(n, "ccf_scale_$(tg)") && (dic[n] = UniformPrior(0.2, 3.0))
         if startswith(n, "ccf_jit_$(tg)")
             h = normalised ? max(1.0, 10scat) : 10scat
-            dic[n] = LogUniformPrior(1e-6h, h)
+            epochs = s.jitter === :shared ? eachindex(s.err) :
+                     findall(i -> n == "ccf_jit_$(tg)_$(s.labels[i])", eachindex(s.err))
+            errs = Float64[e for i in epochs for e in s.err[i]]
+            dic[n] = HalfCauchyPrior(_jitter_scale(errs, h / 1000), h)
         end
     end
     return dic
