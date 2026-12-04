@@ -150,7 +150,7 @@ end
     @test [l.phase for l in L] == [fill("burn", 4); fill("sample", 4)]
     @test [l.final for l in L] == [fill(false, 7); true]
     keys_ = [:time, :step, :n_steps, :n_burnin, :phase, :final, :elapsed_s, :eta_s,
-             :steps_per_s, :n_evals, :acc, :beta1_acc, :swap_acc, :swap_mean,
+             :steps_per_s, :n_evals, :stray_resets, :acc, :beta1_acc, :swap_acc, :swap_mean,
              :swap_min, :swap_worst_pair, :lp_median, :lp_max, :diag_window,
              :rhat_mean, :rhat_max, :rhat_worst, :bulk_ess_mean, :tail_ess_min,
              :tail_ess_worst, :rhat, :bulk_ess, :tail_ess]
