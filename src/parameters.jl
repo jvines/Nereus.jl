@@ -822,15 +822,19 @@ round-trip).
     return theta.values[slot]
 end
 
+"""Shared DR4 along-scan transit jitter (mas), zero without a slot."""
+@inline function dr4_transit_jitter(theta::Theta{T}, ins_idx::Int) where {T<:Real}
+    slots = theta.params.layout.systemic.dr4_transit_jitter
+    1 <= ins_idx <= length(slots) || return zero(T)
+    idx = slots[ins_idx]
+    return idx == 0 ? zero(T) : theta.values[idx]
+end
+
 """
     iad_jitter(theta, ins_idx) -> Real
 
-Additive along-scan jitter (mas) for intermediate-astrometry instrument
-`ins_idx` (`IADData.inst`), added in quadrature to that instrument's abscissa
-errors: `σ_i² → σ_i² + s_m²`.
-
-Exactly `0` for an instrument without a `sigma_iad_<name>` slot -- the default
-for every instrument, see `InstrumentConfig`'s `iad`.
+Additive along-scan CCD jitter (mas) for intermediate-astrometry instrument
+`ins_idx`. Exactly zero for an instrument without a `sigma_iad_<name>` slot.
 """
 @inline function iad_jitter(theta::Theta{T}, ins_idx::Int) where {T<:Real}
     slots = theta.params.layout.systemic.iad_jitter

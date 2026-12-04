@@ -43,6 +43,7 @@ const _DR4REL_RV  = joinpath(_DR4REL_DIR, "EPOCH_PARAMETERS_RVS_SINGLE-Gaia_DR4_
         @test s.source_id == _DR4REL_SID
         @test s.ra0 ≈ 325.4948042941807 && s.dec0 ≈ -17.221523291873478
         iad = s.iad
+        @test iad.dr4 == [true]
         @test 300 < length(iad.t) <= 96 * 9        # used AL CCD transits (<= 9 AF CCDs each)
         @test all(isfinite, iad.t) && all(isfinite, iad.abscissa)
         @test all(isfinite, iad.psi) && all(isfinite, iad.parallax_factor)

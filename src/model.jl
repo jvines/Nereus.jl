@@ -1299,6 +1299,7 @@ struct SystemicIndices
                             # EMPTY unless the user opts an instrument in; while
                             # it is empty `iad_log_likelihood` takes the cached-
                             # weight path and its numbers are unchanged.
+    dr4_transit_jitter::Vector{Int} # DR4 shared-transit jitter, 0 for other missions
     rho_s::Int      # 0 if not used
     dvdt::Int       # 0 if not used (linear RV trend)
     d2vdt2::Int     # 0 if not used (quadratic RV trend)
@@ -1647,6 +1648,29 @@ struct ParamsConfig
     # for a slot without single-lined astrometry. `default_companion_light`
     # when not given.
     companion_light::Vector{CompanionLight}
+    dr4_transit_jitter::Bool
+end
+
+# Positional configuration from before the opt-in DR4 transit noise model.
+ParamsConfig(max_kplanet, parametrization, planet_modes, instruments, priors,
+             trend_order, phot_trend_order, noise_models, stability, M_s, R_s,
+             external_priors, sharing, ttv_n_transits, ttv_backend,
+             obliquity::ObliquityConfig, tt_jitter::AbstractVector{<:Integer},
+             ttv_epochs::AbstractDict, phot_trend_orders::AbstractDict,
+             companion_light::Vector{CompanionLight}) =
+    ParamsConfig(max_kplanet, parametrization, planet_modes, instruments, priors,
+                 trend_order, phot_trend_order, noise_models, stability, M_s, R_s,
+                 external_priors, sharing, ttv_n_transits, ttv_backend, obliquity,
+                 Vector{Int}(tt_jitter), Dict{Int, Vector{Int}}(ttv_epochs),
+                 Dict{String, Int}(phot_trend_orders), companion_light, false)
+
+# A single IAD data set has the short public name. Merged missions retain one
+# slot per DR4 instrument, even when its white CCD jitter is disabled.
+function _dr4_transit_name(config::ParamsConfig, m::Int, n_inst::Int)
+    n_inst == 1 && return "sigma_dr4_transit"
+    labels = config.instruments.iad_names
+    label = m <= length(labels) && !isempty(labels[m]) ? labels[m] : "IAD$m"
+    return "sigma_dr4_transit_$label"
 end
 
 """
@@ -1905,7 +1929,7 @@ function jitter_names(params::Params)
     L = params.layout
     S = L.systemic
     out = Set{String}(L.names[i] for i in vcat(S.rv_sigma, S.pm_jitter, S.as_jitter,
-                                                S.iad_jitter, S.tt_jitter,
+                                                S.iad_jitter, S.dr4_transit_jitter, S.tt_jitter,
                                                 (ix.jit for ix in S.ccf)...)
                       if i > 0)
     for n in L.names
@@ -2291,6 +2315,17 @@ function _build_layout(config::ParamsConfig; data::Union{Data, Nothing}=nothing)
         end
     end
 
+    dr4_transit_jitter = Int[]
+    if config.dr4_transit_jitter && data !== nothing && data.iad !== nothing
+        ni = n_iad_inst(data.iad)
+        dr4_transit_jitter = zeros(Int, ni)
+        for m in 1:ni
+            data.iad.dr4[m] || continue
+            push!(names, _dr4_transit_name(config, m, ni))
+            dr4_transit_jitter[m] = length(names)
+        end
+    end
+
     # Measured transit times: each set's planet must exist and must be one whose
     # model predicts mid-transit times -- a transiting one, with :PM. An RV-only
     # (or RV+AS, SB2) planet has no transit in the model, so nothing to compare
@@ -2590,7 +2625,7 @@ function _build_layout(config::ParamsConfig; data::Union{Data, Nothing}=nothing)
 
     systemic = SystemicIndices(rv_gamma, rv_sigma,
                                pm_offset, pm_jitter, pm_dilution, pm_trend,
-                               ld_q1, ld_q2, as_jitter, iad_jitter,
+                               ld_q1, ld_q2, as_jitter, iad_jitter, dr4_transit_jitter,
                                rho_s_idx, dvdt_idx, d2vdt2_idx,
                                plx_idx, m_pri_idx, v_sin_i_star_idx, i_star_idx,
                                gd_beta_idx,

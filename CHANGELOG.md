@@ -21,6 +21,14 @@ git history (`git log --first-parent develop`).
   the photocentre model uses), with error bars and connectors to the model at
   each epoch. The legend names each instrument, or uses "Relative astrometry"
   for unnamed rows. Figures without relative astrometry are unchanged.
+- **Correlated Gaia DR4 transit jitter**, opt-in with
+  `model.dr4_transit_jitter = true`. One additional noise scale per DR4 data
+  set describes the along-scan calibration offset shared by a transit's CCDs.
+  The exact block Gaussian and catalogue marginalization use rank-one
+  identities, with a half-Cauchy prior at the median formal error. Residual
+  plots, transit normal points, PPC χ², summaries and checkpoints use the
+  correlated model. The default remains disabled; its parameter vector and
+  likelihood, and the enabled likelihood at zero shared jitter, are unchanged.
 - **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,
   derived outputs and photocentre handling while contributing exactly zero to the RV and
   transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an outer companion from absolute

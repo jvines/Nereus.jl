@@ -342,6 +342,7 @@ rather than a single number trusted.
     //   "ms" | "dark" | {"beta": 0.02} | {"dG": 4.3} | {"beta": "free"} | {"dG": "free"}
     //   | {"mode": "ms", "min_mass": 0.08}
     "companion_light": "ms",
+    "dr4_transit_jitter": false,           // opt-in shared along-scan offset per DR4 FoV transit (mas)
     // sharing: instruments (series) that share ONE parameter. See "Shared parameters" below.
     "sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022"]] },
 
@@ -687,7 +688,7 @@ fit (a linear or TTV ephemeris from published mid-times).
   Two keys per block. `"jitter"` (default `true`) gives each IAD instrument
   its own `sigma_iad_<name>` along-scan jitter (mas, added in
   quadrature to that instrument's abscissa errors; default prior
-  half-Cauchy with scale equal to the median reported error, capped at 10×);
+  half-Cauchy with scale equal to the median reported error, capped at 1000×);
   `"jitter": false` opts that instrument out. `"clip_outliers"` (opt-in,
   off by default): `true` (or a number of σ, default 5) drops the CCD abscissae
   that disagree with the other CCDs of their own field-of-view transit
@@ -1017,6 +1018,50 @@ absolute-astrometry reflex by `(B − β)/B`. The RV is the primary's and the
 - A checkpoint written before this option resumes only if every slot is
   `"dark"` or has no single-lined astrometry: `"ms"` changes the model.
 
+### Correlated Gaia DR4 transit jitter (`model.dr4_transit_jitter`)
+
+Set `"dr4_transit_jitter": true` in `model` to fit a shared along-scan
+calibration offset for each Gaia field-of-view transit. The offset is
+integrated out exactly; one additional standard deviation is sampled per
+DR4 data set, in mas. For one IAD instrument its parameter is
+`sigma_dr4_transit`; with merged instruments it is
+`sigma_dr4_transit_<instrument>` (or `sigma_dr4_transit_IAD<index>` when
+that instrument has no white-jitter name). Each transit has covariance
+
+```text
+C = diag(abscissa_err² + sigma_iad_<instrument>²) + sigma_dr4_transit² · 1 1ᵀ
+```
+
+The existing `sigma_iad_<instrument>` remains independent per-CCD noise;
+`jitter: false` disables that white term while allowing the shared term.
+The block likelihood and catalogue-solution marginalization use
+Sherman–Morrison and the matrix determinant lemma, without dense CCD
+covariance matrices. Transits are exactly the groups used by `bin_transits`:
+contiguous epoch groups within one instrument, with agreeing scan angles.
+Singletons work as one-measurement blocks. Hipparcos receives no new parameter.
+
+The default prior is `HalfCauchyPrior(knee, 1000*knee)`, where `knee` is the
+DR4 data set's median formal abscissa error. A `priors` entry with the
+parameter's name overrides it. Prior-initialized ensemble walkers start
+within `exp(±0.1)` of the half-Cauchy scale, keeping a small spread across
+walkers. Other prior families and explicit starts retain their usual behavior.
+
+Gaia epoch loaders mark DR4 provenance automatically. For manually constructed
+epoch data use `IADData(..., dr4 = true)` (a per-instrument boolean vector
+for merged data), or `data.iad.values.dr4: true` for inline job data.
+Merging, clipping, selecting an instrument and `bin_transits` preserve it.
+Use unbinned CCDs to distinguish white CCD noise from shared transit noise;
+on already binned singletons only their combined variance is identifiable.
+
+Residual error bars include the marginal CCD variance; displayed normal
+points and residual/PPC χ² use the block covariance. `summary.json` includes
+a `dr4_transit_jitter` block with the enabled flag, parameter names, counts,
+prior scales and values at the plotted posterior draw. Fitted posterior
+summaries also carry these parameters in mas. Checkpoints fingerprint the
+enabled model and DR4 instrument mask. The default is `false`: parameter
+layout, likelihood arithmetic and checkpoint fingerprints are unchanged.
+At exactly zero shared jitter the enabled likelihood takes the original path.
+
 ### Default jitter priors
 
 Every additive jitter uses `HalfCauchyPrior(scale, upper)`, with its mode at
@@ -1030,6 +1075,7 @@ while the half-Cauchy shape concentrates walker starts near zero:
 | RV `sigma_<inst>` | median `rv_err` (m/s) | `2e4` for every series, including Gaia RVS |
 | Relative astrometry `sigma_as_<inst>` | median RA/Dec error (mas) | `1000·scale` |
 | Hipparcos / Gaia DR4 `sigma_iad_<inst>` | median abscissa error (mas) | `1000·scale` |
+| Gaia DR4 shared `sigma_dr4_transit[_<inst>]` (opt-in) | median abscissa error (mas) | `1000·scale` |
 | Photometry `jitter_<inst>` | median `flux_err` | `0.1` |
 | Transit timing `sigma_tt_k<k>` | median used `tc_err` (days) | `10·max(scale, ephemeris RMS)` |
 | CCF `ccf_jit_<tag>[_<epoch>]` | median normalized pixel error, per epoch or pooled when shared | existing cap: max(1, 10·scatter) when normalized, else 10·scatter |

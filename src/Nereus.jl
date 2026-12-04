@@ -264,7 +264,7 @@ export
     planet_inc, planet_Omega, astrom_plx, astrom_M_pri,
     system_vsini, system_f_light,
     n_p, set_n_p!, planet_indices, is_noise_model_active,
-    rv_gamma, rv_sigma, rv_dvdt, rv_d2vdt2, as_jitter, iad_jitter,
+    rv_gamma, rv_sigma, rv_dvdt, rv_d2vdt2, as_jitter, iad_jitter, dr4_transit_jitter,
     pm_offset, pm_jitter, pm_dilution,
     rho_s,
     log_prior,

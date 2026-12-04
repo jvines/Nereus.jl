@@ -62,6 +62,8 @@ const TEST_UNITS = [
     (name = "astrometry/test_hip_epoch_models.jl", seconds = 43, files = ["astrometry/test_hip_epoch_models.jl"]),
     (name = "astrometry/test_iad_marginalised_residuals.jl", seconds = 2, files = ["astrometry/test_iad_marginalised_residuals.jl"]),
     (name = "astrometry/test_iad_jitter.jl", seconds = 29, files = ["astrometry/test_iad_jitter.jl"]),
+    # Runtime estimated; includes a small deterministic synthetic MAP fit.
+    (name = "astrometry/test_dr4_transit_jitter.jl", seconds = 15, files = ["astrometry/test_dr4_transit_jitter.jl"]),
     (name = "astrometry/test_iad_transit_binning.jl", seconds = 5, files = ["astrometry/test_iad_transit_binning.jl"]),
     (name = "epoch astrometry orbit + trans-dim plot draws (shares a fixture)", seconds = 157, files = ["astrometry/test_epoch_astrometry_orbit.jl", "test_transdim_plot_draws.jl"]),
     (name = "astrometry/test_angle_axis_units.jl", seconds = 104, files = ["astrometry/test_angle_axis_units.jl"]),

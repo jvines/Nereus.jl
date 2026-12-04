@@ -38,11 +38,13 @@ function run_fingerprint(params::Params, data::Data; settings...)
                  (!has_rv(params.config.planet_modes[k]) || n_rv(data) == 0),
             eachindex(params.layout.planet_blocks)) ?
         (; astrom_bound_orbits = 1) : (;)
+    dr4_noise = params.config.dr4_transit_jitter ?
+        (; dr4_transit_instruments = data.iad === nothing ? Bool[] : copy(data.iad.dr4)) : (;)
     return (; names = copy(params.layout.unfrozen_names),
               priors = content_hash(params.config.priors),
               model = content_hash(params.config), data = content_hash(data),
               informed_birth = (GP_INFORMED_BIRTH[], AD_INFORMED_BIRTH[]),
-              density_chart_key(params)..., astrom_domain..., settings...)
+              density_chart_key(params)..., astrom_domain..., dr4_noise..., settings...)
 end
 
 """
@@ -114,6 +116,7 @@ end
 # same model). Anything else is hashed as usual.
 _hash_skip(x, f::Symbol) = false
 _hash_skip(x::ParamsConfig, f::Symbol) =
+    (f === :dr4_transit_jitter && !x.dr4_transit_jitter) ||
     (f === :obliquity && is_default_obliquity(x.obliquity)) ||
     (f === :tt_jitter && isempty(x.tt_jitter)) ||
     (f === :ttv_epochs && isempty(x.ttv_epochs)) ||
@@ -136,6 +139,9 @@ _hash_skip(x::Data, f::Symbol) = (f === :hip_scans && x.hip_scans === nothing) |
                                  (f === :ccf && isempty(x.ccf)) ||
                                  f === :t_phot_sorted
 _hash_skip(x::RelAstromData, f::Symbol) = f === :instrument && all(isempty, x.instrument)
+# Provenance changes the likelihood only with the opt-in model. In that case
+# run_fingerprint carries it explicitly; otherwise old data hashes are retained.
+_hash_skip(x::IADData, f::Symbol) = f === :dr4
 # CCF options added after 0.9.6, at the values that reproduce its model: no γ
 # trend (and then no use for its reference time), independent widths and
 # pixels.

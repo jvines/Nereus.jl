@@ -518,7 +518,7 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
                 all(valid) && break
                 for j in 1:n_walkers
                     valid[j] && continue
-                    x_bounded = _draw_from_prior(target, rng)
+                    x_bounded = _draw_from_prior(target, rng; transit_jitter_start = true)
                     if has_transform
                         x[:, j] = transform_forward(x_bounded, target.transform)
                     else
@@ -535,7 +535,7 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
             # mode even when no prior-drawn walker of this chain finds it.
             if n_scouts > 0
                 uf = layout.unfrozen_idx
-                draw!(th, r) = (th.values[uf] .= _draw_from_prior(target, r); th)
+                draw!(th, r) = (th.values[uf] .= _draw_from_prior(target, r; transit_jitter_start = true); th)
                 surv = _scout_survivors(Theta{Float64}(params), target.data, rng,
                                         _prior_widths(layout); draw!, n_scouts)
                 k = min(length(surv), n_walkers ÷ 2)
