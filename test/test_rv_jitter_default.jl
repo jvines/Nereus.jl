@@ -1,4 +1,4 @@
-# RV jitter scales follow each instrument's formal errors; existing caps remain.
+# RV jitter scales follow each instrument's formal errors, with a broad cap.
 
 using Nereus, Test, Distributions, Random, Statistics, MCMCChains
 
@@ -29,15 +29,29 @@ using Nereus, Test, Distributions, Random, Statistics, MCMCChains
     @test bounds(sigma_prior(["HARPS", "Gaia"], errs; label = "Gaia")) == (0.0, 2.0e4)
 
     # Each scale is the median formal error, next to a Gaia series or alone.
-    @test stats(sigma_prior(names, errs; label = "HARPS")) == (1.0, 0.0, 50.0)
-    @test stats(sigma_prior(["HARPS"], [fill(3.0, 30)]; label = "HARPS")) == (3.0, 0.0, 50.0)
-    @test stats(sigma_prior(["X"], [fill(16.0, 30)]; label = "X")) == (16.0, 0.0, 50.0)
+    @test stats(sigma_prior(names, errs; label = "HARPS")) == (1.0, 0.0, 2.0e4)
+    @test stats(sigma_prior(["HARPS"], [fill(3.0, 30)]; label = "HARPS")) == (3.0, 0.0, 2.0e4)
+    @test stats(sigma_prior(["X"], [fill(16.0, 30)]; label = "X")) == (16.0, 0.0, 2.0e4)
 
-    # an imprecise (non-Gaia) instrument is not capped below 3x its errors
+    # The same cap applies to imprecise instruments and unmodelled companions.
     scale, lo, hi = stats(sigma_prior(["LOW"], [fill(200.0, 30)]; label = "LOW"))
-    @test lo == 0.0 && hi >= 3 * 200.0
+    @test lo == 0.0 && hi == 2.0e4
     @test scale == 200.0
     @test g.dist.scale == 500.0
+
+    for label in ("MIKE", "HARPS", "LOW", "Gaia", "GAIA_RVS", "gaia_custom")
+        pr = sigma_prior([label], [[1.0, 2.0, 9.0]]; label)
+        @test pr.dist isa Nereus.HalfCauchy
+        @test stats(pr) == (2.0, 0.0, 2.0e4)
+        @test isfinite(logpdf(pr, 70.0))
+        @test isfinite(logpdf(pr, 5000.0))
+    end
+    # Shared instruments pool formal errors and retain the same upper bound.
+    d = mk(["A", "B"], [[1.0, 3.0], [5.0, 7.0]])
+    p = Params(; max_kplanet = 0, planet_modes = typeof(RV_ONLY)[], data = d,
+               instruments = InstrumentConfig(rv = ["A", "B"]),
+               sharing = Dict(:sigma => [["A", "B"]]), stability = :none)
+    @test stats(p.config.priors["sigma_A+B"]) == (4.0, 0.0, 2.0e4)
 
     # A capped jitter biases the fit: 400 m/s of real scatter on top of 100 m/s errors.
     # The best jitter within the old cap is the cap itself and the likelihood

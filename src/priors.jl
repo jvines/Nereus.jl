@@ -973,7 +973,8 @@ end
 
 Half-Cauchy prior on `[0, upper]`, normalised for the truncation. Its mode
 is zero and its untruncated median is `scale`. Jitter defaults use the
-median formal uncertainty as `scale` and retain the data set's upper bound.
+median formal uncertainty as `scale`, with upper bounds of 2e4 m/s for RVs
+and 1000 times the scale for astrometry.
 """
 HalfCauchyPrior(scale::Real, upper::Real=Inf) = PriorSpec(HalfCauchy(scale, upper), 0.0, upper)
 
