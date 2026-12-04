@@ -45,7 +45,9 @@ function _rj_setup(rv; td_kw = (;), params_kw = (;), data_kw = (;))
                           "P_k1" => LogUniformPrior(2.0, 20.0),
                           "P_k2" => LogUniformPrior(2.0, 20.0),
                           "K_k1" => LogUniformPrior(1.0, 100.0),
-                          "K_k2" => LogUniformPrior(1.0, 100.0)), params_kw...)
+                          "K_k2" => LogUniformPrior(1.0, 100.0),
+                          # Keep the checkpoint fixture's noise-toggle path fixed.
+                          "sigma_I1" => NormalPrior(5.0, 5.0, 0.0, 50.0)), params_kw...)
     td = TransDimConfig(; max_kplanet = 2, noise = true, toggleable = NoiseModel[ad],
                           transdim_fraction = 0.3, alias_jump_fraction = 0.2, td_kw...)
     return NereusTarget(params, data; unconstrained = false), data, td
