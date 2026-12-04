@@ -5,7 +5,7 @@
 using Nereus, Test, Random, MCMCChains
 using Nereus: IADData
 
-function _rvsky_target(; seed = 5)
+function _rvsky_target(; seed = 5, relAST = nothing)
     rng = MersenneTwister(seed)
     t, psi, inst, σ = Float64[], Float64[], Int[], Float64[]
     for tk in sort(47900.0 .+ 1150 .* rand(rng, 30))          # Hipparcos-like
@@ -40,7 +40,8 @@ function _rvsky_target(; seed = 5)
           inc = SinePrior(), Omega = UniformPrior(0.0, 2pi),
           Mo = UniformPrior(0.0, 2pi))
     target = build_target(M_pri = 0.644, planets = (b = pl,), rv = rv, iad = iad,
-                          iad_names = String[], plx = NormalPrior(13.6, 0.02), M_s = 0.644)
+                          iad_names = String[], relAST = relAST,
+                          plx = NormalPrior(13.6, 0.02), M_s = 0.644)
     truth = Dict("a_k1" => 2.4, "M_sec_k1" => 0.011, "sesinw_k1" => 0.45,
                  "secosw_k1" => 0.3, "inc_k1" => 2.1, "Omega_k1" => 3.0,
                  "Mo_k1" => 1.0, "plx" => 13.6)
@@ -52,6 +53,28 @@ function _rvsky_target(; seed = 5)
     end
     arr[:, end, 1] .= -(1:60)
     return target, Chains(arr, vcat(Symbol.(nm), :lp))
+end
+
+_rvsky_axes(fig) = [c for c in fig.content if c isa Nereus.Axis]
+_rvsky_labelled(ax, label) = [p for p in ax.scene.plots
+    if haskey(p.attributes, :label) && p[:label][] == label]
+
+# Reproduce the original two-panel layout independently of the optional panel.
+function _rvsky_original(chains, params, data; n_draws = 5)
+    S = Nereus._astrometry_model_scene(chains, params, data, 1)
+    Nereus.with_theme(Nereus.nereus_theme()) do
+        fig = Nereus.Figure(; size = (1000, 1750))
+        plot_rv_phasefold(chains, params, data; planet = 1, n_draws = n_draws,
+                          _into = (fig, fig[1, 1]))
+        ax = Nereus._am_sky_axis(fig[2, 1])
+        Nereus._am_draw_sky!(ax, S, collect(1:S.n_inst);
+            frame = Nereus._am_wide_frame(S, 1.5),
+            box = Nereus._am_zoom_frame(S, 1.5),
+            linewidth = Nereus._am_wide_linewidth(S))
+        Nereus._am_legend!(fig[3, 1], ax; nbanks = 2)
+        Nereus.rowsize!(fig.layout, 1, Nereus.Makie.Relative(0.40))
+        fig
+    end
 end
 
 @testset "rv_phasefold_astrom_sky" begin
@@ -69,4 +92,97 @@ end
     @test_throws ArgumentError plot_rv_phasefold_astrom_sky(chains, target.params,
                                    target.data; color_by = :phase)
     @test "rv_phasefold_astrom_sky" in Nereus._KNOWN_PLOTS
+end
+
+@testset "RV fold and sky orbit: relative astrometry" begin
+    @testset "no relative astrometry preserves the two-panel image" begin
+        target, chains = _rvsky_target()
+        Random.seed!(42)
+        original = _rvsky_original(chains, target.params, target.data)
+        Random.seed!(42)
+        fig = plot_rv_phasefold_astrom_sky(chains, target.params, target.data; n_draws = 5)
+        # The RV panel includes its own residual axis: two panels, three axes.
+        @test length(_rvsky_axes(fig)) == 3
+        @test all(isempty(_rvsky_labelled(ax, "Relative astrometry"))
+                  for ax in _rvsky_axes(fig))
+        @test Nereus.CairoMakie.colorbuffer(fig) == Nereus.CairoMakie.colorbuffer(original)
+    end
+
+    @testset "relative data, orbit, errors and epoch connectors are drawn" begin
+        rel = RelAstromData(t = [56900.0, 57300.0, 58000.0],
+            ra_off = [20.0, 15.0, -10.0], dec_off = [-5.0, 10.0, 15.0],
+            ra_err = [0.5, 0.8, 1.0], dec_err = [0.7, 0.6, 0.9],
+            corr = [0.4, 0.0, -0.3])
+        target, chains = _rvsky_target(; relAST = rel)
+        S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+        R = S.relative
+        @test R !== nothing
+        theta = Nereus._theta_best_lp(chains, target.params)
+        orb, _ = Nereus._planet_orbit(theta, 1, Nereus.astrom_M_pri(theta),
+                                     Nereus.astrom_plx(theta), target.data.t_ref)
+        model = [Nereus.relastrom_offset(orb, t) for t in target.data.relastrom.t]
+        @test R.xm ≈ first.(model)
+        @test R.ym ≈ last.(model)
+        @test collect(R.peri) ≈ collect(Nereus.relastrom_offset(orb, S.tp))
+        # Relative astrometry keeps the companion-host scale, not the photocentre's.
+        @test maximum(abs, R.x_t) > 10 * maximum(abs, S.x_t)
+        @test R.xn == rel.ra_off && R.yn == rel.dec_off
+        @test R.σx == rel.ra_err && R.σy == rel.dec_err
+
+        mktempdir() do dir
+            fig = plot_rv_phasefold_astrom_sky(chains, target.params, target.data;
+                                              n_draws = 5, output = dir)
+            @test length(_rvsky_axes(fig)) == 4     # three panels plus RV residuals
+            ax = only(a for a in _rvsky_axes(fig)
+                      if !isempty(_rvsky_labelled(a, "Relative astrometry")))
+            pts = only(_rvsky_labelled(ax, "Relative astrometry"))[1][]
+            @test first.(Tuple.(pts)) ≈ rel.ra_off
+            @test last.(Tuple.(pts)) ≈ rel.dec_off
+            @test length(_rvsky_labelled(ax, "Best fit")) == 1
+            @test length(_rvsky_labelled(ax, "Host star")) == 1
+            @test length(_rvsky_labelled(ax, "Periastron")) == 1
+            @test ax.xreversed[]
+            bars = [p for p in ax.scene.plots if p isa Nereus.Makie.Errorbars]
+            @test length(bars) == 2
+            connectors = only(p for p in ax.scene.plots if p isa Nereus.Makie.LineSegments)
+            ends = connectors[1][]
+            @test length(ends) == 2 * length(rel.t)
+            for j in eachindex(rel.t)
+                @test collect(ends[2j - 1]) ≈ [R.xm[j], R.ym[j]] rtol = 1e-6
+                @test collect(ends[2j]) ≈ [rel.ra_off[j], rel.dec_off[j]] rtol = 1e-6
+            end
+            @test isfile(joinpath(dir, "models", "rv_phasefold_astrom_sky_K1.png"))
+            @test isfile(joinpath(dir, "models", "rv_phasefold_astrom_sky_K1_gaia.png"))
+            plot_astrometry_model(chains, target.params, target.data; output = dir)
+            @test isfile(joinpath(dir, "models", "astrometry_model_K1_sky.png"))
+            @test isfile(joinpath(dir, "models", "astrometry_model_K1_sky_gaia.png"))
+        end
+
+        # Rows belonging to another companion must not add a panel to this one.
+        target.data.relastrom.planet_idx .= 2
+        @test Nereus._astrometry_model_scene(chains, target.params, target.data, 1).relative === nothing
+        fig = plot_rv_phasefold_astrom_sky(chains, target.params, target.data; n_draws = 5)
+        @test length(_rvsky_axes(fig)) == 3
+    end
+
+    @testset "relative units follow the orbit span, strictly above 2000 mas" begin
+        for (span, unit) in ((0.1, "mas"), (1999.0, "mas"), (2000.0, "mas"),
+                             (2001.0, "arcsec"))
+            for vertical in (false, true)
+                x = vertical ? [0.0, 0.0] : [-span / 2, span / 2]
+                y = vertical ? [-span / 2, span / 2] : [0.0, 0.0]
+                R = (; x_t = x, y_t = y)
+                fig = Nereus.Figure()
+                ax = Nereus._am_sky_axis(fig[1, 1])
+                @test Nereus._am_relative_units!(ax, R) == unit
+                @test ax.ylabel[] == "Δδ ($unit)"
+                if unit == "arcsec"
+                    @test ax.xtickformat[]([0.0, 1000.0, 2000.0]) ==
+                          Nereus._scaled_ticklabels(1.0)([0.0, 1.0, 2.0])
+                    @test ax.ytickformat[]([0.0, 1000.0, 2000.0]) ==
+                          Nereus._scaled_ticklabels(1.0)([0.0, 1.0, 2.0])
+                end
+            end
+        end
+    end
 end
