@@ -332,30 +332,6 @@ function _fold_inliers(res::AbstractVector{<:Real}; k::Real = 5)
     return fin .& (abs.(res .- m) .<= k * s)
 end
 
-"""
-    _band_extra(vals, errs, signal, ci; factor=1.6) -> Vector{Float64}
-
-Edges of the widest credible band of a fold (`ci.lo3/hi3`, then `lo2/hi2`,
-`lo1/hi1`) that the y-frame can contain without growing past `factor` times
-the span of what it must show anyway (the points with their bars, plus
-`signal`: the median and binned points). A band that fits is framed, so the
-drawn 3σ band is not cut at the panel edge; one that spikes to ±100s at a
-poorly constrained phase is left out, as before (empty result).
-"""
-function _band_extra(vals::AbstractVector{<:Real}, errs::AbstractVector{<:Real},
-                     signal::AbstractVector{<:Real}, ci; factor::Float64 = 1.6)
-    e = [isfinite(x) ? abs(Float64(x)) : 0.0 for x in errs]
-    base = filter(isfinite, vcat(vals .- e, vals .+ e, signal))
-    isempty(base) && return Float64[]
-    bl, bh = extrema(base)
-    for (lo, hi) in ((ci.lo3, ci.hi3), (ci.lo2, ci.hi2), (ci.lo1, ci.hi1))
-        l = filter(isfinite, lo); h = filter(isfinite, hi)
-        (isempty(l) || isempty(h)) && continue
-        max(maximum(h), bh) - min(minimum(l), bl) <= factor * (bh - bl) && return vcat(l, h)
-    end
-    return Float64[]
-end
-
 """RV instruments left out of the y-limits of the RV plots unless asked for:
 the Gaia DR4 epoch RVs (errors ~150 m/s, scatter of hundreds) would set the
 scale of a fit whose planets are tens of m/s."""
@@ -394,6 +370,23 @@ function _ylim_keep_inst(inst::AbstractVector{<:Integer}, params;
 end
 
 """
+    _data_model_ylims!(ax, vals; extra=Float64[], pad_frac=0.10)
+
+Frame the union of finite data bounds (`vals`, including error-bar ends)
+and the reference model curves actually drawn (`extra`), then pad that union.
+Posterior draws and credible bands must not determine the model frame.
+"""
+function _data_model_ylims!(ax, vals::AbstractVector{<:Real};
+                              extra::AbstractVector{<:Real} = Float64[],
+                              pad_frac::Float64 = 0.10)
+    finite = filter(isfinite, vcat(vals, extra))
+    isempty(finite) && return nothing
+    lo, hi = extrema(finite)
+    hi > lo && ylims!(ax, lo - pad_frac * (hi - lo), hi + pad_frac * (hi - lo))
+    return nothing
+end
+
+"""
     _frame_all_ylims!(ax, ax_r, vals, residuals, errs;
                         extra=Float64[], pad_frac=0.10, resid_pad=1.15,
                         keep=nothing)
@@ -421,13 +414,7 @@ function _frame_all_ylims!(ax, ax_r,
         vals = vals[keep]; residuals = residuals[keep]; errs = errs[keep]
     end
     e  = [isfinite(x) ? abs(Float64(x)) : 0.0 for x in errs]
-    lo = filter(isfinite, vcat(vals .- e, extra))
-    hi = filter(isfinite, vcat(vals .+ e, extra))
-    if !isempty(lo) && !isempty(hi)
-        vlo, vhi = minimum(lo), maximum(hi)
-        vhi > vlo && ylims!(ax, vlo - pad_frac * (vhi - vlo),
-                                vhi + pad_frac * (vhi - vlo))
-    end
+    _data_model_ylims!(ax, vcat(vals .- e, vals .+ e); extra, pad_frac)
     r = filter(isfinite, abs.(residuals) .+ e)
     rmax = isempty(r) ? 0.0 : maximum(r)
     rmax > 0 && ylims!(ax_r, -resid_pad * rmax, resid_pad * rmax)
@@ -437,7 +424,8 @@ end
 """
     _tight_ylims_rv!(ax, ax_r, vals, residuals;
                        pad_frac=0.10, resid_pad_frac=0.30,
-                       sparse_n=50, sparse_pad=0.15, sparse_resid_pad=1.4)
+                       sparse_n=50, sparse_pad=0.15, sparse_resid_pad=1.4,
+                       errs=zeros(length(vals)), extra=Float64[])
 
 Y-limits for an RV data panel (`ax`) and its aligned residual panel
 (`ax_r`), with `robust_ylim = true`; the default frames every point
@@ -451,7 +439,9 @@ every point whose residual is within 5 robust sigma of the median
 (`_fold_inliers`) is framed, rather than the 2-98% quantile window, which
 can put a real point outside the axes on a thin, jittery series (a
 CORALIE point above the top, a FEROS point below the bottom, on a 36-RV
-fit). Denser series keep the quantile zoom (`_tight_ylims!`).
+fit). Denser series keep the quantile zoom (`_tight_ylims!`). The data bounds
+include `errs`; `extra` holds the reference curves actually drawn, never
+individual posterior draws. Model bounds do not change residual limits.
 """
 function _tight_ylims_rv!(ax, ax_r,
                             vals::AbstractVector{<:Real},
@@ -461,24 +451,23 @@ function _tight_ylims_rv!(ax, ax_r,
                             sparse_n::Int = 50,
                             sparse_pad::Float64 = 0.15,
                             sparse_resid_pad::Float64 = 1.4,
+                            errs::AbstractVector{<:Real} = zeros(length(vals)),
+                            extra::AbstractVector{<:Real} = Float64[],
                             keep::Union{Nothing, AbstractVector{Bool}} = nothing)
     if keep !== nothing
-        vals = vals[keep]; residuals = residuals[keep]
+        vals = vals[keep]; residuals = residuals[keep]; errs = errs[keep]
     end
     if length(vals) <= sparse_n
-        _fmin(v) = (f = filter(isfinite, v); isempty(f) ? Inf : minimum(f))
         _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
         inl = _fold_inliers(residuals)
-        vlo, vhi = _fmin(vals[inl]), _fmax(vals[inl])
-        if isfinite(vlo) && isfinite(vhi) && vhi > vlo
-            vpad = sparse_pad * (vhi - vlo)
-            ylims!(ax, vlo - vpad, vhi + vpad)
-        end
+        e = [isfinite(x) ? abs(Float64(x)) : 0.0 for x in errs[inl]]
+        _data_model_ylims!(ax, vcat(vals[inl] .- e, vals[inl] .+ e);
+                           extra, pad_frac = sparse_pad)
         rmax = _fmax(abs.(residuals[inl]))
         isfinite(rmax) && rmax > 0 &&
             ylims!(ax_r, -sparse_resid_pad * rmax, sparse_resid_pad * rmax)
     else
-        _tight_ylims!(ax,   vals;      pad_frac = pad_frac)
+        _tight_ylims!(ax,   vals;      pad_frac, errs, extra)
         _tight_ylims!(ax_r, residuals; pad_frac = resid_pad_frac, symmetric = true)
     end
 end
