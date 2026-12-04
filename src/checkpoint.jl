@@ -28,13 +28,21 @@ priors, stability, instruments, sharing, ...), all of the data, the two
 process-wide informed-birth switches, and the sampler `settings` passed as
 keywords. Priors and model are hashed separately only so a refusal can say which.
 A model that samples ρ_circ (`density_chart_key`) carries one more entry.
+Astrometric orbits not already domain-checked by RV data carry
+`astrom_bound_orbits`, so checkpoints with the earlier eccentricity support
+cannot restore cached likelihoods under the bound-orbit model.
 """
 function run_fingerprint(params::Params, data::Data; settings...)
+    astrom_domain = has_astrometry(data) &&
+        any(k -> has_AS(params.layout.planet_blocks[k]) &&
+                 (!has_rv(params.config.planet_modes[k]) || n_rv(data) == 0),
+            eachindex(params.layout.planet_blocks)) ?
+        (; astrom_bound_orbits = 1) : (;)
     return (; names = copy(params.layout.unfrozen_names),
               priors = content_hash(params.config.priors),
               model = content_hash(params.config), data = content_hash(data),
               informed_birth = (GP_INFORMED_BIRTH[], AD_INFORMED_BIRTH[]),
-              density_chart_key(params)..., settings...)
+              density_chart_key(params)..., astrom_domain..., settings...)
 end
 
 """

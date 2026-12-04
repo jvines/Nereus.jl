@@ -1790,6 +1790,19 @@ enabled in the parametrization config. Returns 0 if no astrometry
 data is present.
 """
 function astrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+    if data isa Data && has_astrometry(data)
+        # RV decoding rejects unbound orbits, but AS_ONLY never enters it.
+        # Reject here before the numerical orbit clamp can turn an invalid
+        # eccentricity into a finite astrometric likelihood (and, under the
+        # K parametrization, a zero companion mass). An existing companion
+        # must be physical even when its astrometric coupling is switched off;
+        # parked trans-dimensional slots are omitted by planet_indices.
+        for k in planet_indices(theta)
+            has_AS(theta.params.layout.planet_blocks[k]) || continue
+            e, _ = planet_e_w(theta, k)
+            zero(e) <= e < one(e) || return convert(T, -Inf)
+        end
+    end
     # An unbounded M_pri prior lets a sampler propose a primary mass ≤ 0 (or
     # NaN). There is no orbit there: reject it, rather than let the total mass
     # go negative and PlanetOrbits throw on the square root of -Inf. Only with

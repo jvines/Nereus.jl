@@ -42,6 +42,15 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (astrometry)
 
+- **Astrometric companions require bound orbits**, including `AS_ONLY` when
+  no RV or transit term checks eccentricity. The shared astrometric likelihood
+  rejects eccentricity outside `[0, 1)` and nonfinite values before numerical
+  orbit evaluation. Existing Cartesian priors and valid-orbit calculations are
+  unchanged. Earlier `AS_ONLY` chains must be restricted to physical orbits
+  before reporting global posteriors, evidences or K sensitivity limits.
+  Checkpoints from the earlier support are refused for `AS_ONLY` and for
+  astrometric orbits without RV observations; ordinary joint RV/astrometry
+  checkpoint compatibility is unchanged.
 - **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute
   astrometry (Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H) now sees the photocentre orbit `a_rel (B − β)`, with
   `β = L_sec/(L_pri+L_sec)` in G from the Pecaut & Mamajek dwarf sequence and the sampled masses; the RV and the
@@ -151,6 +160,16 @@ git history (`git log --first-parent develop`).
   the prior. For joint fits whose period prior is wide against the light curve: on CoRoT-7 (CoRoT LRa01, P prior
   σ = 1e-3 d, uniform φ_c) prior starts left 70 to 140 of 200 walkers in modes 54 to 350 below the transit mode in
   ln p after 40000 steps.
+
+### Fixed (evidence)
+
+- **Bridge sampling retains zero-density proposals.** Draws outside target
+  support now contribute zero while remaining in the proposal normalization
+  and bootstrap population. Dropping them inflated the evidence by the inverse
+  finite-support fraction and omitted its Monte Carlo uncertainty. `n_prop`
+  counts all generated proposals; `overlap` and the finite-count diagnostic
+  retain their meaning. Existing chains can be postprocessed with the corrected
+  estimator; posterior sampling and all-finite calculations are unchanged.
 
 ## 0.9.18
 

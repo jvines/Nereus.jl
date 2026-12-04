@@ -3777,6 +3777,8 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
             "n_bins"        => length(res.P_centers),
             "arrays_path"   => "detection_limits.nc",
             "min_samples_per_bin" => res.min_samples_per_bin,
+            "K_quantity" => _detection_K_quantity(res),
+            "K_is_implied" => res.K_is_implied,
         )
         if res.M_limit_95 !== nothing
             dl_summary = summary["detection_limits"]

@@ -41,8 +41,8 @@ function plot_detection_limits(res::DetectionLimitResult;
                xscale = log10,
                yscale = log10,
                xlabel = "Period (d)",
-               ylabel = @sprintf("K upper limit (%g%% credible) (m/s)",
-                                  100 * res.confidence),
+               ylabel = @sprintf("%sK upper limit (%g%% credible) (m/s)",
+                                  res.K_is_implied ? "Implied " : "", 100 * res.confidence),
                yticks = Makie.WilkinsonTicks(5))
 
     valid = isfinite.(res.K_limit) .& (res.K_limit .> 0)
