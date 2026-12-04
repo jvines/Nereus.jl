@@ -3369,14 +3369,7 @@ function sample_transdim_pt_emcee(
     kept_samples = @view samples[(r0 + 1):draws_end, :]
     kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
-    # --- Evidence
-    ev_report = _with_halves(evidence_report(ev_acc, βs),
-                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
-    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
-            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
-            ev_report.ti[1]
-
-    # --- Output chains
+    # Column names shared by drift and the output chains.
     noise_active_names = [Symbol("noise_active_$(nm_idx)")
                             for nm_idx in noise_toggle_idx]
     param_names = vcat(Symbol.(layout.unfrozen_names),
@@ -3384,9 +3377,29 @@ function sample_transdim_pt_emcee(
                         [Symbol("planet_active_$k") for k in 1:max_k],
                         noise_active_names,
                         [:lp])
+    # Collective drift of the cold ensemble, which R-hat cannot see (see
+    # `ensemble_drift`); warns when it finds one. Read before releasing draws.
+    drift = _td_drift(kept_samples, keep_idx, n_walkers_eff, param_names, params;
+                      sampler = "transdim_pt_emcee", de_move = p_de)
+
+    # --- Output chains
     chains = MCMCChains.Chains(
         _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff; flat = true),
         param_names)
+    # Release the draw buffers without changing the variables' types (a binding
+    # that can be `nothing` would make the sampling loop above type-unstable).
+    samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
+    kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
+    # The draw buffers hold all draws; collect them before evidence and
+    # convergence work, which can allocate another full chain copy below.
+    GC.gc()
+
+    # --- Evidence
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
+    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
+            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
+            ev_report.ti[1]
 
     acc_within = accept_within ./ max.(propose_within, 1)
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
@@ -3425,11 +3438,6 @@ function sample_transdim_pt_emcee(
             @warn "convergence_report failed (chain may be too short)" exception=e
         end
     end
-    # Collective drift of the cold ensemble, which R-hat cannot see (see
-    # `ensemble_drift`); warns when it finds one.
-    drift = _td_drift(kept_samples, keep_idx, n_walkers_eff, param_names, params;
-                      sampler = "transdim_pt_emcee", de_move = p_de)
-
     cnt(m, k) = Int[sp_cnt[m, t, k][] for t in 1:n_temps]
     noise_swaps = (stale_proposed = cnt(1, 1), stale_accepted = cnt(1, 2),
                    state_proposed = cnt(2, 1), state_accepted = cnt(2, 2),

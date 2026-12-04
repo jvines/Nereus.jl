@@ -1029,12 +1029,10 @@ function sample_pt_whitening(
     kept_samples = @view samples[(r0 + 1):draws_end, :]
     kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
-    # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
-    ev_report = _with_halves(evidence_report(ev_acc, βs),
-                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
-    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
-            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
-            ev_report.ti[1]
+    # Collective drift of the cold ensemble, which R-hat cannot see (see
+    # `ensemble_drift`); warns when it finds one. Read before releasing draws.
+    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_whitening",
+                      de_move = p_de)
 
     # --- Output: walkers as separate chains (matches pt_emcee) ---------
     param_names = Symbol.(layout.unfrozen_names)
@@ -1042,8 +1040,22 @@ function sample_pt_whitening(
     chains = MCMCChains.Chains(
         _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff),
         param_names)
+    # Release the draw buffers without changing the variables' types (a binding
+    # that can be `nothing` would make the sampling loop above type-unstable).
+    samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
+    kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl).
     chains = with_density_columns(chains, target.params)
+    # The draw buffers and the replaced Chains cube each hold all draws.
+    # Collect them before evidence work to halve the finalisation peak.
+    GC.gc()
+
+    # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
+    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
+            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
+            ev_report.ti[1]
 
     acc_within = accept_within ./ max.(propose_within, 1)
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
@@ -1056,10 +1068,6 @@ function sample_pt_whitening(
               "log_evidence is NaN; give `betas` with a β = 0 rung." tempered = log_z
         log_z = NaN
     end
-    # Collective drift of the cold ensemble, which R-hat cannot see (see
-    # `ensemble_drift`); warns when it finds one.
-    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_whitening",
-                      de_move = p_de)
     return WhiteningPTResult(
         chains, log_z, ev_report, acc_within,
         _de_acceptance(de_accepted, de_proposed), acc_swap, βs,
