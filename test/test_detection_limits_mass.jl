@@ -1,4 +1,5 @@
-using Nereus, Test, Statistics, MCMCChains, NCDatasets
+using Nereus, Test, Statistics, MCMCChains
+using NCDatasets: NCDataset
 
 # Four log-period bins with a deterministic true-mass distribution, extending
 # into stellar companions. Inclination and host mass vary draw by draw: neither
