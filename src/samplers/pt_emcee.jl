@@ -112,6 +112,7 @@ Container for a `sample_pt_emcee` run.
   phase transition; below `swap_min` the tempered evidence is not quotable.
 - `betas::Vector{Float64}` — β ladder used.
 - `n_evals::Int` — total likelihood evaluations.
+- `stray_resets::Int` — walker states re-seeded by the burn-in fixed-gap reset.
 - `ladder::LadderHistory` — the ladder, the swap acceptance and the swap mean
   distance at every step, and `⟨log L⟩` per rung: what [`plot_ladder_rates`](@ref)
   and [`plot_beta_ladder`](@ref) draw. See [`LadderHistory`](@ref).
@@ -160,6 +161,7 @@ struct PTemceeResult
     n_burnin_used::Int
     n_trimmed::Int
     burnin_trim::NamedTuple
+    stray_resets::Int
 end
 
 """
@@ -606,7 +608,7 @@ function _pt_progress_record(; step::Int, n_steps::Int, n_burnin::Int, final::Bo
                              elapsed::Float64, rate::Float64, n_evals::Int,
                              accept_within, propose_within, accept_swap, propose_swap,
                              lp::NTuple{2,Float64}, diag, window,
-                             names::AbstractVector{<:AbstractString})
+                             names::AbstractVector{<:AbstractString}, stray_resets::Int = 0)
     r(x, d) = isfinite(x) ? round(x; digits = d) : nothing
     per(f, d) = diag === nothing ? nothing :
         NamedTuple{Tuple(Symbol.(names))}(Tuple(r(x, d) for x in getfield(diag, f)))
@@ -619,7 +621,7 @@ function _pt_progress_record(; step::Int, n_steps::Int, n_burnin::Int, final::Bo
               step, n_steps, n_burnin, phase = step <= n_burnin ? "burn" : "sample",
               final, elapsed_s = r(elapsed, 1),
               eta_s = final ? 0.0 : rate > 0 ? r((n_steps - step) / rate, 1) : nothing,
-              steps_per_s = r(rate, 4), n_evals,
+              steps_per_s = r(rate, 4), n_evals, stray_resets,
               acc = n_prop > 0 ? r(sum(accept_within) / n_prop, 4) : nothing,
               beta1_acc = r(accept_within[1] / max(propose_within[1], 1), 4),
               swap_acc = [r(x, 4) for x in sw.rates],
@@ -933,6 +935,57 @@ function _pt_tempered!(ℓ::Vector{Float64}, logπ_arr::Matrix{Float64},
         ℓ[w] = isfinite(v) ? v : -Inf
     end
     return ℓ
+end
+
+# Serial burn-in reset, using the sampler's master RNG. Positions and widths
+# are frozen for each pass so newly seeded walkers never become donors.
+_pt_stray_due(step, n_burnin, every) =
+    step > 0 && step <= (4 * n_burnin) ÷ 5 && step % every == 0
+
+function _pt_reset_strays!(state, logπ_arr, logL_arr, βs, rng;
+                           dlnp, evalf, flat_shift, held = Int[])
+    nt, nw, nd = size(state)
+    moved, failed = 0, 0
+    scores = zeros(nw)
+    y = zeros(nd)
+    for t in 1:nt
+        for w in 1:nw
+            jac = sum((state[t, w, j] for j in 1:nd
+                       if flat_shift[j] !== nothing); init = 0.0)
+            # At beta=0 the likelihood drops out, including non-finite caches.
+            v = logπ_arr[t, w] - jac + (βs[t] == 0 ? 0.0 : βs[t] * logL_arr[t, w])
+            scores[w] = isfinite(v) ? v : -Inf
+        end
+        best = maximum(scores)
+        isfinite(best) || continue
+        good = findall(>=(best - dlnp), scores)
+        bad = findall(<(best - dlnp), scores)
+        isempty(bad) && continue
+        donors = copy(state[t, good, :])
+        widths = [max(0.1 * std(view(donors, :, j); corrected = false), 1e-12)
+                  for j in 1:nd]
+        for w in bad
+            accepted = false
+            for attempt in 1:200
+                donor = rand(rng, axes(donors, 1))
+                for j in 1:nd
+                    y[j] = j in held ? state[t, w, j] :
+                           donors[donor, j] + widths[j] * randn(rng)
+                end
+                all(isfinite, y) || continue
+                lp, ll = evalf(y)
+                (isfinite(lp) && isfinite(ll)) || continue
+                state[t, w, :] .= y
+                logπ_arr[t, w], logL_arr[t, w] = lp, ll
+                moved += 1
+                accepted = true
+                break
+            end
+            failed += !accepted
+        end
+    end
+    failed > 0 && @warn "pt_emcee: stray reset exhausted support retries" failed
+    return moved
 end
 
 function _pt_prune_stranded!(state::Array{Float64,3}, logπ_arr::Matrix{Float64},
@@ -1308,6 +1361,56 @@ function _pt_recut_info(sampler::AbstractString,
     return nothing
 end
 
+# Initialization uses a temporary physical-coordinate model. Replacing its
+# priors by FixedPrior removes those dimensions from the optimizer only.
+function _pt_map_values(values, params, option)
+    values === nothing && return Dict{String,Float64}()
+    values isa AbstractDict || throw(ArgumentError("$option must be a parameter => value dict"))
+    out = Dict{String,Float64}()
+    for (key, value) in pairs(values)
+        nm = String(key)
+        j = findfirst(==(nm), params.layout.unfrozen_names)
+        j === nothing && throw(ArgumentError("$option: $nm is not a free physical parameter"))
+        v = Float64(value)
+        isfinite(v) && isfinite(logpdf(params.layout.unfrozen_priors[j], v)) ||
+            throw(ArgumentError("$option: $nm = $v is outside its prior support"))
+        out[nm] = v
+    end
+    return out
+end
+
+function _pt_map_center(target; map_init = nothing, map_fixed = nothing,
+                         pf_n_runs = 2, seed = 1)
+    # sample_map also optimizes in rho_star coordinates. Take the same route
+    # before applying named constraints, then map the complete center back.
+    p0 = without_density_reparam(deepcopy(target.params), target.data)
+    starts = _pt_map_values(map_init, p0, "map_init")
+    fixed = _pt_map_values(map_fixed, p0, "map_fixed")
+    c = deepcopy(p0.config)
+    for (nm, v) in fixed
+        c.priors[nm] = FixedPrior(v)
+    end
+    pm = Params(c, _build_layout(c; data = target.data))
+    tm = NereusTarget(pm, target.data; unconstrained = true)
+    values = copy(fixed)
+    if !isempty(pm.layout.unfrozen_names)
+        x = _draw_from_prior(tm, MersenneTwister(seed))
+        for (j, nm) in enumerate(pm.layout.unfrozen_names)
+            haskey(starts, nm) && (x[j] = starts[nm])
+        end
+        r = sample_map(tm; init = transform_forward(x, tm.transform),
+            method = :LBFGS, maxiter = 500, g_tol = 1e-6,
+            n_starts = max(2, pf_n_runs), seed)
+        merge!(values, Dict(zip(pm.layout.unfrozen_names, r.x_map)))
+    end
+    x0 = circular_relabel_point!([values[nm] for nm in p0.layout.unfrozen_names], p0)
+    center = density_active(target.params) ? density_new_x(x0, p0, target.params) : x0
+    circular_relabel_point!(center, target.params)
+    isfinite(logdensity_bounded(target, center)) || throw(ArgumentError(
+        "conditional MAP initialization produced a non-finite full-model posterior"))
+    return center
+end
+
 """
     sample_pt_emcee(target, data; kwargs...) -> PTemceeResult
 
@@ -1401,8 +1504,20 @@ in place.
       scatter. Even tighter than Pathfinder; only safe when the
       posterior is approximately Gaussian around the MAP.
   Anything else is an `ArgumentError`. Ignored when `init` is given.
-- `pf_n_runs::Int=2` — Pathfinder L-BFGS basins (only used if
-  `:pathfinder`).
+- `map_init=nothing` — physical parameter => value dict seeding the first
+  `sample_map` start under `:map_scatter`; other starts explore the prior.
+- `map_fixed=nothing` — physical parameter => value dict held fixed during
+  that MAP only. All original priors and free parameters are restored for
+  sampling. Both dicts use physical names (rho_s, sesinw/secosw even when
+  sampling rho_circ/eta), with angles in radians; values must be in support.
+  Fixed values take precedence over the corresponding `map_init` entries.
+- `map_scatter_scale::Real=1.0` — positive multiplier of the MAP ball's
+  per-parameter width (1% of a finite prior span, otherwise
+  `max(0.01*abs(MAP), 1e-4)`). For log-scale priors, use 1% of the log-span
+  linearized at the MAP. Smaller values preserve tight ephemerides.
+  Unsupported or non-finite points are drawn again, independently per walker.
+  MAP options only initialize fresh runs; checkpoint resumes use saved states.
+- `pf_n_runs::Int=2` — Pathfinder L-BFGS basins or MAP multistarts (at least 2).
 - `seed::Int=1`
 - `thin::Int=1` — thinning factor on β=1 posterior output.
 - `show_progress::Bool=true` — display the per-step progress bar. After the
@@ -1429,6 +1544,17 @@ in place.
   so bridge and mode-Laplace cannot run here). On a bounded target the
   warnings about the estimates this run cannot make are then left to that
   choice, which warns on its own if it finds nothing quotable.
+- `stray_reset::Bool=true`, `stray_dlnp::Real=20.0`, `stray_every::Int=100` —
+  every `stray_every` steps through 80% of nominal `n_burnin`, re-seed walkers
+  more than `stray_dlnp` below their rung's best physical tempered log posterior.
+  A donor is chosen uniformly among the in-mode walkers, with independent
+  Gaussian noise of 0.1 times their per-coordinate standard deviation on the
+  move scale (absolute floor 1e-12). Held coordinates stay fixed. Non-finite or
+  out-of-support proposals are retried up to 200 times; an exhausted walker is
+  left in place with a warning. No reset runs during recorded sampling or an
+  extended burn-in. `stray_resets` counts successful resets in the result,
+  progress log and summary. To resume a checkpoint predating this option, set
+  `stray_reset=false`; disabled resets add no fingerprint fields.
 - `prune_stranded::Bool=true` — every 50 steps through the first three quarters
   of burn-in, move walkers stranded far below their rung's mode onto walkers in
   it. A walker counts as stranded only at the second pass running that finds
@@ -1638,6 +1764,9 @@ function sample_pt_emcee(
     de_move::Real = DE_MOVE_DEFAULT,
     init::Union{Nothing,Vector{Float64}} = nothing,
     init_strategy::Symbol = :prior,
+    map_init = nothing,
+    map_fixed = nothing,
+    map_scatter_scale::Real = 1.0,
     pf_n_runs::Int = 2,
     seed::Int = 1,
     thin::Int = 1,
@@ -1664,6 +1793,9 @@ function sample_pt_emcee(
     bridge_warn_tol::Real = 20.0,
     evidence_postfit::Bool = false,
     untemper_transit::Bool = false,
+    stray_reset::Bool = true,
+    stray_dlnp::Real = 20.0,
+    stray_every::Int = 100,
     prune_stranded::Bool = true,
     extend_burnin::Bool = false,
     max_burnin::Union{Nothing,Real} = nothing,
@@ -1682,6 +1814,9 @@ function sample_pt_emcee(
     progress_log::Union{Nothing,AbstractString,Symbol} = nothing,
 )
     _check_burnin("pt_emcee", n_steps, n_burnin; thin, checkpoint)
+    isfinite(stray_dlnp) && stray_dlnp > 0 || throw(ArgumentError(
+        "stray_dlnp must be finite and positive"))
+    stray_every > 0 || throw(ArgumentError("stray_every must be positive"))
     bridge_proposal = Symbol(bridge_proposal)
     bridge_proposal in (:student, :gaussian) || throw(ArgumentError(
         "bridge_proposal must be :student or :gaussian; got :$bridge_proposal"))
@@ -1709,6 +1844,11 @@ function sample_pt_emcee(
     init_strategy in (:prior, :pathfinder, :map_scatter) || throw(ArgumentError(
         "init_strategy must be :prior (default), :pathfinder or :map_scatter; " *
         "got :$init_strategy"))
+    isfinite(map_scatter_scale) && map_scatter_scale > 0 || throw(ArgumentError(
+        "map_scatter_scale must be finite and positive"))
+    (map_init !== nothing || map_fixed !== nothing) &&
+        (init !== nothing || init_strategy !== :map_scatter) && throw(ArgumentError(
+            "map_init and map_fixed require init_strategy = :map_scatter and init = nothing"))
     ladder_adapt_ν0 = Float64(ladder_adapt_ν0)
     ladder_adapt_K  = Float64(ladder_adapt_K)
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)
@@ -1781,6 +1921,7 @@ function sample_pt_emcee(
     flat_shift = Union{Nothing,Float64}[log_scale_shift(ps)
                                         for ps in layout.unfrozen_priors]
     pruned = zeros(Int, n_temps)
+    stray_resets = 0
     # Astrometry-only planets get the (Ω, ω) → (Ω + π, ω + π) move
     # (src/samplers/node_flip.jl); empty, and never drawn for, anything else.
     flips = node_flip > 0 ? node_flips(params, data; flat_shift) : NodeFlip[]
@@ -1849,6 +1990,7 @@ function sample_pt_emcee(
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
         ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
         prune_stranded, node_flip, _burnin_hold_fp(hold, params)...,
+        (stray_reset ? (; stray_reset = true, stray_dlnp = Float64(stray_dlnp), stray_every) : (;))...,
         _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...,
         _circular_wrap_fp(cw_dims, circular_wrap, circular_wrap_sigma)...)
     ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp) : nothing
@@ -1934,37 +2076,31 @@ function sample_pt_emcee(
         end
     elseif ck === nothing && init === nothing && init_strategy === :map_scatter
         # MAP point in BOUNDED space + per-parameter scatter sized to
-        # 1% of the prior range (for uniform priors) or 1·σ (for normal
-        # priors). This keeps walkers in a tight in-support cluster
+        # 1% of the prior range, linearized about the MAP for log-scale
+        # priors, times map_scatter_scale. This keeps walkers in a tight cluster
         # around the MAP — stretch moves between near-neighbors stay
         # in-box, acceptance is high.
-        n_pf_draws = n_temps * n_walkers_eff
-        map_res = sample_map(target; method = :LBFGS, maxiter = 500,
-                             g_tol = 1e-6, n_starts = max(2, pf_n_runs))
-        # Bounded space, circular angles in the layout's current windows
-        # (`sample_map` may have moved them; see src/circular.jl).
-        x_map = circular_relabel_point!(copy(map_res.x_map), params)
+        x_map = _pt_map_center(target; map_init, map_fixed, pf_n_runs, seed)
         scatter_per_dim = Vector{Float64}(undef, n_dim)
         @inbounds for j in 1:n_dim
             ps = layout.unfrozen_priors[j]
-            if isfinite(ps.lo) && isfinite(ps.hi)
+            shift = log_scale_shift(ps)
+            if shift !== nothing && isfinite(ps.lo) && isfinite(ps.hi)
+                # A linear fraction of rho_circ's many-decade prior would
+                # throw every draw out of physical support. Linearize the
+                # log-span at the MAP to retain a small Gaussian ball in x.
+                scatter_per_dim[j] = 0.01 * (x_map[j] + shift) *
+                    (log(ps.hi + shift) - log(ps.lo + shift))
+            elseif isfinite(ps.lo) && isfinite(ps.hi)
                 scatter_per_dim[j] = 0.01 * (ps.hi - ps.lo)
             else
                 scatter_per_dim[j] = max(0.01 * abs(x_map[j]), 1e-4)
             end
         end
-        jitter_seed = MersenneTwister(seed)
-        pf_d = Matrix{Float64}(undef, n_dim, n_pf_draws)
-        for j in 1:n_pf_draws
-            @inbounds for d in 1:n_dim
-                pf_d[d, j] = x_map[d] + scatter_per_dim[d] * randn(jitter_seed)
-            end
-            # A circular scatter wraps instead of leaving the window: each
-            # walker retries its own column below, so an out-of-window one
-            # would never start in support.
-            circular_relabel_point!(view(pf_d, :, j), params)
-        end
-        pf_d
+        scatter_per_dim .*= map_scatter_scale
+        # MAP center and widths. Each walker draws afresh on every support
+        # retry below, from its own deterministically seeded stream.
+        hcat(x_map, scatter_per_dim)
     else
         nothing
     end
@@ -1993,7 +2129,8 @@ function sample_pt_emcee(
         init_plan = nothing
     end
     # Transit-informed starts (`transit_init`, src/samplers/transit_init.jl).
-    tinit_plan = transit_init && ck === nothing ? transit_init_plan(target.params, data) : nothing
+    tinit_plan = transit_init && ck === nothing && init === nothing &&
+                 init_strategy === :prior ? transit_init_plan(target.params, data) : nothing
     tinit_plan !== nothing && isempty(tinit_plan) && (tinit_plan = nothing)
     # Buffers are keyed by CHUNK, never by `Threads.threadid()` (see
     # src/threading.jl); `:static` keeps the 1:1 chunk-to-thread mapping, but
@@ -2023,10 +2160,11 @@ function sample_pt_emcee(
                             state[t, w, d] = x_b[d]
                         end
                     else
-                        # :map_scatter — already in bounded space.
+                        # :map_scatter — fresh bounded-space Gaussian ball.
                         @inbounds for d in 1:n_dim
-                            state[t, w, d] = pf_draws[d, col]
+                            state[t, w, d] = pf_draws[d, 1] + pf_draws[d, 2] * randn(rng)
                         end
+                        circular_relabel_point!(view(state, t, w, :), params)
                     end
                 elseif x_init !== nothing
                     @inbounds for d in 1:n_dim
@@ -2379,6 +2517,7 @@ function sample_pt_emcee(
         flip_proposed .= ck.flip_proposed; flip_accepted .= ck.flip_accepted
         hasproperty(ck, :de_proposed) && (de_proposed .= ck.de_proposed;
                                           de_accepted .= ck.de_accepted)
+        stray_resets = get(ck, :stray_resets, 0)::Int
         pruned .= ck.pruned
         _prune_restore!(prune_mem, ck)
         n_evals_atomic[] = ck.n_evals::Int
@@ -2561,6 +2700,16 @@ function sample_pt_emcee(
             fold_cyclic_inclinations!(state, params; idx = cinc,
                                       decide_from = view(state, 1, :, :))
 
+        # Fixed-gap reset ends on the nominal schedule even if the burn-in
+        # guard extends burn-in. Held dimensions keep their exact values.
+        if stray_reset && _pt_stray_due(step, n_burnin, stray_every)
+            moved = _pt_reset_strays!(state, logπ_arr, logL_arr, βs, rng_master;
+                dlnp = stray_dlnp, evalf = prune_eval, flat_shift,
+                held = isempty(held_x) ? Int[] : hold.dims)
+            stray_resets += moved
+            moved > 0 && _prune_forget!(prune_mem)
+        end
+
         # ---- Stranded walkers (serial; burn-in only) -----------------
         # See `_pt_prune_stranded!`. Stops at 3/4 of burn-in so the moved
         # walkers decorrelate from the ones they were copied onto, and runs
@@ -2709,6 +2858,10 @@ function sample_pt_emcee(
             end
         end
 
+        if show_progress && (burn_check || post_check) && stray_reset
+            @info "pt_emcee: burn-in stray resets" step stray_resets
+        end
+
         # ---- Progress log: one line per diagnostic check -------------
         if plog !== nothing && (burn_check || post_check)
             el = time() - t_loop
@@ -2720,7 +2873,7 @@ function sample_pt_emcee(
                 diag = burn_check ? bdiag : pdiag,
                 window = burn_check ? _pt_burn_window(step, burn_stride, burn_count) :
                                       [n_burnin + 1, step],
-                names = sci_names)
+                names = sci_names, stray_resets)
         end
 
         # ---- Progress update ----------------------------------------
@@ -2778,7 +2931,7 @@ function sample_pt_emcee(
             write_checkpoint(ck_path, "pt_emcee", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, betas = βs, rng_master,
                 rngs_h1, rngs_h2, rngs_flip, accept_within, propose_within,
-                accept_swap, propose_swap, flip_proposed, flip_accepted, pruned,
+                accept_swap, propose_swap, flip_proposed, flip_accepted, pruned, stray_resets,
                 prune_mem = _prune_saved(prune_mem), de_proposed, de_accepted,
                 n_evals = n_evals_atomic[], β_hist = β_hist[1:step, :],
                 swap_hist = swap_hist[1:step, :], smd_hist = smd_hist[1:step, :],
@@ -2858,7 +3011,7 @@ function sample_pt_emcee(
                 _pt_ring_diag(burn_ring, burn_next, burn_count, circ_pos),
             window = ended_post ? [b_end + 1, n_done] :
                                   _pt_burn_window(n_done, burn_stride, burn_count),
-            names = sci_names)
+            names = sci_names, stray_resets)
     end
 
     draws_end = keep_idx
@@ -3123,6 +3276,6 @@ function sample_pt_emcee(
         βs, n_evals_atomic[],
         _ladder_history(β_hist, swap_hist, smd_hist, ev_acc, n_done, n_burnin_used),
         _stop_record(stop_reason, stop_step, n_steps, keep_idx, sc), drift, n_burnin_used,
-        n_trimmed, burnin_trim
+        n_trimmed, burnin_trim, stray_resets
     )
 end

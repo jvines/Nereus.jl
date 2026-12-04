@@ -186,8 +186,14 @@ function read_checkpoint(path::AbstractString, sampler::AbstractString,
     ck.sampler == sampler || throw(ArgumentError(
         "$path was written by $(ck.sampler), not $sampler"))
     saved = ck.fingerprint
+    # Missing stray_* fields describe the sampler before resets existed.
+    # They match disabled resets regardless of their unused tuning settings;
+    # fields recorded by both runs must still match exactly.
+    resets_disabled = get(fingerprint, :stray_reset, false) === false
     diffs = String[string(k) for k in union(keys(fingerprint), keys(saved))
-                   if !isequal(get(fingerprint, k, missing), get(saved, k, missing))]
+                   if !(resets_disabled && !haskey(saved, k) &&
+                        startswith(string(k), "stray_")) &&
+                      !isequal(get(fingerprint, k, missing), get(saved, k, missing))]
     if "density" in diffs
         haskey(fingerprint, :density) && throw(ArgumentError(
             "$path was written before this model sampled the circular-equivalent " *

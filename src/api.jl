@@ -1332,7 +1332,7 @@ function _normalize(raw)
     lz = _ns_evidence("", raw)
     lz = lz !== nothing ? lz[1] :
          hasproperty(raw, :log_evidence) ? raw.log_evidence : NaN
-    for f in (:acceptance_within, :acceptance_swap, :betas, :n_evals)
+    for f in (:acceptance_within, :acceptance_swap, :betas, :n_evals, :stray_resets)
         hasproperty(raw, f) && (extra[String(f)] = getproperty(raw, f))
     end
     _stop_to_summary!(extra, raw)
