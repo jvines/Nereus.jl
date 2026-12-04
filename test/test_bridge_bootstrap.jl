@@ -11,6 +11,8 @@
 # is everything about scheduling: the bootstrap's resamples come off the same
 # MersenneTwister in the same order (now as counts per draw), so its
 # replicates are the same bits at any worker count, and `===` is used there.
+# Comparisons to the historical single reference explicitly disable mixture
+# selection; automatic selection is covered by test_bridge_mixture.jl.
 using Test, Nereus, Random, Statistics, LinearAlgebra, MCMCChains, SpecialFunctions
 using Nereus: _bridge_iterate, _bridge_g, _bridge_wextreme, _bridge_bootstrap,
               _bridge_draw_counts!, _bridge_skip_indices!, _bridge_boot_workers,
@@ -271,7 +273,7 @@ end
     arr[:, findfirst(==(:secosw_k1), names_), 1] .= 0.99 .* cos.(angles)
     chains = Chains(arr, names_)
     stats = Dict{String, Any}()
-    ratios = _bridge_ratios(tg, chains, 2_000, 42, :gaussian, false, stats; use_lp = false)
+    ratios = _bridge_ratios(tg, chains, 2_000, 42, :gaussian, false, stats; use_lp = false, mixture = false)
     @test 0.0 < ratios.overlap < 1.0
     @test length(ratios.l2) == 2_000
     @test count(==(-Inf), ratios.l2) > 0
@@ -693,7 +695,7 @@ end
                              ((n_proposal = 3_000, seed = 42, proposal = :student), true))
             rr = _ref_ratios(tg, ch; moments = m, keep_zero = true, kw...)
             rs = _bridge_ratios(tg, ch, kw.n_proposal, kw.seed, kw.proposal, false, nothing;
-                                use_lp)
+                                use_lp, mixture = false)
             @test rs.n_post == rr.N1 && length(rs.l1) == length(rr.l1) &&
                   length(rs.l2) == length(rr.l2) == kw.n_proposal && rs.overlap == rr.overlap
             tol = use_lp ? 1e-6 : 1e-12              # :lp is log p* to ~1e-9
@@ -731,7 +733,7 @@ end
         ref = _ref_root(tg, ch; n_proposal = 3_000, seed = 42, n_bootstrap = 30)
         @test ref.converged && isfinite(ref.se)
         tm = Dict{String, Any}()
-        got = bridge_evidence(tg, ch; n_proposal = 3_000, seed = 42, n_bootstrap = 30,
+        got = bridge_evidence(tg, ch; mixture = false, n_proposal = 3_000, seed = 42, n_bootstrap = 30,
                               timings = tm)
         @test same_estimate(got, ref)
         if got.overlap == 1.0
@@ -744,13 +746,13 @@ end
         @test tm["lp_reused"] === true
         @test tm["lp_check_max_abs"] < 1e-6
         # Evaluating every draw instead: the same terms as 0.8.8, to rounding.
-        full = bridge_evidence(tg, ch; n_proposal = 3_000, seed = 42, n_bootstrap = 30,
+        full = bridge_evidence(tg, ch; mixture = false, n_proposal = 3_000, seed = 42, n_bootstrap = 30,
                                use_lp = false)
         @test same_estimate(full, ref)
         @test abs(full.log_z - got.log_z) < 1e-9
         # One worker or many, a budget that fits one or all: the same bits.
         for mem in (0, 10^12)
-            @test isequal(bridge_evidence(tg, ch; n_proposal = 3_000, seed = 42,
+            @test isequal(bridge_evidence(tg, ch; mixture = false, n_proposal = 3_000, seed = 42,
                                           n_bootstrap = 30, bootstrap_memory = mem), got)
         end
         # The stage record.
@@ -771,18 +773,18 @@ end
         A[:, jlp, :] .+= 0.5
         shifted = Chains(A, names(ch))
         tms = Dict{String, Any}()
-        @test isequal(bridge_evidence(tg, shifted; n_proposal = 3_000, seed = 42,
+        @test isequal(bridge_evidence(tg, shifted; mixture = false, n_proposal = 3_000, seed = 42,
                                       n_bootstrap = 30, timings = tms), full)
         @test tms["lp_reused"] === false && tms["lp_check_max_abs"] ≈ 0.5
         nolp = ch[:, filter(!=(:lp), names(ch)), :]
         tmn = Dict{String, Any}()
-        @test isequal(bridge_evidence(tg, nolp; n_proposal = 3_000, seed = 42,
+        @test isequal(bridge_evidence(tg, nolp; mixture = false, n_proposal = 3_000, seed = 42,
                                       n_bootstrap = 30, timings = tmn), full)
         @test tmn["lp_reused"] === false
 
         # Zero and one replicate: no standard error, the same estimate.
         for nb in (0, 1)
-            b = bridge_evidence(tg, ch; n_proposal = 3_000, seed = 42, n_bootstrap = nb)
+            b = bridge_evidence(tg, ch; mixture = false, n_proposal = 3_000, seed = 42, n_bootstrap = nb)
             @test isnan(b.se) && b.log_z === got.log_z
             @test same_estimate(b, _ref_root(tg, ch; n_proposal = 3_000, seed = 42,
                                              n_bootstrap = nb))
@@ -790,13 +792,13 @@ end
 
         # A non-converged primary skips the bootstrap entirely.
         tm2 = Dict{String, Any}()
-        b = bridge_evidence(tg, ch; n_proposal = 3_000, seed = 42, max_iter = 1,
+        b = bridge_evidence(tg, ch; mixture = false, n_proposal = 3_000, seed = 42, max_iter = 1,
                             timings = tm2)
         @test !b.converged && isnan(b.se) && !haskey(tm2, "bootstrap")
 
         # Proposal draws outside the support (a Gaussian proposal on a skewed
         # posterior loses some), and too few draws: the old early returns.
-        @test same_estimate(bridge_evidence(tg, ch; n_proposal = 2_000, seed = 9,
+        @test same_estimate(bridge_evidence(tg, ch; mixture = false, n_proposal = 2_000, seed = 9,
                                             proposal = :gaussian, n_bootstrap = 12),
                             _ref_root(tg, ch; n_proposal = 2_000, seed = 9,
                                       proposal = :gaussian, n_bootstrap = 12))
@@ -808,7 +810,7 @@ end
         A[7, j, 2] = NaN                   # (an Inf can map to a finite point)
         bad = Chains(A, names(ch))
         tmb = Dict{String, Any}()
-        gb = bridge_evidence(tg, bad; n_proposal = 3_000, seed = 42, n_bootstrap = 30,
+        gb = bridge_evidence(tg, bad; mixture = false, n_proposal = 3_000, seed = 42, n_bootstrap = 30,
                              timings = tmb)
         @test same_estimate(gb, _ref_root(tg, bad; n_proposal = 3_000, seed = 42,
                                           n_bootstrap = 30))
@@ -822,7 +824,7 @@ end
     @testset "bridge_evidence progress lines" begin
         out = mktemp() do path, io
             redirect_stdout(io) do
-                bridge_evidence(tg, ch; n_proposal = 3_000, seed = 42, n_bootstrap = 10,
+                bridge_evidence(tg, ch; mixture = false, n_proposal = 3_000, seed = 42, n_bootstrap = 10,
                                 show_progress = true)
             end
             flush(io); read(path, String)

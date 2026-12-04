@@ -143,7 +143,7 @@ function _bridge_guard(chains::MCMCChains.Chains, params::Params)
 end
 
 """
-    bridge_evidence(target, chains; n_proposal, seed, proposal, max_iter, tol,
+    bridge_evidence(target, chains; n_proposal, seed, proposal, mixture, max_iter, tol,
                     n_bootstrap, bootstrap_memory, show_progress, timings) -> NamedTuple
 
 Log-evidence by optimal bridge sampling from an existing posterior sample.
@@ -160,6 +160,16 @@ would land outside support and be wasted.
 the posterior is skewed or heavy-tailed — an over-narrow proposal is the one
 failure mode that biases bridge sampling badly, because the region where q has
 no mass never gets sampled.
+
+By default (`mixture = true`), a full-covariance Gaussian mixture is fitted by
+EM to up to 10,000 evenly spaced, whitened cold draws. BIC chooses 1–4
+components, each holding at least 2% of the draws. When more than one wins,
+the proposal is a Student-t mixture (ν=4), with moments and cluster fractions
+fitted from all finite draws. Otherwise the original single proposal is used,
+with exactly the same arithmetic and random draws. `mixture = false` forces
+that original path. The `proposal` result field retains the requested single
+family; `timings["proposal_components"]` and `timings["proposal_weights"]`
+record the reference actually used.
 
 `overlap` is the fraction of proposal draws with finite posterior density. It is
 the diagnostic that matters: below ~0.1 the proposal is a poor match and the
@@ -183,8 +193,10 @@ passes over the draws.
 
 Memory: the draws are not copied. They are read off the chain and mapped to
 the target's space as each pass needs them (`_BridgeDraws`), the proposal's
-mean and covariance come from one streaming pass (`_bridge_moments`), and
-what is kept is one `Float64` per posterior draw (its log ratio).
+mean and covariance come from one streaming pass (`_bridge_moments`). Mixture
+selection holds at most 10,000 transformed draws and, for a multimodal fit,
+one byte per chain draw for its cluster label. The ratios keep one `Float64`
+per posterior draw.
 
 The `n_bootstrap` resamples are solved in parallel, by as many workers as there
 are threads and `bootstrap_memory` bytes allow (2 bytes per posterior draw
@@ -206,6 +218,7 @@ function bridge_evidence(target::NereusTarget, chains::MCMCChains.Chains;
                          n_proposal::Int = 20_000,
                          seed::Int = 1,
                          proposal::Symbol = :student,
+                         mixture::Bool = true,
                          max_iter::Int = 1_000,
                          tol::Real = 1e-10,
                          n_bootstrap::Int = 200,
@@ -219,10 +232,10 @@ function bridge_evidence(target::NereusTarget, chains::MCMCChains.Chains;
                         proposal = proposal)
     timings === nothing || (timings["threads"] = Threads.nthreads())
 
-    # The draws' log ratios: one Float64 per posterior draw, the only
-    # chain-length array the estimator keeps.
+    # The draws' log ratios: one Float64 per posterior draw. Clustering's
+    # temporary byte labels do not enter the solver or bootstrap.
     rs = _bridge_ratios(target, chains, n_proposal, seed, proposal,
-                        show_progress, timings; use_lp = use_lp)
+                        show_progress, timings; use_lp = use_lp, mixture = mixture)
     rs.status === :too_few &&
         return (; log_z = NaN, se = NaN, n_post = rs.n_post, n_prop = 0,
                   iters = 0, converged = false, overlap = NaN,
@@ -327,15 +340,18 @@ finite in the target's space, and then nothing else is computed.
 
 No copy of the posterior is made. The draws are read off the chain, mapped
 to the target's space where each pass needs them (`_BridgeDraws`): once for the
-proposal's mean and covariance (`_bridge_moments`), once for the log ratios.
-The one chain-length array is the log ratios themselves, 8 bytes a draw. The
-version before materialised the transformed draws as a `d × N` matrix and
+proposal's mean and covariance (`_bridge_moments`), once for the log ratios,
+and, for a mixture candidate, once for cluster fractions and moments. Apart
+from clustering's temporary byte labels, the chain-length array is the log
+ratios themselves, 8 bytes a draw. The version before materialised the
+transformed draws as a `d × N` matrix and
 `cov` made a centred copy of it: 1.2 GB at 5.8 million draws of 13
 parameters, beside the 46 MB that are kept.
 """
 function _bridge_ratios(target::NereusTarget, chains::MCMCChains.Chains,
                         n_proposal::Int, seed::Int, proposal::Symbol,
-                        show_progress::Bool, timings; use_lp::Bool = true)
+                        show_progress::Bool, timings; use_lp::Bool = true,
+                        mixture::Bool = true)
     pnames = target.params.layout.unfrozen_names
     d = length(pnames)
 
@@ -373,6 +389,16 @@ function _bridge_ratios(target::NereusTarget, chains::MCMCChains.Chains,
     Lc = cholesky(Symmetric(Σ)).L
     ν  = 4.0
     lq = _BridgeLogq(μ, Lc, proposal, ν)
+    mix = mixture ? _bridge_stage!(() -> _bridge_mixture(D, mom), timings,
+                                   "mixture_fit") : nothing
+    if mix !== nothing
+        lq = mix.logq
+    end
+    if timings !== nothing
+        timings["proposal_components"] = mix === nothing ? 1 : length(mix.logq.weights)
+        timings["proposal_weights"] = mix === nothing ? [1.0] : copy(mix.logq.weights)
+        mix === nothing || (timings["proposal_bic"] = mix.bic)
+    end
 
     rng = MersenneTwister(seed)
     # Student-t draw = Gaussian scaled by sqrt(nu / chi2_nu); chi2 with integer
@@ -435,7 +461,7 @@ function _bridge_ratios(target::NereusTarget, chains::MCMCChains.Chains,
 
     Yp = Matrix{Float64}(undef, d, n_proposal)
     @inbounds for i in 1:n_proposal
-        Yp[:, i] = draw()
+        Yp[:, i] = mix === nothing ? draw() : _bridge_mixture_draw(rng, mix.logq)
     end
     v2 = Vector{Float64}(undef, n_proposal)
     qpb = ProgressBar("bridge proposal"; total = n_proposal, enabled = show_progress)
