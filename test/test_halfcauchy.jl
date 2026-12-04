@@ -63,6 +63,12 @@ end
             @test pr.dist.scale == scale
             @test bounds(pr) == (0.0, upper)
         end
+        rel = RelAstromData(t = [57000.0, 57001.0], ra_off = zeros(2), dec_off = zeros(2),
+                           ra_err = [0.0001, 0.0003], dec_err = [0.0002, 0.0004])
+        pr = Nereus.default_priors(p.config, Data(relastrom = rel))["sigma_as_GPI"]
+        @test pr.dist isa Nereus.HalfCauchy
+        @test pr.dist.scale ≈ median([rel.ra_err; rel.dec_err])
+        @test bounds(pr) == (0.0, 0.01) # preserve the cap floor while using the raw median
         # The actual walker path, including informed initialization, retains prior draws.
         pi = Params(max_kplanet = 1, planet_modes = [RV_ONLY], instruments = ic,
                     data = d, stability = :none,
