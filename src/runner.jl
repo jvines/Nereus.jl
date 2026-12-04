@@ -218,6 +218,8 @@ function run_job(cfg::AbstractDict)
         end
         _postfit_stage!(pf, "summary")
         _populate_summary!(summary, result, params, chains)
+        params.config.dr4_transit_jitter &&
+            (summary["dr4_transit_jitter"] = _dr4_transit_jitter_summary(params, data; chains, result))
         isempty(data.transit_times) ||
             (summary["transit_times"] = _transit_times_summary(chains, params, data))
         slots = _ttv_slots_summary(cfg, chains, params, data)
@@ -503,6 +505,8 @@ function _validate_config(cfg::AbstractDict)
     # ---- model ----
     if _has(cfg, :model)
         mdl = _get(cfg, :model)
+        _get(mdl, :dr4_transit_jitter; default = false) isa Bool ||
+            push!(errs, "model.dr4_transit_jitter must be true or false")
         # An obliquity model is one planet by construction; its block states
         # everything else.
         if _has(mdl, :obliquity)
@@ -1388,6 +1392,7 @@ function _parse_iad_block(block)
             ref_params     = _has(vals, :ref_params) ?
                              [Tuple(Float64.(_get(vals, :ref_params)))] : nothing,
             abscissa_kind  = Symbol(_get(vals, :abscissa_kind; default = "absolute")),
+            dr4            = _get(vals, :dr4; default = false),
         )
     else
         error("iad block needs `hip_id` (Hipparcos auto-fetch), " *
@@ -1920,6 +1925,7 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
         :stability       => _STAB[String(_get(mdl, :stability;
                                                 default = "none"))],
         :noise_models    => noise_models,
+        :dr4_transit_jitter => _get(mdl, :dr4_transit_jitter; default = false),
     )
     isempty(priors) || (p_kw[:priors] = priors)
     star.M_s !== nothing && (p_kw[:M_s] = Float64(star.M_s))
@@ -3439,15 +3445,39 @@ function _write_ppc_summary!(summary::Dict, out_dir::AbstractString, s::Abstract
     return
 end
 
-# χ²/N of the intermediate astrometry, over all of it and per IAD instrument:
-# χ²_min/N of `iad_log_likelihood`, through the residuals and at the draw the
-# `iad_residuals` panel uses (`_iad_oc` at the max-lp draw of the best-fit
-# cluster), so the number matches the one printed on that figure. The RV and
-# photometry χ² beside it are of the PPC's median model; an astrometric orbit
-# is read at max lp instead because its per-parameter median sits off the
-# ridge (Gaia-4: 1.45 against 1.38). An instrument is labelled by its jitter
-# name when it has one, else `IAD` (one instrument) or `IAD<index>`. `nothing`
-# without IAD.
+# Noise-model metadata and fitted values for summary.json, including models
+# with no white-jitter name. Posterior values use the residual plot's draw.
+function _dr4_transit_jitter_summary(params::Params, data::Data;
+                                     chains = nothing, theta = nothing, result = nothing)
+    if theta === nothing && chains !== nothing
+        theta = _theta_best_lp(chains, params; active_idx = _top_lp_draw_pool(chains))
+    elseif theta === nothing && result !== nothing && hasproperty(result, :x_map)
+        theta = Theta(params)
+        set_unfrozen!(theta, result.x_map)
+    end
+    datasets = Dict{String, Any}[]
+    iad = data.iad
+    slots = params.layout.systemic.dr4_transit_jitter
+    if iad !== nothing
+        groups = _iad_fov_transits(iad)
+        for (m, idx) in enumerate(slots)
+            idx == 0 && continue
+            pr = params.config.priors[params.layout.names[idx]]
+            push!(datasets, Dict{String, Any}(
+                "instrument_index" => m, "parameter" => params.layout.names[idx],
+                "unit" => "mas", "n_abscissae" => count(==(m), iad.inst),
+                "n_transits" => count(g -> iad.inst[first(g)] == m, groups),
+                "prior_scale_mas" => pr.dist isa HalfCauchy ? pr.dist.scale : nothing,
+                "sigma_transit_mas" => theta === nothing ? nothing : Float64(dr4_transit_jitter(theta, m))))
+        end
+    end
+    return Dict{String, Any}("enabled" => params.config.dr4_transit_jitter,
+                             "datasets" => datasets)
+end
+
+# χ²_min/N of the intermediate astrometry, total and per instrument, at the
+# max-lp draw used by the residual plot. RV and photometry use their PPC's
+# median model. `nothing` without IAD; names follow _iad_chi2_per_inst.
 function _iad_fit_summary(chains, params::Params, data::Data; bf_cutoff::Real = 10.0)
     data.iad === nothing && return nothing
     try

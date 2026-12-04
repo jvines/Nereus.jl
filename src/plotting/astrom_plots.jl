@@ -665,7 +665,7 @@ function plot_iad_residuals(chains, params, data;
 
         # Summary statistics as a corner annotation (titles are not used
         # in Nereus plots; goodness-of-fit info goes in a small text box).
-        rms = sqrt(sum(resid.^2 ./ σs.^2) / n)
+        rms = sqrt(sum(fit.chi2) / n)
         text!(ax_psi, 0.02, 0.95;
                text = "χ²/N = $(round(rms^2; digits=2))",
                align = (:left, :top), space = :relative, fontsize = 16)
@@ -1692,7 +1692,7 @@ scan direction `u = (sin ψ, cos ψ)`. `σ` is the per-abscissa error to weight
 by -- the reported one by default, `_iad_oc(...).σ` to include a fitted jitter.
 """
 function _iad_normal_points(iad, e::AbstractVector, gap::Real; psi_tol::Real = 1e-3,
-                            σ::AbstractVector = iad.abscissa_err)
+                            σ::AbstractVector = iad.abscissa_err, theta = nothing)
     n = length(e)
     ord = sortperm(collect(zip(iad.inst, iad.t)))
     groups = Vector{Vector{Int}}()
@@ -1710,8 +1710,27 @@ function _iad_normal_points(iad, e::AbstractVector, gap::Real; psi_tol::Real = 1
     m = length(groups)
     t̄, ē, σ̄, ux, uy = zeros(m), zeros(m), zeros(m), zeros(m), zeros(m)
     inst = zeros(Int, m)
+    transit2 = theta === nothing ? nothing : Nereus._dr4_transit_jitter2(theta, n_iad_inst(iad))
+    correlated = transit2 !== nothing && any(!iszero, transit2)
+    transit_id = zeros(Int, n)
+    if correlated
+        for (k, g) in enumerate(Nereus._iad_fov_transits(iad)); transit_id[g] .= k; end
+    end
     for (g, idx) in enumerate(groups)
         w  = [1 / σ[j]^2 for j in idx]
+        if correlated
+            # GLS mean for the displayed group, which may contain a subset
+            # of a transit or more than one transit. Each shared variance
+            # enters once; it cannot shrink as 1/sqrt(n_CCD).
+            w = [1 / (iad.abscissa_err[j]^2 + Float64(iad_jitter(theta, iad.inst[j]))^2) for j in idx]
+            block_w = Dict{Int, Float64}()
+            for (i, j) in enumerate(idx)
+                id = transit_id[j]; block_w[id] = get(block_w, id, 0.0) + w[i]
+            end
+            for (i, j) in enumerate(idx)
+                w[i] /= 1 + Float64(transit2[iad.inst[j]]) * block_w[transit_id[j]]
+            end
+        end
         W  = sum(w)
         t̄[g] = sum(w[i] * iad.t[j] for (i, j) in enumerate(idx)) / W
         ē[g] = sum(w[i] * e[j]     for (i, j) in enumerate(idx)) / W
@@ -1731,16 +1750,16 @@ end
 
 The along-scan O−C the IAD likelihood leaves behind at `theta`, with the
 orbits it subtracted and the per-abscissa error it weighted by:
-`(oc, σ, active_ks, orbs, M_secs, plx)`. `σ` includes the instruments'
-`sigma_iad_<name>` jitter at `theta` (`iad_sigma_eff`), so `Σ(oc/σ)²` is still
-`χ²_min`, and the catalogue solution removed is the jitter-weighted one.
+`(oc, σ, chi2, active_ks, orbs, M_secs, plx)`. `σ` is the marginal CCD
+uncertainty including both jitters (`iad_sigma_eff`). `sum(chi2)` is the
+correlated `χ²_min`; the catalogue solution uses the full block weights.
 
 Built from the likelihood's own helpers, never a copy of them:
 `_iad_active_orbits` picks the companions (astrometric mode, active in
 `theta`'s trans-dim state, coupled to the astrometry), `_iad_residuals!`
 subtracts their reflex and the sampled parallax, `_iad_normal_equations!`
 sets up the catalogue marginalisation and `_iad_marginalised_residuals!`
-removes its solution. So `Σ(oc/σ)²` is `χ²_min` of `iad_log_likelihood`.
+removes its solution. `_iad_residual_chi2` evaluates its block quadratic.
 A copy of that design in the plotting code once went stale and emptied
 `iad_residuals.png`; `plot_iad_residuals` and both
 epoch-astrometry figures come through here.
@@ -1766,13 +1785,15 @@ function _iad_oc(theta, data)
     v = zeros(n_q)
     s2 = Nereus._iad_jitter2(theta, n_inst)
     Nereus._iad_normal_equations!(A, v, iad, r, iad.pm_factor, pos_col,
-                                  s2 === nothing ? nothing : Float64.(s2))
+                                  s2 === nothing ? nothing : Float64.(s2),
+                                  Nereus._dr4_transit_jitter2(theta, n_inst))
     chol = LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A); check = false)
     # Rank-deficient design: the likelihood falls back to q ≡ 0, and so do we.
     q_opt = LinearAlgebra.issuccess(chol) ? (chol \ v) : zeros(n_q)
     oc = Nereus._iad_marginalised_residuals!(
         Vector{Float64}(undef, n), iad, r, q_opt, iad.pm_factor, pos_col)
-    return (oc = oc, σ = Nereus.iad_sigma_eff(theta, iad), active_ks = active_ks,
+    return (oc = oc, σ = Nereus.iad_sigma_eff(theta, iad),
+            chi2 = Nereus._iad_residual_chi2(theta, iad, oc), active_ks = active_ks,
             orbs = orbs, M_secs = M_secs, plx = plx)
 end
 
@@ -1791,7 +1812,7 @@ function _epoch_astrometry_oc(theta, data, planet_idx::Int)
     ki = findfirst(==(planet_idx), fit.active_ks)
     ki === nothing && return nothing
     return (orb = fit.orbs[ki], M_sec = fit.M_secs[ki], oc = fit.oc, σ = fit.σ,
-            plx = fit.plx)
+            chi2 = fit.chi2, plx = fit.plx)
 end
 
 # `plot_epoch_astrometry_orbit` itself is in astrometry_model_plot.jl, beside

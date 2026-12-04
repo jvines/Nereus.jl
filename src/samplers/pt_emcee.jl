@@ -2171,7 +2171,7 @@ function sample_pt_emcee(
                         state[t, w, d] = x_init[d] + 1e-3 * randn(rng)
                     end
                 else
-                    x_b = _draw_from_prior(target, rng)
+                    x_b = _draw_from_prior(target, rng; transit_jitter_start = true)
                     if init_plan !== nothing
                         # The planets from their residual periodograms.
                         th = thread_theta[slot]

@@ -137,6 +137,8 @@ docstring above for the full block grammar and example.
 - `companion_light` — the light a single-lined astrometric companion adds to
   the absolute-astrometry photocentre: `nothing` (default, main-sequence light
   in G above 0.08 M☉), `:dark`, or per planet (`resolve_companion_light`).
+- `dr4_transit_jitter = false` — opt in to a shared along-scan offset per
+  DR4 transit, in addition to independent CCD jitter (`IADData.dr4`).
 
 # Returns
 
@@ -206,6 +208,7 @@ function build_target(;
     # Light of each single-lined astrometric companion in the photocentre
     # (`CompanionLight`, `resolve_companion_light`). `nothing`: `:ms`.
     companion_light = nothing,
+    dr4_transit_jitter::Bool = false,
 )
     has_rv     = !isempty(rv)
     has_phot   = !isempty(phot)
@@ -445,6 +448,7 @@ function build_target(;
         ttv_epochs      = ttv_epochs,
         ttv_backend     = ttv_backend,
         companion_light = companion_light,
+        dr4_transit_jitter = dr4_transit_jitter,
     )
     require_a_Rs_source(params, data)
     require_iad_determined(params, data)

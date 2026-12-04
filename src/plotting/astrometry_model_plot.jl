@@ -102,7 +102,7 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     fit === nothing && return nothing
     (; orb, M_sec, oc, σ) = fit
 
-    np = _iad_normal_points(iad, oc, normal_point_gap; psi_tol = psi_tol, σ = σ)
+    np = _iad_normal_points(iad, oc, normal_point_gap; psi_tol = psi_tol, σ = σ, theta)
     mod_np = [star_reflex_offset(orb, t, M_sec) for t in np.t]
     xm = Float64[p[1] for p in mod_np]
     ym = Float64[p[2] for p in mod_np]
@@ -128,7 +128,7 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
     zoom = n_inst >= 2 ? argmin(med_σ) : 0
 
-    return (; iad, oc, σ, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
+    return (; iad, oc, σ, chi2 = fit.chi2, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
               cols = cool_pastel(n_inst))
 end
@@ -354,7 +354,7 @@ function _am_draw_oc!(ax, S, m::Int; x::Symbol = :epoch, tag = nothing)
     half = 1.3 * maximum(abs.(S.np.e[sel]) .+ S.np.σ[sel])
     ylims!(ax, -half, half)
     x === :phase && xlims!(ax, 0, 1)
-    χ2 = sum(abs2, S.oc[raw] ./ S.σ[raw]) / length(raw)     # σ incl. jitter
+    χ2 = sum(S.chi2[raw]) / length(raw)
     text!(ax, 0.98, 0.04; text = @sprintf("χ²/N = %.2f", χ2), space = :relative,
           align = (:right, :bottom), fontsize = 15)
     tag === nothing || text!(ax, 0.02, 0.96; text = tag, space = :relative,

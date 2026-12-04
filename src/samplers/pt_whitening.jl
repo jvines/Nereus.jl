@@ -410,7 +410,7 @@ function sample_pt_whitening(
             w = (task_idx - 1) % n_walkers_eff + 1
             rng = MersenneTwister(init_seeds[task_idx])
             for _ in 1:200
-                xb = _draw_from_prior(target, rng)
+                xb = _draw_from_prior(target, rng; transit_jitter_start = true)
                 if init_plan !== nothing
                     th = thread_theta[slot]
                     @inbounds for (d, idx) in enumerate(unfrozen_idx)

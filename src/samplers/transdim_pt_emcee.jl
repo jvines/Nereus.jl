@@ -1729,7 +1729,7 @@ function sample_transdim_pt_emcee(
                 # allow_nonfinite: the bare target scores all noise active (−Inf for
                 # eval-incompatible menu members); the real gate is eval_bounded!
                 # against this walker's toggled td_state, below.
-                x_b = _draw_from_prior(target, rng; allow_nonfinite=true)
+                x_b = _draw_from_prior(target, rng; allow_nonfinite=true, transit_jitter_start = true)
                 tinit_plan === nothing ||
                     _transit_init_draw!(x_b, tinit_plan, target.params.layout.unfrozen_priors, rng)
                 @inbounds for d in 1:n_dim

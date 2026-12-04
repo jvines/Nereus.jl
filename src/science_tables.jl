@@ -112,7 +112,7 @@ const _SCI_SYSTEM_UNITS = Dict{String, Tuple{String, Bool}}(
 # names carry a tag after the prefix. First match wins.
 const _SCI_PREFIX_UNITS = (
     # astrometric jitters, mas
-    ("sigma_as_", "mas"), ("sigma_iad_", "mas"),
+    ("sigma_as_", "mas"), ("sigma_iad_", "mas"), ("sigma_dr4_transit", "mas"),
     # CCF line components (src/ccf_data.jl): centres, amplitudes and widths on
     # the km/s velocity grid; trend γ̇·(t − t_ref) + ½γ̈·(t − t_ref)², t in days;
     # depths, continua, per-epoch scales and jitters in units of the normalised

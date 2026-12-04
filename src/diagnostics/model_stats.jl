@@ -722,9 +722,9 @@ end
 """
     _iad_chi2_per_inst(theta, data, params) -> Dict{String, Tuple{Float64, Int}} or nothing
 
-The IAD χ² per instrument at `theta`, `label => (χ², n)`: Σ (O−C/σ)² of
-`_iad_oc` (the abscissae less the orbit and the profiled catalogue
-correction, σ with the instrument's jitter), which sums to the χ²_min of
+The IAD χ² per instrument at `theta`, `label => (χ², n)`: the block quadratic
+of `_iad_oc` (the abscissae less the orbit and the profiled catalogue
+correction, with both jitter terms), which sums to the χ²_min of
 `iad_log_likelihood`. An instrument is labelled by its jitter name when it has
 one, else `IAD` (one instrument) or `IAD<index>`. `nothing` without IAD. Used
 by `_iad_fit_summary` (PPC) and `model_stats`.
@@ -733,7 +733,7 @@ function _iad_chi2_per_inst(theta, data::Data, params::Params)
     data.iad === nothing && return nothing
     fit = _iad_oc(theta, data)
     fit === nothing && return nothing
-    z2 = (fit.oc ./ fit.σ) .^ 2
+    z2 = fit.chi2
     inst = data.iad.inst
     names = params.config.instruments.iad_names
     ms = sort(unique(inst))

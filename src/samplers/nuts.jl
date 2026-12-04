@@ -51,7 +51,8 @@ Draw a random initial position (in bounded space) that gives a finite
 log-posterior. Uses rejection sampling to avoid unphysical regions.
 """
 function _draw_from_prior(target::NereusTarget, rng::AbstractRNG;
-                           max_attempts::Int=1000, allow_nonfinite::Bool=false)
+                           max_attempts::Int=1000, allow_nonfinite::Bool=false,
+                           transit_jitter_start::Bool=false)
     params = target.params
     layout = params.layout
     n = length(layout.unfrozen_idx)
@@ -89,6 +90,13 @@ function _draw_from_prior(target::NereusTarget, rng::AbstractRNG;
             ps = layout.unfrozen_priors[i]
             u = rand(rng)
             val = quantile(ps, u)
+            # Seed a new transit-noise axis near its half-Cauchy scale. A
+            # small spread keeps an ensemble's affine span full-dimensional.
+            # Use the existing uniform draw so disabled models retain their RNG stream.
+            if transit_jitter_start && startswith(layout.unfrozen_names[i], "sigma_dr4_transit") && ps.dist isa HalfCauchy
+                lo, hi = bounds(ps)
+                val = clamp(ps.dist.scale * exp(0.1 * (2u - 1)), lo, hi)
+            end
             if !isfinite(val)
                 lo, hi = bounds(ps)
                 val = if isfinite(lo) && isfinite(hi)
