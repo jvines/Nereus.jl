@@ -253,7 +253,12 @@ ESS at a wrong orbit. See [Samplers](samplers.md).
 **`transdim`** — `max_kplanet` (required), `birth_strategies`
 (`PriorBirth`, `InformedBirth`, `JointInformedBirth`, `DonorBirth`,
 `MoMSBirth`), `birth_weights` (same length), `transdim_fraction`
-(default 0.3), `planets`, `noise`.
+(default 0.3), `planets`, `noise`. Without `birth_strategies`, the default
+is equal shares of `PriorBirth` and RV-only `InformedBirth`;
+`informed_weight` (number in [0, 1], default 0.5) sets the informed share.
+Explicit strategies and weights take precedence. `JointInformedBirth` adds
+photometric BLS only when explicitly listed. For `transdim_pt_emcee`,
+`sampler.kwargs.informed_birth_fraction` overrides the informed share.
 
 **`noise_models`** — list of `{ "kind": "<Kind>", ... }`. Kinds:
 `CeleriteRotation`, `CeleriteSHO`, `CeleriteRotationFM17`,

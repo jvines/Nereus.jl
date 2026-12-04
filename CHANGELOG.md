@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- Trans-dimensional planet births default to equal prior/RV-only informed shares (`transdim.informed_weight`); `transdim_pt_emcee` honours configured informed types and uses photometric BLS only for explicit `JointInformedBirth`.
+
 ### Added (astrometry)
 
 - **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,

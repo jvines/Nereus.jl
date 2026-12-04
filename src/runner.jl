@@ -679,6 +679,10 @@ function _validate_config(cfg::AbstractDict)
     if _has(cfg, :transdim) && _get(cfg, :transdim) !== false
         td = _get(cfg, :transdim)
         _has(td, :max_kplanet) || push!(errs, "missing `transdim.max_kplanet`")
+        if _has(td, :informed_weight) &&
+           !_valid_informed_weight(_get(td, :informed_weight))
+            push!(errs, "transdim.informed_weight must be a number in [0, 1]")
+        end
         if _has(td, :birth_strategies)
             for s in _get(td, :birth_strategies)
                 String(s) in _KNOWN_BIRTH_STRATEGIES || push!(errs,
@@ -2618,6 +2622,10 @@ function _job_transdim_noise(cfg)
     return tog isa AbstractVector && !isempty(tog)
 end
 
+# Shared by job validation and the direct builder; JSON booleans are not weights.
+_valid_informed_weight(w) =
+    w isa Real && !(w isa Bool) && isfinite(w) && 0 <= w <= 1
+
 """
     _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                     noise_models_cfg = nothing) -> TransDimConfig
@@ -2637,12 +2645,27 @@ The trans-dim block of a job config. Its noise menu comes from one of:
 given: switchable models with switching off is never what a config means.
 With `noise_models` given, co-activity the likelihood cannot score is refused
 (`validate_noise_coactivity`).
+
+Without `birth_strategies`, planet proposals mix `PriorBirth` with RV-only
+`InformedBirth` in equal shares. `informed_weight` sets the latter's share
+(a number in [0, 1], default 0.5) only when `birth_strategies` is absent.
+An explicit strategy list and its `birth_weights` are used as given;
+`JointInformedBirth` must be listed to use photometric BLS proposals.
+The sampler's `informed_birth_fraction` kwarg overrides the informed share.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                          noise_models_cfg = nothing)
-    bstr = String.(_get(td_cfg, :birth_strategies; default = ["PriorBirth"]))
+    informed_weight = _has(td_cfg, :informed_weight) ?
+        _get(td_cfg, :informed_weight) : 0.5
+    _valid_informed_weight(informed_weight) || throw(ArgumentError(
+        "transdim.informed_weight must be a number in [0, 1]"))
+    explicit_births = _has(td_cfg, :birth_strategies)
+    bstr = String.(_get(td_cfg, :birth_strategies;
+                       default = ["PriorBirth", "InformedBirth"]))
     strategies = [_BIRTH_TYPES[s]() for s in bstr]
-    weights    = Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies))))
+    weights = explicit_births ?
+        Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies)))) :
+        Float64[1 - informed_weight, informed_weight]
     # With a `noise_menu` block, the toggleable set + exclusion groups come from
     # the SERVER-BUILT menu (same NoiseModel objects as params.config.noise_models
     # — identity matters downstream). A config that sets both is contradictory:

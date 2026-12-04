@@ -620,26 +620,23 @@ selection on planet count.
   data-informed births (gated on β > 0.3) and every cold-side move are
   exercised. `test/test_transdim_likelihood_off.jl` runs it.
 - Planet births and deaths use `td.birth_strategies` with `td.birth_weights`:
-  `InformedBirth`/`JointInformedBirth` are the data-informed births below,
+  `InformedBirth` uses only the RV residual Lomb–Scargle periodogram, even
+  with photometry present. `JointInformedBirth` combines RV and photometric
+  BLS peaks and runs only when explicitly configured.
   `PriorBirth` draws from the prior and `MoMSBirth` is the native MoMS Gaussian
   RW (`DonorBirth` needs a population and is refused). Each strategy's birth
   pairs with its own death, and the strategy is drawn with the same weights for
   both, so each pair keeps detailed balance. Informed births run only at
   β > 0.3 (below); on hotter rungs their weight goes to the other strategies,
-  or to MoMS if there are none. These fields used to be ignored: every run drew
-  MoMS or informed births half and half whatever the config said.
+  or to MoMS if there are none. The default is equal shares of `PriorBirth`
+  and RV-only `InformedBirth`. If both informed types are configured, their
+  informed share is split according to their relative weights.
 - `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
   informed share of `td.birth_weights` (the rest then goes to the config's
   other strategies, or to MoMS). `nothing` keeps the config's weights.
-  The informed births are a
-  data-informed proposal (`JointInformedBirth`: BLS photometry peaks + RV
-  Lomb-Scargle, with depth→radius→mass→K and BLS-t0 anchoring; auto-falls back
-  to RV-only `InformedBirth` when there is no photometry) instead of the native
-  MoMS Gaussian RW. Forward/reverse use the same strategy family so detailed
-  balance is preserved (same pattern as `sample_moms`). Critical for finding
-  weak / arbitrary-period planets. It defaulted to `0.0` while this line called
-  it critical, and at 0.0 the blind births missed an easy 12.3 d, K = 12 m/s
-  planet outright: P(Nₚ = 0) = 0.84 with no draw at the period.
+  Relative weights within the informed and blind families are preserved.
+  When enabling informed births on a config with no informed strategy, the
+  override uses RV-only `InformedBirth`.
 
 # PT / ensemble kwargs (same as `sample_pt_emcee`)
 - `n_temps::Int = 16` — was 5, for the reason `sample_pt_emcee` gives. On the
@@ -846,28 +843,47 @@ selection on planet count.
   an earlier fit on the same target left them apart.
 """
 # The planet-birth mixture of `td`: (blind strategies, their normalised
-# weights, informed share). Informed = InformedBirth/JointInformedBirth (both run
-# as JointInformedBirth, which falls back to the RV-only birth without
-# photometry); MoMSBirth stands for the sampler's own MoMS strategy, so it is
-# kept as the type. `frac` overrides the informed share.
+# weights, informed share, informed strategies, their normalised weights).
+# Keep the configured informed instances: only JointInformedBirth uses BLS.
+# MoMSBirth stands for the sampler's own MoMS strategy, so it is kept as the
+# type. `frac` overrides the total informed share, not the conditional mix.
 function _td_birth_mix(td, frac)
-    blind = Any[]; w = Float64[]; winf = 0.0
+    blind = Any[]; w = Float64[]
+    informed = BirthStrategy[]; iw = Float64[]
     for (s, wi) in zip(td.birth_strategies, td.birth_weights)
+        isfinite(wi) && wi >= 0 || throw(ArgumentError(
+            "transdim_pt_emcee: birth weights must be finite and nonnegative"))
         if s isa Union{InformedBirth, JointInformedBirth}
-            winf += wi
+            wi > 0 && (push!(informed, s); push!(iw, wi))
         elseif s isa Union{PriorBirth, MoMSBirth}
-            push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
+            if wi > 0
+                push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
+            end
         else
             throw(ArgumentError("transdim_pt_emcee: birth strategy " *
                 "$(typeof(s)) is not supported (PriorBirth, MoMSBirth, " *
                 "InformedBirth, JointInformedBirth)"))
         end
     end
+    winf = sum(iw; init = 0.0)
     tot = winf + sum(w; init = 0.0)
     f = frac === nothing ? (tot > 0 ? winf / tot : 0.0) : Float64(frac)
     0.0 <= f <= 1.0 || throw(ArgumentError("informed_birth_fraction must be in [0, 1]; got $f"))
     w = isempty(w) ? w : w ./ sum(w)
-    return (blind, w, f)
+    # The kwarg may enable informed proposals on a blind-only config.
+    if isempty(informed)
+        push!(informed, InformedBirth()); push!(iw, 1.0)
+    else
+        iw ./= winf
+    end
+    return (blind, w, f, informed, iw)
+end
+
+# Conditional informed-family draw, shared by the birth and death kernels.
+function _pick_informed_birth(informed, w, rng)
+    i = length(informed) == 1 ? 1 :
+        something(findfirst(>=(rand(rng)), cumsum(w)), length(w))
+    return informed[i]
 end
 
 # One blind strategy by weight; MoMS (the sampler's `moms`) when the config
@@ -970,7 +986,7 @@ function sample_transdim_pt_emcee(
     moms_init_scale         = Float64(moms_init_scale)
     # Birth strategies from the config: the informed share and the blind
     # strategies with their weights (`_td_birth_mix`).
-    blind_births, blind_w, informed_birth_fraction =
+    blind_births, blind_w, informed_birth_fraction, informed_births, informed_w =
         _td_birth_mix(td, informed_birth_fraction)
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
@@ -1071,7 +1087,9 @@ function sample_transdim_pt_emcee(
                            for g in td.noise_exclusion_groups],
               transdim_fraction = td.transdim_fraction),
         inclusion_prior, moms_init_scale, informed_birth_fraction,
-        birth_mix = (string.(blind_births), blind_w),
+        birth_mix = (blind = string.(blind_births), blind_weights = blind_w,
+                     informed = content_hash(informed_births),
+                     informed_weights = informed_w),
         target_birth_accept, n_birth_refine, n_birth_tries, n_noise_bridge,
         n_noise_relax, noise_swap, noise_swap_rate = Float64(noise_swap_rate),
         ((noise_state_swap && noise_swap && td.noise && !isempty(td.noise_exclusion_groups)) ?
@@ -2632,29 +2650,19 @@ function sample_transdim_pt_emcee(
                 p_birth, _ = _birth_death_probs(n_active, max_k)
                 do_birth = rand(trng) < p_birth
 
-                # With probability `informed_birth_fraction`, use a DATA-INFORMED
-                # birth: JointInformedBirth (BLS photometry peaks + RV Lomb-Scargle,
-                # proposing P from the peak, K from depth→radius→mass, Tc from the
-                # BLS t0) when photometry is present, self-degrading to RV-only
-                # InformedBirth when t_phot is empty (birth_strategies.jl:748).
-                # Otherwise the native MoMS Gaussian RW around off_values. Forward
-                # and reverse use the SAME strategy family so detailed balance holds
-                # (mirrors sample_moms): MoMS births pair with the deterministic
-                # MoMS death; informed births pair with the generic uniform death
-                # (its reverse density is carried in the informed log_q). The spike-
-                # and-slab prior below always uses the MoMS `strategy` — its Bernoulli
-                # structure is strategy-independent.
-                # Informed births only on the cold side of the ladder: at β ≲ 0.3
-                # the tempered gain β·ΔlogL can't overcome the informed proposal's
-                # Hastings density penalty (~16 in ln p), so they are near-always
-                # rejected AND each hot junk-state would mint a fresh state-keyed
-                # BLS cache (~0.5 s build) — all cost, no benefit. Hot exploration
-                # belongs to the prior/MoMS births. The informed/MoMS mixture
-                # weight is fixed per temp and shared by the paired birth/death
-                # kernels, so detailed balance within each temp is unaffected.
+                # Draw the configured family for either direction of the move.
+                # InformedBirth is RV-only; JointInformedBirth also uses BLS.
+                # Each informed birth pairs with the generic uniform death
+                # carrying that strategy's reverse density. MoMS pairs with its
+                # deterministic death. The spike-and-slab prior always uses the
+                # MoMS `strategy`, independently of the proposal family.
+                # Informed moves run only at β > 0.3; hotter rungs use the blind
+                # strategies (or MoMS). These weights depend only on temperature
+                # and are identical for the paired birth and death kernels.
                 use_informed = informed_birth_fraction > 0.0 && βs[t] > 0.3 &&
                                 rand(trng) < informed_birth_fraction
-                chosen_strategy = use_informed ? JointInformedBirth() :
+                chosen_strategy = use_informed ?
+                    _pick_informed_birth(informed_births, informed_w, trng) :
                     _pick_blind_birth(blind_births, blind_w, strategy, trng)
                 # A death's reverse density can fill the entry of the state it
                 # leads to, so those keys are recorded as well.

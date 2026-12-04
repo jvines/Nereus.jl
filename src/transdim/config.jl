@@ -18,8 +18,9 @@ struct PriorBirth <: BirthStrategy end
 """
     InformedBirth()
 
-Propose period from Lomb-Scargle periodogram of residuals,
-other parameters from prior. Much higher acceptance on real signals.
+Propose from the RV residual Lomb–Scargle peaks, with amplitude and phase
+informed by the RV fit. Uses cached peaks and never runs photometric BLS,
+even when photometry is present. See `propose_planet_birth` for the full density.
 """
 struct InformedBirth <: BirthStrategy end
 
@@ -95,7 +96,7 @@ exploration. `td=nothing` (default) means fixed-dim.
 - `noise::Bool=false`        — enable noise component toggling
 - `toggleable::Vector{NoiseModel}=[]` — which noise components can toggle
 - `birth_strategies::Vector{BirthStrategy}=[PriorBirth(), InformedBirth()]`
-- `birth_weights::Vector{Float64}=[0.3, 0.7]`
+- `birth_weights::Vector{Float64}=[0.5, 0.5]` — equal prior and RV-only informed births
 - `transdim_fraction::Float64=0.2` — fraction of moves that are birth/death
 - `noise_exclusion_groups::Vector{Vector{NoiseModel}}=[]` — user-declared
   sets of mutually-exclusive toggleable noise models. At most one model
@@ -136,7 +137,7 @@ function TransDimConfig(;
     noise::Bool = false,
     toggleable::Vector{<:NoiseModel} = NoiseModel[],
     birth_strategies::Vector{<:BirthStrategy} = BirthStrategy[PriorBirth(), InformedBirth()],
-    birth_weights::Vector{Float64} = Float64[0.3, 0.7],
+    birth_weights::Vector{Float64} = Float64[0.5, 0.5],
     transdim_fraction::Float64 = 0.2,
     noise_exclusion_groups::Vector{<:Vector{<:NoiseModel}} = Vector{NoiseModel}[],
     alias_jump_fraction::Float64 = 0.0,

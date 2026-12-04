@@ -67,7 +67,7 @@ TransDimConfig(;
     noise::Bool           = false,            # enable noise toggling
     toggleable::Vector{<:NoiseModel} = NoiseModel[],
     birth_strategies::Vector{<:BirthStrategy} = [PriorBirth(), InformedBirth()],
-    birth_weights::Vector{Float64}           = [0.3, 0.7],
+    birth_weights::Vector{Float64}           = [0.5, 0.5],
     transdim_fraction::Float64               = 0.2,
     noise_exclusion_groups::Vector{<:Vector{<:NoiseModel}} = Vector{NoiseModel}[],
 )
@@ -116,11 +116,13 @@ peak is rare), but always valid.
 
 ### `InformedBirth()`
 
-Propose period from a Lomb-Scargle periodogram of the **residuals**,
-other parameters from the prior. Each iteration recomputes the
-periodogram against the current chain state's residuals, so the
-proposal distribution adapts as planets are added or removed. Much
-higher acceptance on real RV signals.
+Propose period from a Lomb–Scargle periodogram of the **RV residuals**,
+with RV amplitude and phase estimates guiding the proposal. This strategy
+never runs photometric BLS, even with photometry present. Peaks are cached
+per walker RNG and rounded active-period set, and refreshed every 500
+informed birth calls for that entry. A death's reverse density reads the
+same cached peaks without advancing the counter or refreshing populated
+entries; a missing entry is built once from the post-death residuals.
 
 ### `JointInformedBirth()`
 
@@ -180,6 +182,15 @@ TransDimConfig(;
 Each birth move samples a strategy according to `birth_weights`; the
 death move always uses the inverse-of-birth (no separate kill
 strategy), preserving detailed balance.
+
+For `transdim_pt_emcee`, the default is a 50:50 mixture of `PriorBirth`
+and RV-only `InformedBirth`. The configured informed type is preserved;
+if both informed types are listed, they divide the informed share by their
+relative weights. Informed proposals run only at β > 0.3. Hotter rungs use
+the blind strategies, or native MoMS if none are listed. Informed deaths
+select a planet uniformly and carry the reverse density of the chosen
+informed birth. `informed_birth_fraction` overrides the total informed
+share while preserving the conditional strategy weights.
 
 ## `noise_exclusion_groups`
 
@@ -571,7 +582,12 @@ The standard production entry point is the JSON/Dict-driven
 `run_job`. A trans-dim job needs a top-level `transdim` block; the
 validator enforces it for the four samplers above
 (`runner.jl:526`). Birth strategies are named by string
-(`runner.jl:318`).
+(`runner.jl:318`). Without `birth_strategies`, the runner builds
+`[PriorBirth(), InformedBirth()]` with weights `[0.5, 0.5]`.
+`transdim.informed_weight` changes the informed share (a number in [0, 1]);
+it is used only when `birth_strategies` is absent. Explicit strategies and
+their weights are used as given, including a prior-only configuration.
+`sampler.kwargs.informed_birth_fraction` takes precedence over this share.
 
 ```json
 {
