@@ -1,12 +1,15 @@
 using Test, Nereus, Random, Distributions, Serialization
 
-# End-to-end cache/RNG/resume checks use a one-dimensional normal target.
-# Nearly frozen stretch moves retain a deliberately misplaced group when the
-# reset is disabled. The bimodal target itself is checked below without I/O.
+# At times separated by one period, a circular RV orbit with zero observed
+# velocity has two phase modes, at pi/2 and 3pi/2. A normal phase prior makes
+# the second mode 50 ln p lower. Nearly frozen stretch moves isolate the reset
+# from ordinary mixing; checkpoint seeding puts three walkers in each minor mode.
 function _stray_target()
-    build_target(rv = (X = (data = (t = [1.0, 2.0, 3.0, 4.0],
-        rv = zeros(4), rv_err = fill(1e6, 4)),
-        gamma = NormalPrior(0.0, 1.0, -20.0, 20.0), sigma = 0.0),))
+    build_target(time_anchor = :Mo,
+        planets = (b = (P = 3.0, K = 1.0, sesinw = 0.0, secosw = 0.0,
+            Mo = NormalPrior(pi / 2, pi / 10, 0.0, 2pi)),),
+        rv = (X = (data = (t = 2459000.0 .+ [0.0, 3.0, 6.0, 9.0],
+            rv = zeros(4), rv_err = fill(0.01, 4)), gamma = 0.0, sigma = 0.0),))
 end
 const _STRAY_KW = (n_temps = 2, betas = [1.0, 0.0], n_walkers = 12,
     n_burnin = 20, stray_every = 5, prune_stranded = false,
@@ -16,16 +19,16 @@ const _STRAY_KW = (n_temps = 2, betas = [1.0, 0.0], n_walkers = 12,
 function _stray_seed(path; enabled = true)
     tg = _stray_target()
     sample_pt_emcee(tg, tg.data; _STRAY_KW..., n_steps = 1,
-                    stray_reset = enabled, init = [0.0], checkpoint = path)
+                    stray_reset = enabled, init = [pi / 2], checkpoint = path)
     ck = open(deserialize, path)
     s = ck.state
     @test size(s.state) == (2, 12, 1)
     ps = tg.params.layout.unfrozen_priors[1]
     for t in 1:2, w in 10:12
-        x = 10.0 + (w - 11) * 1e-3
+        x = 3pi / 2 + (w - 11) * 1e-3
         s.state[t, w, 1] = x
         s.logπ[t, w] = logpdf(ps, x)
-        # This target has only gamma, so evaluate its physical posterior.
+        # The phase is the only free parameter; evaluate its physical posterior.
         s.logL[t, w] = Nereus.logdensity_bounded(tg, [x]) - s.logπ[t, w]
     end
     @test s.logπ[1, 1] - s.logπ[1, 11] > 40
@@ -53,9 +56,9 @@ end
         _stray_continue(split, 11)
         resumed = _stray_continue(split, 24)
         # First recorded step follows burn-in, for every cold walker.
-        @test all(abs.(r.chains.value.data[1, 1, :]) .< 0.1)
+        @test all(abs.(r.chains.value.data[1, 1, :] .- pi / 2) .< 0.1)
         @test all(occursin("stray_resets", line) for line in eachline(joinpath(dir, "progress.jsonl")))
-        @test any(no.chains.value.data[1, 1, :] .> 9.0)
+        @test any(no.chains.value.data[1, 1, :] .> 4.5)
         @test r.stray_resets == 6
         @test no.stray_resets == 0
         @test r.chains.value.data == again.chains.value.data == resumed.chains.value.data
