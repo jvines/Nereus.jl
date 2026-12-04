@@ -1255,6 +1255,9 @@ in place.
   did.
 - `init::Union{Nothing,Vector{Float64}}=nothing` — bounded-space walker
   init point (Gaussian scatter around it).
+- `bridge_n::Int=20_000`, `bridge_proposal=:student` — bridge proposal draws
+  and reference family (`:student` or `:gaussian`; strings also accepted).
+  Both are post-processing options and may change when resuming a checkpoint.
 - `init_strategy::Symbol=:prior` — how walkers are initialized when
   `init === nothing`:
     - `:prior` (default, astroEMPEROR-style) — every walker at every
@@ -1530,6 +1533,7 @@ function sample_pt_emcee(
     swap_min::Real = 0.05,
     bridge_headline::Bool = true,
     bridge_n::Int = 20_000,
+    bridge_proposal::Union{Symbol,AbstractString} = :student,
     bridge_warn_tol::Real = 20.0,
     evidence_postfit::Bool = false,
     untemper_transit::Bool = false,
@@ -1551,6 +1555,9 @@ function sample_pt_emcee(
     progress_log::Union{Nothing,AbstractString,Symbol} = nothing,
 )
     _check_burnin("pt_emcee", n_steps, n_burnin; thin, checkpoint)
+    bridge_proposal = Symbol(bridge_proposal)
+    bridge_proposal in (:student, :gaussian) || throw(ArgumentError(
+        "bridge_proposal must be :student or :gaussian; got :$bridge_proposal"))
     # JSON delivers floats-as-Int and arrays-as-JSON3.Array; normalize.
     stretch_a       = Float64(stretch_a)
     # The DE share (src/samplers/de_move.jl).
@@ -2804,7 +2811,7 @@ function sample_pt_emcee(
     # Bridge sampling from the cold chain we already have. Touches no hot rung,
     # and assumes only that the fitted reference OVERLAPS the posterior -- not
     # that the posterior is Gaussian about its mode. Requires an unconstrained
-    # target, as the proposal is Gaussian on R^n.
+    # target, as the proposal is fitted on R^n.
     #
     # Costs `bridge_n` likelihood evaluations: the posterior at every kept
     # draw is its `:lp` (log prior + log L in the bounded space) plus the
@@ -2823,7 +2830,8 @@ function sample_pt_emcee(
     bridge_se = NaN
     if bridge_headline && target.transform !== nothing
         try
-            b = bridge_evidence(target, chains; n_proposal = bridge_n, seed = seed)
+            b = bridge_evidence(target, chains; n_proposal = bridge_n,
+                                proposal = bridge_proposal, seed = seed)
             if b.converged && isfinite(b.log_z)
                 log_z_bridge = b.log_z
                 bridge_overlap = b.overlap

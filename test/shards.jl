@@ -238,6 +238,8 @@ const TEST_UNITS = [
     # The bridge-sampling evaluator through the workspace likelihoods.
     (name = "test_bridge_workspace.jl", seconds = 11, files = ["test_bridge_workspace.jl"]),
     (name = "test_bridge_threading.jl", seconds = 2, files = ["test_bridge_threading.jl"]),
+    # Small offset-only fits; runtime estimate, pending a Julia run.
+    (name = "test_bridge_config.jl", seconds = 45, files = ["test_bridge_config.jl"]),
     # The bridge solver and parallel bootstrap against the serial ones they
     # replaced, and the chain's :lp standing in for evaluations.
     (name = "test_bridge_bootstrap.jl", seconds = 19, files = ["test_bridge_bootstrap.jl"]),
