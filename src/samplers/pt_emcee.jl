@@ -1751,7 +1751,7 @@ in place.
   `progress.jsonl` in `output_dir` unless the job gives one (`null` turns it
   off).
 """
-function sample_pt_emcee(
+@checkpoint_signals function sample_pt_emcee(
     target::NereusTarget,
     data::Data;
     n_temps::Int = 16,
@@ -2917,7 +2917,8 @@ function sample_pt_emcee(
         # The file is looked for every few seconds (and at every diagnostic),
         # never per step. During burn-in there is nothing to keep: an error.
         _step_hook!(step, sc)
-        stop_now = _stop_check!(sc, n_evals_atomic[];
+        signal_stop = _checkpoint_stop_requested(ck_path, step)
+        stop_now = signal_stop ? nothing : _stop_check!(sc, n_evals_atomic[];
                     force = step > b_end && (step - b_end) % diag_cadence == 0)
         if stop_now !== nothing
             step <= b_end && throw(_stop_in_burnin_error(
@@ -2926,7 +2927,7 @@ function sample_pt_emcee(
         end
 
         if ck_path !== nothing && (step == n_steps || (convergence_stop && converged_at > 0) ||
-                                   stop_now !== nothing ||
+                                   signal_stop || stop_now !== nothing ||
                                    time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "pt_emcee", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, betas = βs, rng_master,
@@ -2944,8 +2945,26 @@ function sample_pt_emcee(
                 burnin_ext = (b_end, b_last, b_passes), evidence_blocks = ev_blocks,
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 _circular_wrap_ck(cw_dims, rngs_cw, cw_proposed, cw_accepted)...))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+
+        if signal_stop && plog !== nothing
+            el = time() - t_loop
+            _pt_log_line(plog, plog_warned; step, n_steps, n_burnin = b_end,
+                final = true, elapsed = el, rate = (step - step0) / max(el, 1e-9),
+                n_evals = n_evals_atomic[], accept_within, propose_within,
+                accept_swap, propose_swap,
+                lp = _pt_cold_lp(state, logπ_arr, logL_arr, flat_shift),
+                diag = step > b_end ?
+                    _pt_convergence(samples, keep_idx, n_walkers_eff, science_cols;
+                                    canon = AngleCanon(params)) :
+                    _pt_ring_diag(burn_ring, burn_next, burn_count, circ_pos),
+                window = step > b_end ? [b_end + 1, step] :
+                    _pt_burn_window(step, burn_stride, burn_count),
+                names = sci_names, stray_resets)
+        end
+        _checkpoint_stop!(signal_stop, step, pb)
 
         # ---- Run-until-converged: stop once the science params clear the
         # gate for `n_converged_checks` consecutive diagnostics ----------

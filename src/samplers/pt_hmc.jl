@@ -273,6 +273,7 @@ function _pt_hmc_core(parts, dim::Int,
     save !== nothing && saved === nothing &&
         save(_pt_hmc_snapshot(0, βs, states, sweep_rng, sumL, sumL2, nL,
                               evidence_acc, cold_ys, swap_acc, ev_blocks))
+    _checkpoint_stop!(_checkpoint_stop_requested(save, sweep0), sweep0, pb)
     last_ck = time()
 
     for sweep in (sweep0 + 1):n_sweeps
@@ -315,12 +316,15 @@ function _pt_hmc_core(parts, dim::Int,
         for w in 1:W; push!(cold_ys, copy(states[n_temps, w].θ)); end
         update!(pb; n_done = sweep,
                 fields = (:logL => round(states[n_temps, 1].logL, digits = 2),))
+        signal_stop = _checkpoint_stop_requested(save, sweep)
         if save !== nothing &&
-           (sweep == n_sweeps || time() - last_ck >= checkpoint_interval)
+           (signal_stop || sweep == n_sweeps || time() - last_ck >= checkpoint_interval)
             save(_pt_hmc_snapshot(sweep, βs, states, sweep_rng, sumL, sumL2, nL,
                                   evidence_acc, cold_ys, swap_acc, ev_blocks))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, sweep, pb)
     end
     finish!(pb)
 
@@ -421,7 +425,7 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
   interval, target acceptance, warm start or seed, or if `n_sweeps` is below
   the sweeps it already holds.
 """
-function sample_pt_hmc(
+@checkpoint_signals function sample_pt_hmc(
     target::NereusTarget;
     n_temps::Int = 12,
     n_sweeps::Int = 1500,

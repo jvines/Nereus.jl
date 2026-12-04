@@ -283,7 +283,9 @@ checkpoint fingerprint (`sample_pt` passes it; `nothing` derives it from
 after iteration `halt_after` and throws `InterruptException`, as a killed run
 would.
 """
-function _sample_pt_transdim(
+@checkpoint_signals (td.planets && td.transdim_fraction > 0 &&
+    any(s -> s isa Union{InformedBirth, JointInformedBirth}, td.birth_strategies) ?
+    nothing : checkpoint) function _sample_pt_transdim(
     target::NereusTarget,
     td::TransDimConfig;
     n_rounds::Int = 15,
@@ -769,14 +771,17 @@ function _sample_pt_transdim(
             # on a round's last iteration: that one is written after the
             # round's closing steps below, so a boundary checkpoint never
             # leaves them half done.
+            signal_stop = _checkpoint_stop_requested(ck_path, iter)
             if ck_path !== nothing && it < n_iter_this_round &&
-               (time() - last_ck >= ck_every || iter == halt_after)
+               (signal_stop || time() - last_ck >= ck_every || iter == halt_after)
                 _pt_write_checkpoint(ck_path, ck_fp, iter, replicas, rng,
                     chain_rngs, chain_ctrs, chain_ws, cold_samples,
                     cold_n_planets, cold_noise, cold_planet_active,
                     evidence_acc, prev_np_post, circ, params; swap_n, swap_a, ev_blocks,
                 extra = _pt_period_jump_ck(pj_plan, pj_proposed, pj_accepted))
+                signal_stop |= _checkpoint_signal_pending()
                 last_ck = time()
+                _checkpoint_stop!(signal_stop, iter, pb)
                 iter == halt_after && throw(InterruptException())
             end
         end
@@ -827,14 +832,17 @@ function _sample_pt_transdim(
 
         # Checkpoint: every `checkpoint_interval` s, on the last round, and
         # before an early stop (src/checkpoint.jl).
-        if ck_path !== nothing && (stop_early || round == n_rounds ||
+        signal_stop = _checkpoint_stop_requested(ck_path, iter)
+        if ck_path !== nothing && (signal_stop || stop_early || round == n_rounds ||
                                    time() - last_ck >= ck_every || iter == halt_after)
             _pt_write_checkpoint(ck_path, ck_fp, iter, replicas, rng,
                 chain_rngs, chain_ctrs, chain_ws, cold_samples,
                 cold_n_planets, cold_noise, cold_planet_active,
                 evidence_acc, prev_np_post, circ, params; swap_n, swap_a, ev_blocks,
                 extra = _pt_period_jump_ck(pj_plan, pj_proposed, pj_accepted))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
+            _checkpoint_stop!(signal_stop, iter, pb)
             iter == halt_after && throw(InterruptException())
         end
         stop_early && break

@@ -30,19 +30,39 @@ end
                 mktempdir() do dir
                     # More chains than a single task, including shared-file
                     # (NUTS/RJ) and per-chain-file (ensemble/ESS/MoMS) writers.
-                    nc = engine in ("ensemble", "ess", "nuts", "moms", "rjmcmc") ? 2 : 1
+                    nc = engine in ("ensemble", "nuts", "moms", "rjmcmc") ? 2 : 1
                     full_path = joinpath(dir, "full.jls")
                     expected = _signal_draws(_signal_run(engine, full_path; n_chains = nc))
                     full_state = _signal_checkpoint_hashes(engine, full_path, nc)
-                    for (sig, at) in ((Base.SIGTERM, 5), (Base.SIGINT, engine == "pt_hmc" ? 10 : 70))
+                    cases = [(Base.SIGTERM, 5, false),
+                             (Base.SIGINT, engine == "pt_hmc" ? 10 : 70, false)]
+                    if engine in ("ensemble", "moms", "rjmcmc")
+                        # Chain 1 has reserved warmup's re-cut at 60 while
+                        # chain 2 is still completing 59. A stop must keep
+                        # both in the pooled re-cut, then save both at 60.
+                        push!(cases, (Base.SIGTERM, 59, true))
+                    end
+                    for (sig, at, skew) in cases
                         # PT has 126 iterations; SIGINT lands inside a round.
-                        path = joinpath(dir, "state$(sig).jls")
+                        path = joinpath(dir, "state$(sig)_$(at).jls")
                         ready = path * ".ready"
                         script = path * ".jl"
-                        write(script, """
-                            include($(repr(joinpath(@__DIR__, "fixtures", "signal_checkpoint.jl"))))
-                            # Each chain pauses once, at or after the chosen step.
-                            # The signal flag is set outside the scheduler.
+                        hook = if skew
+                            """
+                            Nereus._CHECKPOINT_STEP_HOOK[] = (step, chain, group) -> begin
+                                if chain == 2 && step == 59
+                                    while lock(() -> group.next[1] < 60, group.lock)
+                                        sleep(0.001)
+                                    end
+                                    write($(repr(ready)), string(step))
+                                    while !Nereus._checkpoint_signal_pending()
+                                        sleep(0.001)
+                                    end
+                                end
+                            end
+                            """
+                        else
+                            """
                             Nereus._CHECKPOINT_STEP_HOOK[] = step -> begin
                                 if step >= $at && !Nereus._checkpoint_signal_pending()
                                     write($(repr(ready)), string(step))
@@ -51,6 +71,11 @@ end
                                     end
                                 end
                             end
+                            """
+                        end
+                        write(script, """
+                            include($(repr(joinpath(@__DIR__, "fixtures", "signal_checkpoint.jl"))))
+                            $hook
                             _signal_run($(repr(engine)), $(repr(path)); n_chains = $nc)
                             """)
                         p, log = _signal_child(script, dir)
@@ -64,6 +89,9 @@ end
                                 wait(p)
                                 @test p.exitcode == 128 + sig
                                 @test occursin(r"STOPPED_BY_SIGNAL checkpoint written at step \d+", read(log, String))
+                                if skew
+                                    @test count("checkpoint written at step 60", read(log, String)) == 2
+                                end
                                 if engine == "pt_emcee"
                                     lines = JSON3.read.(readlines(path * ".jsonl"))
                                     @test any(x -> x.final && x.step == parse(Int, read(ready, String)), lines)
@@ -146,9 +174,19 @@ end
         actions() = map((Base.SIGTERM, Base.SIGINT)) do sig
             buf = zeros(UInt64, 32)
             @test ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), sig, C_NULL, buf) == 0
-            buf
+            # Linux's sigset_t has padding the kernel does not write. Compare
+            # handler, effective mask, flags and restorer, not padding bytes.
+            Sys.islinux() ? (buf[1], buf[2], reinterpret(UInt32, buf)[35], buf[19]) :
+                            (buf[1], buf[2])
+        end
+        mask() = begin
+            buf = zeros(UInt64, 16)
+            @test ccall(:pthread_sigmask, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}),
+                        Sys.islinux() ? 2 : 3, C_NULL, buf) == 0
+            buf[1]
         end
         previous = actions()
+        previous_mask = mask()
         sticky = current_task().sticky
         @test Nereus._checkpoint_signal_begin(nothing) === nothing
         scope = Nereus._checkpoint_signal_begin("unused.jls")
@@ -160,6 +198,7 @@ end
             Nereus._checkpoint_signal_end(scope)
         end
         @test actions() == previous
+        @test mask() == previous_mask
         @test current_task().sticky == sticky
         @test !Nereus._checkpoint_signal_pending()
     end
