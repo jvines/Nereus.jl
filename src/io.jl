@@ -19,7 +19,7 @@ Readable from Python via `arviz.open_datatree(path)` or
 Stores:
 - `posterior/` group: all chain parameters as variables
 - Attributes: parameter names, instrument names, M_s, R_s, t_ref, etc.
-- Optionally: observed data (t_rv, rv, rv_err, rv_inst)
+- Optionally: observed RVs, photometry, and relative astrometry with instrument keys
 """
 function save_chains(path::String, chains, params::Params;
                       data::Union{Nothing, Data}=nothing,
@@ -152,6 +152,14 @@ function save_chains(path::String, chains, params::Params;
                 defVar(ds, "flux_err", Float64, ("phot_obs",))[:] = data.flux_err
                 defVar(ds, "phot_inst", Int32, ("phot_obs",))[:] = data.phot_inst
             end
+            rel = data.relastrom
+            if rel !== nothing && any(!isempty, rel.instrument)
+                defDim(ds, "relastrom_obs", n_relast(rel))
+                for f in (:t, :ra_off, :dec_off, :ra_err, :dec_err, :corr, :planet_idx, :inst, :instrument)
+                    values = getfield(rel, f)
+                    defVar(ds, "relastrom_$f", eltype(values), ("relastrom_obs",))[:] = values
+                end
+            end
         end
     end
 
@@ -163,7 +171,8 @@ end
     load_chains(path) -> (chains::MCMCChains.Chains, metadata::Dict)
 
 Load posterior chains from a NetCDF file saved by `save_chains`.
-Returns the chains and a metadata dict with attributes.
+Returns the chains and a metadata dict with attributes and any observed
+relative-astrometry instrument keys (`relastrom_instrument`).
 """
 function load_chains(path::String)
     NCDatasets.Dataset(path, "r") do ds
@@ -171,6 +180,9 @@ function load_chains(path::String)
         meta = Dict{String, Any}()
         for (k, v) in ds.attrib
             meta[k] = v
+        end
+        if haskey(ds, "relastrom_instrument")
+            meta["relastrom_instrument"] = Array(ds["relastrom_instrument"])
         end
 
         # Read parameter names

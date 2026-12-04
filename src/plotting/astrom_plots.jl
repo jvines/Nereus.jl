@@ -498,17 +498,16 @@ function plot_orbit_skyplane(chains, params, data;
                 σr     = relast.ra_err[mask]
                 σd     = relast.dec_err[mask]
 
-                errorbars!(ax, r_obs, d_obs, σr;
-                            direction = :x, color = :black,
-                            linewidth = ERRBAR_LW)
-                errorbars!(ax, r_obs, d_obs, σd;
-                            direction = :y, color = :black,
-                            linewidth = ERRBAR_LW)
-                scatter!(ax, r_obs, d_obs;
-                          color = NEREUS_COLORS.rv_bin,
-                          markersize = 16, strokewidth = 1.8,
-                          strokecolor = :black,
-                          label = "relAST data")
+                for g in _relast_plot_groups(relast, findall(mask))
+                    sel = g.indices
+                    errorbars!(ax, r_obs[sel], d_obs[sel], σr[sel];
+                                direction = :x, color = g.color, linewidth = ERRBAR_LW)
+                    errorbars!(ax, r_obs[sel], d_obs[sel], σd[sel];
+                                direction = :y, color = g.color, linewidth = ERRBAR_LW)
+                    scatter!(ax, r_obs[sel], d_obs[sel]; color = g.color, marker = g.marker,
+                              markersize = 16, strokewidth = 1.8,
+                              strokecolor = :black, label = g.label)
+                end
             end
         end
 
@@ -1080,18 +1079,16 @@ function plot_relastrom_timeseries(chains, params, data;
                                               σ_ra[i], σ_dec[i], corr_v[i])
         end
 
-        errorbars!(ax_sep, t_obs, sep_obs, σ_sep;
-                    color = :black, linewidth = ERRBAR_LW)
-        scatter!(ax_sep, t_obs, sep_obs;
-                  color = NEREUS_COLORS.rv_bin, markersize = 11,
-                  strokewidth = 1.0, strokecolor = :black,
-                  label = "relAST data")
-
-        errorbars!(ax_pa, t_obs, pa_obs, σ_pa;
-                    color = :black, linewidth = ERRBAR_LW)
-        scatter!(ax_pa, t_obs, pa_obs;
-                  color = NEREUS_COLORS.rv_bin, markersize = 11,
-                  strokewidth = 1.0, strokecolor = :black)
+        for g in _relast_plot_groups(relast, findall(mask))
+            sel = g.indices
+            for (ax, y, σ) in ((ax_sep, sep_obs, σ_sep), (ax_pa, pa_obs, σ_pa))
+                errorbars!(ax, t_obs[sel], y[sel], σ[sel];
+                            color = g.color, linewidth = ERRBAR_LW)
+                scatter!(ax, t_obs[sel], y[sel]; color = g.color, marker = g.marker,
+                          markersize = 11, strokewidth = 1.0, strokecolor = :black,
+                          label = g.label)
+            end
+        end
 
         axislegend(ax_sep; position = :rt, framevisible = false,
                     labelsize = 14)
@@ -1187,18 +1184,18 @@ function plot_relastrom_residuals(chains, params, data;
         end
 
         hlines!(ax_sep, 0; color = :black, linestyle = :dash, linewidth = 1)
-        errorbars!(ax_sep, t_obs, res_sep, σ_sep;
-                    color = :black, linewidth = ERRBAR_LW)
-        scatter!(ax_sep, t_obs, res_sep;
-                  color = NEREUS_COLORS.rv_bin, markersize = 11,
-                  strokewidth = 1.0, strokecolor = :black)
-
         hlines!(ax_pa, 0; color = :black, linestyle = :dash, linewidth = 1)
-        errorbars!(ax_pa, t_obs, res_pa, σ_pa;
-                    color = :black, linewidth = ERRBAR_LW)
-        scatter!(ax_pa, t_obs, res_pa;
-                  color = NEREUS_COLORS.rv_bin, markersize = 11,
-                  strokewidth = 1.0, strokecolor = :black)
+        for g in _relast_plot_groups(relast, findall(mask))
+            sel = g.indices
+            for (ax, y, σ) in ((ax_sep, res_sep, σ_sep), (ax_pa, res_pa, σ_pa))
+                errorbars!(ax, t_obs[sel], y[sel], σ[sel];
+                            color = g.color, linewidth = ERRBAR_LW)
+                scatter!(ax, t_obs[sel], y[sel]; color = g.color, marker = g.marker,
+                          markersize = 11, strokewidth = 1.0, strokecolor = :black,
+                          label = g.label)
+            end
+        end
+        axislegend(ax_sep; position = :rt, framevisible = false, labelsize = 14)
 
         _angle_units!([ax_sep]; dims = :y, label = _dsep_label)
 

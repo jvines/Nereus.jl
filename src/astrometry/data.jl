@@ -68,6 +68,8 @@ disambiguates them in the likelihood.
                                    budgets are not the same and a shared one
                                    lets the better instrument absorb the
                                    other's systematics.
+- `instrument::Vector{String}`  : instrument key per epoch for plots and
+                                   provenance. An empty string is unnamed.
 
 # Invariants
 - All vectors have matching length.
@@ -85,14 +87,33 @@ struct RelAstromData
     corr::Vector{Float64}
     planet_idx::Vector{Int}
     inst::Vector{Int}
+    instrument::Vector{String}
+
+    function RelAstromData(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst, instrument)
+        if instrument === nothing
+            names = fill("", length(t))
+        else
+            instrument isa AbstractVector || throw(ArgumentError("instrument must be a vector of strings"))
+            length(instrument) == length(t) || throw(ArgumentError("instrument length mismatch"))
+            all(x -> x isa AbstractString, instrument) ||
+                throw(ArgumentError("instrument entries must be strings"))
+            names = convert(Vector{String}, instrument)
+        end
+        return new(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst, names)
+    end
 end
+
+RelAstromData(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst) =
+    RelAstromData(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst, nothing)
 
 """
     RelAstromData(; t, ra_off, dec_off, ra_err, dec_err, corr=nothing,
-                    planet_idx=nothing, inst=nothing)
+                    planet_idx=nothing, inst=nothing, instrument=nothing)
 
 Keyword constructor. Defaults `corr` to all zeros, and `planet_idx` and
 `inst` to all ones (the single-companion, single-imager case).
+`instrument` defaults to empty strings and is independent of the numeric
+jitter groups in `inst`.
 """
 function RelAstromData(;
     t::AbstractVector{<:Real},
@@ -103,6 +124,7 @@ function RelAstromData(;
     corr::Union{Nothing, AbstractVector{<:Real}} = nothing,
     planet_idx::Union{Nothing, AbstractVector{<:Integer}} = nothing,
     inst::Union{Nothing, AbstractVector{<:Integer}} = nothing,
+    instrument = nothing,
 )
     n = length(t)
     n > 0 || throw(ArgumentError("RelAstromData requires at least one epoch"))
@@ -144,6 +166,7 @@ function RelAstromData(;
         corr_vec,
         pidx_vec,
         inst_vec,
+        instrument,
     )
 end
 
@@ -183,18 +206,19 @@ function merge_relast(sources::AbstractVector{RelAstromData})
     length(sources) == 1 && return only(sources)
     t = Float64[]; ra = Float64[]; dec = Float64[]
     ra_e = Float64[]; dec_e = Float64[]; corr = Float64[]
-    pidx = Int[]; inst = Int[]
+    pidx = Int[]; inst = Int[]; instrument = String[]
     offset = 0
     for src in sources
         append!(t, src.t); append!(ra, src.ra_off); append!(dec, src.dec_off)
         append!(ra_e, src.ra_err); append!(dec_e, src.dec_err)
         append!(corr, src.corr); append!(pidx, src.planet_idx)
         append!(inst, src.inst .+ offset)
+        append!(instrument, src.instrument)
         offset += n_relast_inst(src)
     end
     return RelAstromData(; t = t, ra_off = ra, dec_off = dec, ra_err = ra_e,
                          dec_err = dec_e, corr = corr, planet_idx = pidx,
-                         inst = inst)
+                         inst = inst, instrument = instrument)
 end
 
 merge_relast(sources::RelAstromData...) = merge_relast(collect(RelAstromData, sources))

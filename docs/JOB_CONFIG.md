@@ -547,7 +547,7 @@ rather than a single number trusted.
     "bin_plots":    false,                 // display binning of the RV/transit phase folds; default OFF = every point drawn
     "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
     "bin_gap":      0.01,                  // epoch-astrometry normal-point gap (days): one line per Gaia FoV transit / Hipparcos orbit (default 0.01); 0 = every abscissa
-    "instrument_names": {},                // legend name per RV instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key (the Gaia RVS epoch RVs: "Gaia")
+    "instrument_names": {},                // legend name per RV or relative-astrometry instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key (the Gaia RVS epoch RVs: "Gaia")
     "gaia_rv_alpha": null,                 // opacity of the Gaia RVS markers in the RV plots (error bars at half), e.g. 0.5; unset: opaque like every instrument
     "astrometry_names": {},                // legend name per astrometry mission, e.g. {"Gaia": "Gaia epoch astrometry"}; default: "Hipparcos IAD", "Gaia epoch astrometry"
 
@@ -731,7 +731,32 @@ fit (a linear or TTV ephemeris from published mid-times).
   Hipparcos epoch is the instantaneous reflex (warned). `{hip_id}` or `values`
   (`t`, `psi`, `parallax_factor`, `abscissa_err`).
 - **`relastrom`** — `{csv}` or `values` (`t`, `ra_off`, `dec_off`, `ra_err`,
-  `dec_err`, `planet_idx?`).
+  `dec_err`, `corr?`, `planet_idx?`, `instrument?`). `instrument` is
+  an optional string **per row**, for example `["SPHERE", "NACO", "SPHERE"]`.
+  It identifies separate series in every relative-astrometry plot. Display
+  names use `output.instrument_names`, just as RV instruments do:
+  `{"SPHERE":"VLT/SPHERE", "NACO":"VLT/NACO"}`. An omitted column or an
+  empty string is labelled "Relative astrometry". Keys are retained in
+  checkpoint fingerprints, summary provenance and saved-chain inputs.
+  A headered tangent-plane CSV accepts the same columns (offsets/errors in
+  mas); legacy whitespace orvara files remain supported. To name instruments
+  in an orvara file, add `instrument` as the eighth column of its commented
+  header (`# Date Sep Err_sep PA Err_PA Corr_Sep_PA PlanetID instrument`)
+  and give one whitespace-delimited key per row; an omitted key is unnamed.
+  Example:
+
+  ```json
+  "relastrom": {"values": {
+    "t": [58000, 58500], "ra_off": [100, 98], "dec_off": [-40, -42],
+    "ra_err": [0.5, 0.7], "dec_err": [0.5, 0.7],
+    "instrument": ["SPHERE", "NACO"]
+  }}
+  ```
+
+  Row-level names are metadata: they do not change the likelihood, priors or
+  numeric `inst` jitter groups. The existing **block-level** `instrument` key
+  still names an astrometric jitter group; it is distinct from
+  `values.instrument`. Existing unnamed inputs retain their numeric behavior.
 - **`gaia_dr3`** — `{params:[α,δ,ϖ,μα*,μδ], cov:5×5, t_ref}`.
 - **`gaia_dr4`** — Gaia DR4 epoch astrometry and/or epoch RVs of one star,
   fetched from the ESA archive at run time (TAP + DataLink) and cached

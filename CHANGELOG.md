@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- Relative astrometry accepts optional per-row instrument names in values and CSV inputs. Sky, time-series and residual plots show separate cool-palette series with `output.instrument_names` display labels; names survive saved inputs and provenance without changing the likelihood or jitter groups.
+
 - RV phase-folded model curves and credible bands resolve eccentric periastron passages with a shared phase grid sampled uniformly in phase and true anomaly; SB2 binary folds use the same grid, and folds with eccentricity below 0.1 keep their original sampling.
 - RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.
 - `transdim_pt_emcee` preserves weighted RV means by shifting sampled offsets on planet birth/death (default on; `transdim.offset_shift = false` disables it).
@@ -17,8 +19,8 @@ git history (`git log --first-parent develop`).
   `astrometry_model_K<k>_sky` draw a companion's relative-astrometry points on the
   host's photocentre orbit, scaled by the best-fit `-(B - β)` factor (the one
   the photocentre model uses), with error bars and connectors to the model at
-  each epoch; legend "Relative astrometry (scaled to host)". Figures without
-  relative astrometry are unchanged.
+  each epoch. The legend names each instrument, or uses "Relative astrometry"
+  for unnamed rows. Figures without relative astrometry are unchanged.
 - **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,
   derived outputs and photocentre handling while contributing exactly zero to the RV and
   transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an outer companion from absolute

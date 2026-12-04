@@ -128,10 +128,16 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
     zoom = n_inst >= 2 ? argmin(med_σ) : 0
 
+    relative = _am_relative_scene(orb, M_sec, data, planet_idx, tp, P_d)
+    # Named relative series and absolute missions share a single palette;
+    # independently sampling both palettes would repeat the magenta endpoint.
+    # Keep the historical absolute colours for unnamed/no relative data.
+    n_relative = relative !== nothing && any(g -> !isempty(g.key), relative.groups) ?
+                 length(unique(data.relastrom.instrument)) : 0
+    cols = cool_pastel(n_inst + n_relative)[1:n_inst]
     return (; iad, oc, σ, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
-              cols = cool_pastel(n_inst),
-              relative = _am_relative_scene(orb, M_sec, data, planet_idx, tp, P_d))
+              cols, relative)
 end
 
 """
@@ -155,7 +161,8 @@ function _am_relative_scene(orb, M_sec, data, planet_idx::Int, tp, P_d)
     return (; factor = f,
               xm = Float64[p[1] for p in model], ym = Float64[p[2] for p in model],
               xn = f .* rel.ra_off[sel], yn = f .* rel.dec_off[sel],
-              σx = abs(f) .* rel.ra_err[sel], σy = abs(f) .* rel.dec_err[sel])
+              σx = abs(f) .* rel.ra_err[sel], σy = abs(f) .* rel.dec_err[sel],
+              groups = _relast_plot_groups(rel, sel; offset = n_iad_inst(data.iad)))
 end
 
 """
@@ -323,9 +330,13 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
             push!(rcon, Point2f(R.xm[g], R.ym[g]), Point2f(R.xn[g], R.yn[g]))
         end
         linesegments!(ax, rcon; color = (:gray30, 0.6), linewidth = 0.8, linestyle = :dash)
-        rcol = cool_pastel(S.n_inst + 1)[end]
-        errorbars!(ax, R.xn, R.yn, R.σx; direction = :x, color = rcol, linewidth = ERRBAR_LW)
-        errorbars!(ax, R.xn, R.yn, R.σy; direction = :y, color = rcol, linewidth = ERRBAR_LW)
+        for g in R.groups
+            sel = g.indices
+            errorbars!(ax, R.xn[sel], R.yn[sel], R.σx[sel]; direction = :x,
+                       color = g.color, linewidth = ERRBAR_LW)
+            errorbars!(ax, R.xn[sel], R.yn[sel], R.σy[sel]; direction = :y,
+                       color = g.color, linewidth = ERRBAR_LW)
+        end
     end
     lines!(ax, S.x_t, S.y_t; color = NEREUS_COLORS.model, linewidth = 2,
            label = "Best fit")
@@ -338,9 +349,12 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                  label = _am_iad_label(S, m))
     end
     if R !== nothing
-        scatter!(ax, R.xn, R.yn; color = cool_pastel(S.n_inst + 1)[end], marker = :utriangle,
-                 markersize = 11, strokewidth = 0.8, strokecolor = :black,
-                 label = "Relative astrometry (scaled to host)")
+        for g in R.groups
+            sel = g.indices
+            scatter!(ax, R.xn[sel], R.yn[sel]; color = g.color, marker = g.marker,
+                     markersize = 11, strokewidth = 0.8, strokecolor = :black,
+                     label = g.label)
+        end
     end
     scatter!(ax, [S.peri[1]], [S.peri[2]]; color = :red, marker = :diamond,
              markersize = 15, strokewidth = 1.2, strokecolor = :black,

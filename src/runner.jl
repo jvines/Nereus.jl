@@ -1679,10 +1679,7 @@ end
 
 function _parse_relastrom_block(block)
     if _has(block, :csv)
-        # `load_relastrom` was never defined — this branch was an
-        # UndefVarError for every config that used it. The real loader is
-        # the orvara-format reader.
-        return load_orvara_relast(String(_get(block, :csv)))
+        return _load_relastrom_file(String(_get(block, :csv)))
     elseif _has(block, :values)
         vals = _get(block, :values)
         return RelAstromData(;
@@ -1694,6 +1691,7 @@ function _parse_relastrom_block(block)
             corr        = _has(vals, :corr) ? Float64.(_get(vals, :corr)) : nothing,
             planet_idx  = Int.(_get(vals, :planet_idx; default = ones(Int,
                                                                        length(_get(vals, :t))))),
+            instrument  = _get(vals, :instrument; default = nothing),
         )
     else
         error("relastrom block needs `csv` or `values`")

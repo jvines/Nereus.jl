@@ -1056,6 +1056,17 @@ function _prior_block(params::Params)
     return out
 end
 
+function _relastrom_provenance(rel::Union{Nothing, RelAstromData})
+    (rel === nothing || all(isempty, rel.instrument)) && return nothing
+    nper = Dict{String, Int}()
+    for name in rel.instrument
+        nper[name] = get(nper, name, 0) + 1
+    end
+    return Dict("n_obs" => n_relast(rel),
+                "baseline_days" => maximum(rel.t) - minimum(rel.t),
+                "n_per_instrument" => nper)
+end
+
 function _provenance(data::Data, params::Params)
     inst = params.config.instruments
     prov = Dict{String, Any}()
@@ -1070,6 +1081,8 @@ function _provenance(data::Data, params::Params)
         prov["phot"] = Dict("n_obs" => length(data.t_phot),
             "baseline_days" => maximum(data.t_phot) - minimum(data.t_phot))
     end
+    relastrom = _relastrom_provenance(data.relastrom)
+    relastrom === nothing || (prov["relastrom"] = relastrom)
     return prov
 end
 
