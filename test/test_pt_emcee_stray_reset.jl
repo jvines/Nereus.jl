@@ -4,10 +4,11 @@ using Test, Nereus, Random, Distributions, Serialization
 # velocity has two phase modes, at pi/2 and 3pi/2. A normal phase prior makes
 # the second mode 50 ln p lower. Nearly frozen stretch moves isolate the reset
 # from ordinary mixing; checkpoint seeding puts three walkers in each minor mode.
+# The prior spans less than one period, keeping this fixture off the circular re-cut.
 function _stray_target()
     build_target(time_anchor = :Mo,
         planets = (b = (P = 3.0, K = 1.0, sesinw = 0.0, secosw = 0.0,
-            Mo = NormalPrior(pi / 2, pi / 10, 0.0, 2pi)),),
+            Mo = NormalPrior(pi / 2, pi / 10, 0.1, 6.1)),),
         rv = (X = (data = (t = 2459000.0 .+ [0.0, 3.0, 6.0, 9.0],
             rv = zeros(4), rv_err = fill(0.01, 4)), gamma = 0.0, sigma = 0.0),))
 end
