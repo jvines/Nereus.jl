@@ -166,6 +166,21 @@ end
     @test Nereus._fold_flux_ylims(model, yb, eb, wild) == Nereus._fold_flux_ylims(model, yb, eb, Float64[])
 end
 
+@testset "RV fold frames the data and reference model" begin
+    vals = [-100.0, 50.0, 120.0]; errs = fill(5.0, 3); signal = [-120.0, 130.0]
+    fig = Nereus.CairoMakie.Figure()
+    ax = Axis(fig[1, 1]); ax_r = Axis(fig[2, 1])
+    Nereus._frame_all_ylims!(ax, ax_r, vals, zeros(3), errs; extra=signal)
+    @test ax.limits[][2] == (-145.0, 155.0)  # pad the union once
+    @test Nereus.FIG_RV_FOLD[1] / Nereus.FIG_RV_FOLD[2] ≈ 1.5
+end
+
+@testset "figsize from plot_kwargs (a JSON array) sets the canvas" begin
+    params, data, chains = _corr_fixture()
+    figs = plot_rv_activity_corr(chains, params, data; figsize = [900, 520])
+    @test Tuple(size(first(figs).scene)) == (900, 520)
+    @test Nereus._kw_for(plot_rv_activity_corr, Dict{Symbol, Any}(:figsize => [900, 520], :nope => 1)) == (; figsize = [900, 520])
+end
 @testset "RV fold frames the credible band it draws, unless the band spikes" begin
     vals = [-100.0, 50.0, 120.0]; errs = fill(5.0, 3); signal = [-120.0, 130.0]
     ci_fit = (lo3 = [-160.0, -150.0], hi3 = [140.0, 150.0], lo2 = [-140.0], hi2 = [135.0],
@@ -180,9 +195,3 @@ end
     @test Nereus.FIG_RV_FOLD[1] / Nereus.FIG_RV_FOLD[2] ≈ 1.5
 end
 
-@testset "figsize from plot_kwargs (a JSON array) sets the canvas" begin
-    params, data, chains = _corr_fixture()
-    figs = plot_rv_activity_corr(chains, params, data; figsize = [900, 520])
-    @test Tuple(size(first(figs).scene)) == (900, 520)
-    @test Nereus._kw_for(plot_rv_activity_corr, Dict{Symbol, Any}(:figsize => [900, 520], :nope => 1)) == (; figsize = [900, 520])
-end

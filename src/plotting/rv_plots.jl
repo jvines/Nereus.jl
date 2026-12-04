@@ -205,13 +205,17 @@ function plot_rv_timeseries(chains, params, data;
                     append!(frame_model, kep_dense[j])
                 end
             end
-            trend_dense !== nothing &&
+            if trend_dense !== nothing
                 lines!(ax, t_dense .- tmin, trend_dense;
                        color=NEREUS_COLORS.kep, linewidth=MODEL_LW, linestyle=:dash,
                        label="trend")
-            (act_dense !== nothing && show_activity) &&
+                append!(frame_model, trend_dense)
+            end
+            if act_dense !== nothing && show_activity
                 lines!(ax, t_dense .- tmin, act_dense;
                        color=NEREUS_COLORS.gp, linewidth=MODEL_LW, label="activity")
+                append!(frame_model, act_dense)
+            end
             ncomp = np_draw + (act_dense !== nothing ? 1 : 0) + (trend_dense !== nothing ? 1 : 0)
             if show_total && ncomp >= 2
                 _ts_model_line!(ax, t_dense .- tmin, total_dense, NEREUS_COLORS.model;
@@ -290,6 +294,7 @@ function plot_rv_timeseries(chains, params, data;
         if robust_ylim
             rv_centered = data.rv .- [rv_gamma(theta_med, i) for i in data.rv_inst]
             _tight_ylims_rv!(ax, ax_r, rv_centered, residuals;
+                             errs = data.rv_err, extra = frame_model,
                              keep = _ylim_keep_inst(data.rv_inst, params;
                                                     ylim_instruments, ylim_exclude))
         else
@@ -473,11 +478,12 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
         Legend(ga[3, 1], ax; framevisible=false, labelsize=16, orientation=:horizontal,
                tellheight=true, tellwidth=false, nbanks=2)
         if robust_ylim
-            _tight_ylims_rv!(ax, ax_r, data.rv .- g_at, residuals)
+            _tight_ylims_rv!(ax, ax_r, data.rv .- g_at, residuals;
+                             errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
         else
             drawn = (data.rv_comp .== 1) .| (data.rv_comp .== 2)
             _frame_all_ylims!(ax, ax_r, (data.rv .- g_at)[drawn], residuals[drawn],
-                              data.rv_err[drawn])
+                              data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
         if output !== nothing
             mkpath(joinpath(output, "models"))
@@ -545,7 +551,8 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
         Legend(ga[3, 1], ax; framevisible=false, labelsize=16, orientation=:horizontal,
                tellheight=true, tellwidth=false, nbanks=2)
         if robust_ylim
-            _tight_ylims_rv!(ax, ax_r, rv_folded, residuals)
+            _tight_ylims_rv!(ax, ax_r, rv_folded, residuals;
+                             errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
         else
             drawn = (data.rv_comp .== 1) .| (data.rv_comp .== 2)
             _frame_all_ylims!(ax, ax_r, rv_folded[drawn], residuals[drawn],
@@ -840,10 +847,10 @@ function plot_rv_phasefold(chains, params, data;
         # Both panels are framed on the points they draw (`keep`): the
         # in-transit RM points are not drawn and must not set the scale.
         if robust_ylim
-            _fmin(v) = (f = filter(isfinite, v); isempty(f) ? Inf  : minimum(f))
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
             fold_k = rv_folded[ykeep]
             res_k  = residuals[ykeep]
+            err_k = [isfinite(x) ? abs(Float64(x)) : 0.0 for x in data.rv_err[ykeep]]
             if isempty(yb)
                 # Sparse fold, no binned overlay: the points ARE the signal,
                 # so frame all of them except true outliers (residual beyond
@@ -851,27 +858,22 @@ function plot_rv_phasefold(chains, params, data;
                 # of the points out of view whatever their scatter -- seven
                 # of 33 on a jitter-dominated hot-Jupiter fold.
                 inl = _fold_inliers(res_k)
-                zlo = min(_fmin(fold_k[inl]), _fmin(fb.line))
-                zhi = max(_fmax(fold_k[inl]), _fmax(fb.line))
+                bounds = vcat(fold_k[inl] .- err_k[inl], fold_k[inl] .+ err_k[inl])
                 rmax = _fmax(abs.(res_k[inl]))
                 rpad = 1.4      # the extreme marker clears the frame
             else
-                fold_fin = filter(isfinite, fold_k)
-                isempty(fold_fin) && (fold_fin = [0.0])
-                zlo = min(quantile(fold_fin, 0.10), _fmin(fb.line),
-                          _fmin(yb .- eb))
-                zhi = max(quantile(fold_fin, 0.90), _fmax(fb.line),
-                          _fmax(yb .+ eb))
+                flo = filter(isfinite, fold_k .- err_k)
+                fhi = filter(isfinite, fold_k .+ err_k)
+                bounds = vcat(isempty(flo) ? Float64[] : [quantile(flo, 0.10)],
+                              isempty(fhi) ? Float64[] : [quantile(fhi, 0.90)],
+                              yb .- eb, yb .+ eb)
                 res_fin = filter(isfinite, res_k)
                 rmax = isempty(res_fin) ? 0.0 :
                        max(abs(quantile(res_fin, 0.10)),
                            abs(quantile(res_fin, 0.90)))
                 rpad = 1.3
             end
-            if isfinite(zlo) && isfinite(zhi) && zhi > zlo
-                zpad = 0.15 * (zhi - zlo)
-                ylims!(ax, zlo - zpad, zhi + zpad)
-            end
+            _data_model_ylims!(ax, bounds; extra = fb.line, pad_frac = 0.15)
             isfinite(rmax) && rmax > 0 && ylims!(ax_r, -rpad * rmax, rpad * rmax)
         else
             _frame_all_ylims!(ax, ax_r, rv_folded[ykeep], residuals[ykeep],

@@ -5,6 +5,7 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.
 - `transdim_pt_emcee` preserves weighted RV means by shifting sampled offsets on planet birth/death (default on; `transdim.offset_shift = false` disables it).
 - Informed RV births and spectral windows use a re-anchored trigonometric recurrence on uniform frequency grids, reducing periodogram cost while preserving the weighted fixed-mean statistic.
 - Trans-dimensional planet births default to equal prior/RV-only informed shares (`transdim.informed_weight`); `transdim_pt_emcee` honours configured informed types and uses photometric BLS only for explicit `JointInformedBirth`.
