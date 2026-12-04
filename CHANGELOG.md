@@ -137,6 +137,16 @@ git history (`git log --first-parent develop`).
   σ = 1e-3 d, uniform φ_c) prior starts left 70 to 140 of 200 walkers in modes 54 to 350 below the transit mode in
   ln p after 40000 steps.
 
+### Fixed (evidence)
+
+- **Bridge sampling retains zero-density proposals.** Draws outside target
+  support now contribute zero while remaining in the proposal normalization
+  and bootstrap population. Dropping them inflated the evidence by the inverse
+  finite-support fraction and omitted its Monte Carlo uncertainty. `n_prop`
+  counts all generated proposals; `overlap` and the finite-count diagnostic
+  retain their meaning. Existing chains can be postprocessed with the corrected
+  estimator; posterior sampling and all-finite calculations are unchanged.
+
 ## 0.9.18
 
 ### Changed (Gaia DR4)

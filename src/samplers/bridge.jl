@@ -164,6 +164,8 @@ no mass never gets sampled.
 `overlap` is the fraction of proposal draws with finite posterior density. It is
 the diagnostic that matters: below ~0.1 the proposal is a poor match and the
 estimate should not be trusted, however tight `se` looks.
+Zero-density proposal draws remain in the estimator and bootstrap as zero
+contributions; `n_prop` counts all proposal draws, including those outside support.
 
 `se` is a bootstrap standard error over both sample sets. It is a real sampling
 error, not a placeholder — but it says nothing about proposal mismatch, which is
@@ -444,7 +446,10 @@ function _bridge_ratios(target::NereusTarget, chains::MCMCChains.Chains,
         end
     end
     finish!(qpb)
-    l2 = Float64[]
+    # A proposal outside target support contributes zero, but still counts
+    # toward N2. Dropping it instead conditions q on support without changing
+    # log q, inflating Z by 1 / overlap and losing support-count uncertainty.
+    l2 = fill(-Inf, n_proposal)
     n_finite = 0
     z = zs[1]
     @inbounds for i in 1:n_proposal
@@ -452,12 +457,12 @@ function _bridge_ratios(target::NereusTarget, chains::MCMCChains.Chains,
         v = v2[i]
         if isfinite(v)
             n_finite += 1
-            push!(l2, v - _bridge_logq!(z, lq, y))
+            l2[i] = v - _bridge_logq!(z, lq, y)
         end
     end
     if timings !== nothing
         timings["n_post_finite"] = length(l1)
-        timings["n_prop_finite"] = length(l2)
+        timings["n_prop_finite"] = n_finite
     end
     return (; status = :ok, n_post = N1, l1 = l1, l2 = l2,
               overlap = n_finite / n_proposal)
@@ -1122,7 +1127,8 @@ a Newton step that leaves the bracket is replaced by its midpoint. Converged
 when a step, or the bracket, is below `tol`.
 
 `start` is where Newton starts; NaN (the default) means halfway between the
-means of `l1` and `l2`, a sane start in the right decade. The root does not
+means of `l1` and the finite entries of `l2`, a sane start in the right decade.
+Zero-support entries stay in the equation and its sample counts. The root does not
 depend on it, only the number of passes does: a bootstrap replicate started
 at the primary root, which its own is close to, takes 2 to 5 (3 or 4 on a
 5.8-million-draw transit fit, against 7 from the default start).
@@ -1162,7 +1168,18 @@ function _bridge_iterate(l1::Vector{Float64}, l2::Vector{Float64},
     # with l2 (see `_bridge_g`), so at the smallest l1 and the largest l2.
     a1 = _bridge_wextreme(min, l1, w1, Inf)
     a2 = _bridge_wextreme(max, l2, w2, -Inf)
-    log_r = isnan(start) ? 0.5 * (_bridge_wmean(l1, w1) + _bridge_wmean(l2, w2)) : start
+    # No proposal has positive target density, including a bootstrap draw
+    # whose positive-support entries all received count zero.
+    a2 == -Inf && return (NaN, 0, false)
+    log_r = start
+    if isnan(start)
+        m1, m2 = _bridge_wmean(l1, w1), _bridge_wmean(l2, w2)
+        # Keep the all-finite arithmetic unchanged. Zero-support proposals
+        # remain in the bridge sums/counts, but cannot seed the log root.
+        m2 == -Inf && isfinite(m1) && isfinite(a2) &&
+            (m2 = _bridge_finite_wmean(l2, w2))
+        log_r = 0.5 * (m1 + m2)
+    end
     lo, hi = -Inf, Inf                           # F(lo) > 0 > F(hi)
     iters = 0
     converged = false
@@ -1211,6 +1228,17 @@ function _bridge_wmean(l::Vector{Float64}, w::Vector{UInt16})
         n += k
     end
     return s / n
+end
+
+function _bridge_finite_wmean(l::Vector{Float64}, w)
+    s, n = 0.0, 0.0
+    @inbounds for i in eachindex(l)
+        k = _bridge_w(w, i)
+        (k == 0 || !isfinite(l[i])) && continue
+        s += k * l[i]
+        n += k
+    end
+    return n > 0 ? s / n : NaN
 end
 
 # `op` (min or max) of the entries with a count; NaN wins, counted or not.
