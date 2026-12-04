@@ -1361,6 +1361,56 @@ function _pt_recut_info(sampler::AbstractString,
     return nothing
 end
 
+# Initialization uses a temporary physical-coordinate model. Replacing its
+# priors by FixedPrior removes those dimensions from the optimizer only.
+function _pt_map_values(values, params, option)
+    values === nothing && return Dict{String,Float64}()
+    values isa AbstractDict || throw(ArgumentError("$option must be a parameter => value dict"))
+    out = Dict{String,Float64}()
+    for (key, value) in pairs(values)
+        nm = String(key)
+        j = findfirst(==(nm), params.layout.unfrozen_names)
+        j === nothing && throw(ArgumentError("$option: $nm is not a free physical parameter"))
+        v = Float64(value)
+        isfinite(v) && isfinite(logpdf(params.layout.unfrozen_priors[j], v)) ||
+            throw(ArgumentError("$option: $nm = $v is outside its prior support"))
+        out[nm] = v
+    end
+    return out
+end
+
+function _pt_map_center(target; map_init = nothing, map_fixed = nothing,
+                         pf_n_runs = 2, seed = 1)
+    # sample_map also optimizes in rho_star coordinates. Take the same route
+    # before applying named constraints, then map the complete center back.
+    p0 = without_density_reparam(deepcopy(target.params), target.data)
+    starts = _pt_map_values(map_init, p0, "map_init")
+    fixed = _pt_map_values(map_fixed, p0, "map_fixed")
+    c = deepcopy(p0.config)
+    for (nm, v) in fixed
+        c.priors[nm] = FixedPrior(v)
+    end
+    pm = Params(c, _build_layout(c; data = target.data))
+    tm = NereusTarget(pm, target.data; unconstrained = true)
+    values = copy(fixed)
+    if !isempty(pm.layout.unfrozen_names)
+        x = _draw_from_prior(tm, MersenneTwister(seed))
+        for (j, nm) in enumerate(pm.layout.unfrozen_names)
+            haskey(starts, nm) && (x[j] = starts[nm])
+        end
+        r = sample_map(tm; init = transform_forward(x, tm.transform),
+            method = :LBFGS, maxiter = 500, g_tol = 1e-6,
+            n_starts = max(2, pf_n_runs), seed)
+        merge!(values, Dict(zip(pm.layout.unfrozen_names, r.x_map)))
+    end
+    x0 = circular_relabel_point!([values[nm] for nm in p0.layout.unfrozen_names], p0)
+    center = density_active(target.params) ? density_new_x(x0, p0, target.params) : x0
+    circular_relabel_point!(center, target.params)
+    isfinite(logdensity_bounded(target, center)) || throw(ArgumentError(
+        "conditional MAP initialization produced a non-finite full-model posterior"))
+    return center
+end
+
 """
     sample_pt_emcee(target, data; kwargs...) -> PTemceeResult
 
@@ -1454,8 +1504,20 @@ in place.
       scatter. Even tighter than Pathfinder; only safe when the
       posterior is approximately Gaussian around the MAP.
   Anything else is an `ArgumentError`. Ignored when `init` is given.
-- `pf_n_runs::Int=2` — Pathfinder L-BFGS basins (only used if
-  `:pathfinder`).
+- `map_init=nothing` — physical parameter => value dict seeding the first
+  `sample_map` start under `:map_scatter`; other starts explore the prior.
+- `map_fixed=nothing` — physical parameter => value dict held fixed during
+  that MAP only. All original priors and free parameters are restored for
+  sampling. Both dicts use physical names (rho_s, sesinw/secosw even when
+  sampling rho_circ/eta), with angles in radians; values must be in support.
+  Fixed values take precedence over the corresponding `map_init` entries.
+- `map_scatter_scale::Real=1.0` — positive multiplier of the MAP ball's
+  per-parameter width (1% of a finite prior span, otherwise
+  `max(0.01*abs(MAP), 1e-4)`). For log-scale priors, use 1% of the log-span
+  linearized at the MAP. Smaller values preserve tight ephemerides.
+  Unsupported or non-finite points are drawn again, independently per walker.
+  MAP options only initialize fresh runs; checkpoint resumes use saved states.
+- `pf_n_runs::Int=2` — Pathfinder L-BFGS basins or MAP multistarts (at least 2).
 - `seed::Int=1`
 - `thin::Int=1` — thinning factor on β=1 posterior output.
 - `show_progress::Bool=true` — display the per-step progress bar. After the
@@ -1702,6 +1764,9 @@ function sample_pt_emcee(
     de_move::Real = DE_MOVE_DEFAULT,
     init::Union{Nothing,Vector{Float64}} = nothing,
     init_strategy::Symbol = :prior,
+    map_init = nothing,
+    map_fixed = nothing,
+    map_scatter_scale::Real = 1.0,
     pf_n_runs::Int = 2,
     seed::Int = 1,
     thin::Int = 1,
@@ -1779,6 +1844,11 @@ function sample_pt_emcee(
     init_strategy in (:prior, :pathfinder, :map_scatter) || throw(ArgumentError(
         "init_strategy must be :prior (default), :pathfinder or :map_scatter; " *
         "got :$init_strategy"))
+    isfinite(map_scatter_scale) && map_scatter_scale > 0 || throw(ArgumentError(
+        "map_scatter_scale must be finite and positive"))
+    (map_init !== nothing || map_fixed !== nothing) &&
+        (init !== nothing || init_strategy !== :map_scatter) && throw(ArgumentError(
+            "map_init and map_fixed require init_strategy = :map_scatter and init = nothing"))
     ladder_adapt_ν0 = Float64(ladder_adapt_ν0)
     ladder_adapt_K  = Float64(ladder_adapt_K)
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)
@@ -2006,37 +2076,31 @@ function sample_pt_emcee(
         end
     elseif ck === nothing && init === nothing && init_strategy === :map_scatter
         # MAP point in BOUNDED space + per-parameter scatter sized to
-        # 1% of the prior range (for uniform priors) or 1·σ (for normal
-        # priors). This keeps walkers in a tight in-support cluster
+        # 1% of the prior range, linearized about the MAP for log-scale
+        # priors, times map_scatter_scale. This keeps walkers in a tight cluster
         # around the MAP — stretch moves between near-neighbors stay
         # in-box, acceptance is high.
-        n_pf_draws = n_temps * n_walkers_eff
-        map_res = sample_map(target; method = :LBFGS, maxiter = 500,
-                             g_tol = 1e-6, n_starts = max(2, pf_n_runs))
-        # Bounded space, circular angles in the layout's current windows
-        # (`sample_map` may have moved them; see src/circular.jl).
-        x_map = circular_relabel_point!(copy(map_res.x_map), params)
+        x_map = _pt_map_center(target; map_init, map_fixed, pf_n_runs, seed)
         scatter_per_dim = Vector{Float64}(undef, n_dim)
         @inbounds for j in 1:n_dim
             ps = layout.unfrozen_priors[j]
-            if isfinite(ps.lo) && isfinite(ps.hi)
+            shift = log_scale_shift(ps)
+            if shift !== nothing && isfinite(ps.lo) && isfinite(ps.hi)
+                # A linear fraction of rho_circ's many-decade prior would
+                # throw every draw out of physical support. Linearize the
+                # log-span at the MAP to retain a small Gaussian ball in x.
+                scatter_per_dim[j] = 0.01 * (x_map[j] + shift) *
+                    (log(ps.hi + shift) - log(ps.lo + shift))
+            elseif isfinite(ps.lo) && isfinite(ps.hi)
                 scatter_per_dim[j] = 0.01 * (ps.hi - ps.lo)
             else
                 scatter_per_dim[j] = max(0.01 * abs(x_map[j]), 1e-4)
             end
         end
-        jitter_seed = MersenneTwister(seed)
-        pf_d = Matrix{Float64}(undef, n_dim, n_pf_draws)
-        for j in 1:n_pf_draws
-            @inbounds for d in 1:n_dim
-                pf_d[d, j] = x_map[d] + scatter_per_dim[d] * randn(jitter_seed)
-            end
-            # A circular scatter wraps instead of leaving the window: each
-            # walker retries its own column below, so an out-of-window one
-            # would never start in support.
-            circular_relabel_point!(view(pf_d, :, j), params)
-        end
-        pf_d
+        scatter_per_dim .*= map_scatter_scale
+        # MAP center and widths. Each walker draws afresh on every support
+        # retry below, from its own deterministically seeded stream.
+        hcat(x_map, scatter_per_dim)
     else
         nothing
     end
@@ -2065,7 +2129,8 @@ function sample_pt_emcee(
         init_plan = nothing
     end
     # Transit-informed starts (`transit_init`, src/samplers/transit_init.jl).
-    tinit_plan = transit_init && ck === nothing ? transit_init_plan(target.params, data) : nothing
+    tinit_plan = transit_init && ck === nothing && init === nothing &&
+                 init_strategy === :prior ? transit_init_plan(target.params, data) : nothing
     tinit_plan !== nothing && isempty(tinit_plan) && (tinit_plan = nothing)
     # Buffers are keyed by CHUNK, never by `Threads.threadid()` (see
     # src/threading.jl); `:static` keeps the 1:1 chunk-to-thread mapping, but
@@ -2095,10 +2160,11 @@ function sample_pt_emcee(
                             state[t, w, d] = x_b[d]
                         end
                     else
-                        # :map_scatter — already in bounded space.
+                        # :map_scatter — fresh bounded-space Gaussian ball.
                         @inbounds for d in 1:n_dim
-                            state[t, w, d] = pf_draws[d, col]
+                            state[t, w, d] = pf_draws[d, 1] + pf_draws[d, 2] * randn(rng)
                         end
+                        circular_relabel_point!(view(state, t, w, :), params)
                     end
                 elseif x_init !== nothing
                     @inbounds for d in 1:n_dim
