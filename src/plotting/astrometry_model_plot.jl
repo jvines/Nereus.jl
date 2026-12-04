@@ -123,21 +123,23 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     p1 = star_reflex_offset(orb, tp + 0.1 * P_d, M_sec)
     p2 = star_reflex_offset(orb, tp + 0.1 * P_d + P_d / 200, M_sec)
 
-    # The zoom is on the mission that resolves the orbit best: the one whose
-    # binned abscissae have the smallest errors. One mission needs no zoom.
+    # The zoom is on the visible mission with the smallest errors.
+    # A single visible mission needs no zoom.
+    visible = [_plot_inst_visible(key) for key in _plot_iad_names(params, iad)]
+    insts = findall(visible)
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
-    zoom = n_inst >= 2 ? argmin(med_σ) : 0
+    zoom = length(insts) >= 2 ? insts[argmin(med_σ[insts])] : 0
 
     relative = _am_relative_scene(orb, M_sec, data, planet_idx, tp, P_d)
     # Named relative series and absolute missions share a single palette;
     # independently sampling both palettes would repeat the magenta endpoint.
     # Keep the historical absolute colours for unnamed/no relative data.
-    n_relative = relative !== nothing && any(g -> !isempty(g.key), relative.groups) ?
+    n_relative = relative !== nothing && relative.named ?
                  length(unique(data.relastrom.instrument)) : 0
     cols = cool_pastel(n_inst + n_relative)[1:n_inst]
     return (; iad, oc, σ, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
-              cols, relative)
+              cols, relative, visible, insts)
 end
 
 """
@@ -162,7 +164,8 @@ function _am_relative_scene(orb, M_sec, data, planet_idx::Int, tp, P_d)
               xm = Float64[p[1] for p in model], ym = Float64[p[2] for p in model],
               xn = f .* rel.ra_off[sel], yn = f .* rel.dec_off[sel],
               σx = abs(f) .* rel.ra_err[sel], σy = abs(f) .* rel.dec_err[sel],
-              groups = _relast_plot_groups(rel, sel; offset = n_iad_inst(data.iad)))
+              groups = _relast_plot_groups(rel, sel; offset = n_iad_inst(data.iad)),
+              named = any(!isempty, rel.instrument[sel]))
 end
 
 """
@@ -176,6 +179,7 @@ function _am_sky_frame(S, insts; bars::Bool)
     ys = vcat(S.y_t, 0.0)
     for g in eachindex(S.np.t)
         S.np.inst[g] in insts || continue
+        S.visible[S.np.inst[g]] || continue
         d = bars ? S.np.σ[g] : 0.0
         push!(xs, S.xn[g] - d * abs(S.np.ux[g]), S.xn[g] + d * abs(S.np.ux[g]))
         push!(ys, S.yn[g] - d * abs(S.np.uy[g]), S.yn[g] + d * abs(S.np.uy[g]))
@@ -184,10 +188,12 @@ function _am_sky_frame(S, insts; bars::Bool)
 end
 
 # The Gaia mission that frames the sky panels on the orbit: the zoom mission
-# when it is Gaia, or the only mission of a Gaia-only fit; 0 when there is none.
-_am_gaia_frame_mission(S) =
-    S.zoom != 0 ? (startswith(S.names[S.zoom], "Gaia") ? S.zoom : 0) :
-    (S.n_inst == 1 && startswith(S.names[1], "Gaia") ? 1 : 0)
+# when it is Gaia, or the only visible mission if it is Gaia.
+function _am_gaia_frame_mission(S)
+    m = S.zoom
+    length(S.insts) == 1 && (m = only(S.insts))
+    return m != 0 && startswith(S.names[m], "Gaia") ? m : 0
+end
 
 # The least room, in orbit extents, kept around the model orbit on each side
 # of a Gaia-framed sky panel.
@@ -234,7 +240,7 @@ function _am_wide_frame(S, orbit_frame::Real)
         return _square_frame((min(g[1], o[1]), max(g[2], o[2])),
                              (min(g[3], o[3]), max(g[4], o[4])); pad = 0.0)
     end
-    full = _am_sky_frame(S, 1:S.n_inst; bars = false)
+    full = _am_sky_frame(S, S.insts; bars = false)
     f = _orbit_square(S.x_t, S.y_t, orbit_frame)
     f[2] - f[1] >= full[2] - full[1] && return full
     S.zoom == 0 && return f
@@ -307,7 +313,7 @@ end
 
 function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                        linewidth::Real = 2.5)
-    order = sort(collect(insts); by = m -> S.med_σ[m], rev = true)
+    order = sort(filter(m -> S.visible[m], collect(insts)); by = m -> S.med_σ[m], rev = true)
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
@@ -324,9 +330,10 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         linesegments!(ax, bar; color = S.cols[m], linewidth = linewidth)
     end
     R = S.relative
-    if R !== nothing
+    if R !== nothing && !isempty(R.groups)
         rcon = Point2f[]
-        for g in eachindex(R.xn)
+        visible = sort!(reduce(vcat, (group.indices for group in R.groups); init = Int[]))
+        for g in visible
             push!(rcon, Point2f(R.xm[g], R.ym[g]), Point2f(R.xn[g], R.yn[g]))
         end
         linesegments!(ax, rcon; color = (:gray30, 0.6), linewidth = 0.8, linestyle = :dash)
@@ -488,7 +495,7 @@ function plot_astrometry_model(chains, params, data;
                                 bf_cutoff, normal_point_gap, psi_tol, n_track,
                                 mission_names)
     S === nothing && return Figure()
-    insts = collect(1:S.n_inst)
+    insts = S.insts
     frame_all  = _am_wide_frame(S, orbit_frame)
     frame_zoom = _am_zoom_frame(S, orbit_frame)
     base = output === nothing ? nothing :
@@ -527,15 +534,20 @@ function plot_astrometry_model(chains, params, data;
         letters = Iterators.Stateful('a':'z')
         tag(extra = "") = "(" * string(popfirst!(letters)) * ")" *
                           (isempty(extra) ? "" : " " * extra)
-        fig = Figure(; size = something(figsize, S.zoom == 0 ? (1000, 1350) : (1650, 1080)))
+        default_size = isempty(insts) ? (1000, 1100) :
+                       S.zoom == 0 ? (1000, 1350) : (1650, 1080)
+        fig = Figure(; size = something(figsize, default_size))
         # Row 1 is the legend, row 2 the panels.
         ax_a = _am_sky_axis(fig[2, 1])
         _am_draw_sky!(ax_a, S, insts; frame = frame_all, box = frame_zoom,
                       tag = tag(), linewidth = wide_lw)
         if S.zoom == 0
-            # One mission: its O−C under the orbit.
-            _am_draw_oc!(oc_axis(fig[3, 1]), S, 1; tag = tag(S.names[1]))
-            rowsize!(fig.layout, 3, Makie.Relative(0.24))
+            # Place the sole visible mission's O−C under the orbit.
+            if !isempty(insts)
+                m = only(insts)
+                _am_draw_oc!(oc_axis(fig[3, 1]), S, m; tag = tag(S.names[m]))
+                rowsize!(fig.layout, 3, Makie.Relative(0.24))
+            end
             _am_legend!(fig[1, 1], ax_a)
         else
             # Left: the wide view, square. Right: the zoom over the O−C panels.
@@ -616,7 +628,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                                 bf_cutoff, normal_point_gap, psi_tol, n_track,
                                 mission_names)
     S === nothing && return Figure()
-    insts = collect(1:S.n_inst)
+    insts = S.insts
     frame_all  = _am_wide_frame(S, orbit_frame)
     frame_zoom = _am_zoom_frame(S, orbit_frame)
     base = output === nothing ? nothing :
@@ -726,12 +738,12 @@ function plot_epoch_astrometry_orbit(chains, params, data;
                                 bf_cutoff, normal_point_gap, psi_tol, n_track,
                                 mission_names)
     S === nothing && return Figure()
-    insts = collect(1:S.n_inst)
+    insts = S.insts
     strip_h = 230                       # px per O−C strip
 
     with_theme(nereus_theme()) do
         # Room on the right for the last phase tick label, which sits on the edge.
-        fig = Figure(; size = something(figsize, (1000, 1130 + strip_h * S.n_inst)),
+        fig = Figure(; size = something(figsize, (1000, 1130 + strip_h * length(insts))),
                      figure_padding = (10, 30, 10, 10))
         # Row 1 is the legend, row 2 the sky panel, then one strip per mission.
         ax = _am_sky_axis(fig[2, 1])
