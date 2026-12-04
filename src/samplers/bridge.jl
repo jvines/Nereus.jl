@@ -1058,7 +1058,8 @@ matched at 72 of 420 points (up to 5.1e-11 in ln L apart); on a two-band,
 two-planet one the whole density matched at 410 of 500 (up to 4.7e-10 in ln L,
 1.4e-15 relative), and one bridge_evidence of five moved log Z by 4.5e-13.
 """
-function _bridge_logdensity!(ev::_BridgeEvaluator, y::AbstractVector)
+# A caller streaming draws can supply inverse-transform scratch as `xbuf`.
+function _bridge_logdensity!(ev::_BridgeEvaluator, y::AbstractVector, xbuf = nothing)
     target = ev.target
     data = target.data
     theta = ev.theta
@@ -1070,7 +1071,7 @@ function _bridge_logdensity!(ev::_BridgeEvaluator, y::AbstractVector)
         end
         set_unfrozen!(theta, y)
     else
-        x = transform_inverse(y, pt)
+        x = xbuf === nothing ? transform_inverse(y, pt) : transform_inverse!(xbuf, y, pt)
         @inbounds for i in eachindex(x)
             isfinite(x[i]) || return -Inf
         end

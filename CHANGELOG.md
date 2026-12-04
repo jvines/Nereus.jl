@@ -58,6 +58,11 @@ git history (`git log --first-parent develop`).
 
 ### Fixed (samplers)
 
+- **Mode-Laplace evidence streams cold-chain draws**, retaining only a distance
+  vector and small covariance buffers instead of several full parameter-by-draw
+  matrices. This bounds memory in both sampler finalisation and `run_job`'s
+  post-fit evidence stage, while preserving density conventions, mode selection,
+  local covariance correction and symmetry folds.
 - **Parallel-tempering draw buffers are freed before evidence evaluation.** `pt_emcee`,
   `transdim_pt_emcee` and `pt_whitening` compute drift immediately after trimming, release
   the draw buffers after building chains, and collect discarded arrays before evidence work.
