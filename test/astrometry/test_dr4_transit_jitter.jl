@@ -196,7 +196,11 @@ end
             -(iad_log_likelihood(th, d) + Nereus.log_prior(th))
         end
         x0 = [log(0.045), log(700.0), phase0 + 0.1, log(0.6), log(0.03)]
-        result = Optim.optimize(objective, x0, Optim.NelderMead(), Optim.Options(iterations = 3000))
+        # An explicit initial simplex: Optim's default one made Nelder-Mead stop
+        # before its first iteration here.
+        result = Optim.optimize(objective, x0,
+            Optim.NelderMead(; initial_simplex = Optim.AffineSimplexer(a = 0.05, b = 0.3)),
+            Optim.Options(iterations = 3000))
         @test Optim.converged(result)
         x = Optim.minimizer(result)
         @test abs(exp(x[4]) / 0.8 - 1) < 0.2
