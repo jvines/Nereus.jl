@@ -5,6 +5,15 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- Checkpointing samplers save their normal resume state on SIGTERM / SIGINT at
+  a complete step boundary, flush progress, log `STOPPED_BY_SIGNAL checkpoint
+  written at step N`, and exit with code 143 / 130. All live parallel chains
+  save before exit; `pt_hmc` finishes its current warm-up first. Linux main-task
+  runs support default Julia startup; macOS and embedded/worker-task runs need
+  `--handle-signals=no`. Checkpoints are published by atomic replacement from
+  unique adjacent temporary files, preserving the previous state on a killed
+  or failed write.
+
 - RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.
 - `transdim_pt_emcee` preserves weighted RV means by shifting sampled offsets on planet birth/death (default on; `transdim.offset_shift = false` disables it).
 - Informed RV births and spectral windows use a re-anchored trigonometric recurrence on uniform frequency grids, reducing periodogram cost while preserving the weighted fixed-mean statistic.

@@ -67,6 +67,51 @@ directly.
 
 ---
 
+## Checkpoint, stop and resume
+
+The checkpointing samplers are `pt_emcee`, `transdim_pt_emcee`, `pt_whitening`,
+`pt`, `pt_hmc`, `ensemble`, `ess`, `nuts`, `moms` and `rjmcmc`. Set
+`checkpoint = "pt_emcee_state.jls"` (using the appropriate sampler name) and
+`checkpoint_interval = 900` for periodic state saves. `run_job` supplies
+`<output_dir>/<sampler>_state.jls` by default. Resume with the same checkpoint
+and `resume = true`, keeping the data, model, seed and trajectory settings the
+same. The total step/sample budget can be increased. The existing restrictions
+on informed-birth configurations in `pt` and `moms` still apply.
+
+With a checkpoint configured, SIGTERM and SIGINT request a stop at a complete
+step boundary, including during burn-in. Each live chain writes its normal
+resume state, progress output is flushed, and the process logs
+`STOPPED_BY_SIGNAL checkpoint written at step N`. The process exits with
+**143 for SIGTERM** or **130 for SIGINT**. This stops the worker process;
+use `stop_file` for a PT ensemble run that should return its draws normally.
+Without checkpointing, signal behavior is unchanged.
+
+A signal does not interrupt initialization, a likelihood evaluation or a
+partially completed step. Initialization finishes before the first resumable
+state can be saved. Allow the current step and checkpoint serialization to finish in the
+container's stop grace period, for example `docker stop --time 120 <container>`.
+`pt_hmc` first finishes its current warm-up, because its resume format stores
+warm-up-complete states; it then checkpoints between sweeps. Parallel chains
+finish their boundary saves before the process exits. Chains sharing adaptive
+circular charts (`ensemble`, `moms`, `rjmcmc`) first reach a common stop step
+so every participant remains in any pending pooled re-cut.
+
+Checkpoint files use the existing resume format. A new state is serialized to
+a unique temporary file beside the checkpoint, closed, and atomically renamed
+over the old file. SIGKILL during serialization leaves the previous checkpoint
+readable; an abandoned temporary file is never read by resume. SIGKILL cannot
+request a fresh checkpoint.
+
+On Linux, run the sampler from Julia's main task when using Julia's default
+signal handling. For embedded runtimes or samplers launched on worker tasks,
+start Julia with `--handle-signals=no` so its internal signal listener cannot
+consume the signal instead of the sampler's handler. This option is also
+required on macOS, where Julia's kqueue listener observes signals independently
+of native handlers. Nereus installs its handlers only while a checkpointing
+sampler is active and restores the previous dispositions and calling thread's
+signal mask on normal return or error. Windows console events are not covered
+by this POSIX signal stop path.
+
 ## Picking a sampler
 
 | Problem | Use |

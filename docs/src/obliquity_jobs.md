@@ -199,7 +199,13 @@ several stacks) without `berv`, a geometry value that is neither a number nor
 **Checkpoint / resume.** `pt_emcee` (and every sampler that checkpoints)
 writes `pt_emcee_state.jls` into `output_dir` every 15 min and at the end.
 Re-run the same job with `"resume": true` in `sampler.kwargs` and a larger
-`n_steps` to continue it.
+`n_steps` to continue it. With a checkpoint configured, SIGTERM / SIGINT save
+at the next complete step (also during burn-in), log
+`STOPPED_BY_SIGNAL checkpoint written at step N`, and exit the worker with
+code 143 / 130. The stop grace period must allow the current step and the
+checkpoint write to finish. See
+[Checkpoint, stop and resume](samplers.md#Checkpoint,-stop-and-resume) for
+signal ownership and platform requirements.
 
 **Outputs.** `chains.nc` carries every sampled parameter under the names
 above; `summary.json` the usual tables plus an `obliquity` block (fit kind,
