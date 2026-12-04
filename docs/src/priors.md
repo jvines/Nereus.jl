@@ -83,7 +83,8 @@ Q(u) = s\tan[u\,\arctan(U/s)].
 
 With no upper bound, the density is `2 / (π s [1 + (x/s)^2])` and the
 median is `s`. The mode is zero and the tail falls as `1/x²`.
-This is the default for every additive jitter: its scale is the median
+This is the default for every additive jitter in framework fits (`Params`
+and job configs): its scale is the median
 formal uncertainty of the corresponding data set. Existing upper bounds
 are retained. Shared jitter pools the formal errors of its instruments.
 Explicit priors override these defaults. Walker initialization uses the

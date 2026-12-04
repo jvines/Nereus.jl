@@ -10,7 +10,7 @@ git history (`git log --first-parent develop`).
 - **Half-Cauchy jitter priors.** `HalfCauchyPrior(scale[, upper])` is normalised
   on `[0, upper]` and supports sampling, gradients, packed evaluation, saved
   prior metadata, and config names `halfcauchy`, `HalfCauchyPrior`, and
-  `half_cauchy`. All additive jitter defaults use the data set's median formal
+  `half_cauchy`. Additive jitter defaults in `Params` and job configs use the data set's median formal
   uncertainty as their scale and retain their upper bounds. Prior-drawn
   walkers start with median jitter near that scale; explicit priors override
   the defaults. This changes jitter prior densities and therefore evidences.
