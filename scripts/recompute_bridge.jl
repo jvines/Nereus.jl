@@ -27,4 +27,4 @@ function recompute_bridge(args = ARGS; io::IO = stdout)
     return b
 end
 
-abspath(PROGRAM_FILE) == @__FILE__ && recompute_bridge()
+abspath(PROGRAM_FILE) == (@__FILE__) && recompute_bridge()

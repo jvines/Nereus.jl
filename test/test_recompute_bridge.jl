@@ -26,7 +26,7 @@ end
             "data" => Dict("rv" => Dict("values" => Dict(
                 "bjd" => times, "rv" => velocities, "rv_err" => ones(12),
                 "instrument" => fill("A", 12)))))
-        open(io -> JSON3.write(io, cfg), joinpath(dir, "job_config.json"), "w")
+        open(io -> JSON3.write(io, cfg; allow_inf = true), joinpath(dir, "job_config.json"), "w")
         Nereus.save_chains(joinpath(dir, "chains.nc"), ch, tg.params; data = tg.data)
         before = Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
         io = IOBuffer()

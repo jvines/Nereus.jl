@@ -3,6 +3,7 @@
 # Its private RNG never advances the estimator's proposal/bootstrap streams.
 const _BRIDGE_MIX_FIT_MAX = 10_000
 const _BRIDGE_MIX_MIN_WEIGHT = 0.02
+const _BRIDGE_MIX_MIN_SEP = 4.0
 
 struct _BridgeMixtureLogq
     components::Vector{_BridgeLogq}
@@ -224,9 +225,20 @@ function _bridge_mixture(D::_BridgeDraws, mom)
             end
         end
         any(c -> c < max(d + 2, _BRIDGE_MIX_MIN_WEIGHT * n), counts) && continue
+        covs = [Matrix(Symmetric(M2[:, :, k], :U)) / (counts[k] - 1) for k in 1:K]
+        # A near-Gaussian posterior with mild skew is still split by BIC at 10^4
+        # draws; only components whose means are separated by at least
+        # _BRIDGE_MIX_MIN_SEP pooled-covariance sigma count as distinct modes.
+        separated = true
+        for a in 1:K, b in (a + 1):K
+            dm = mus[:, a] - mus[:, b]
+            m2 = dot(dm, cholesky(Symmetric((covs[a] + covs[b]) / 2 + 1e-10I)) \ dm)
+            m2 >= _BRIDGE_MIX_MIN_SEP^2 || (separated = false)
+        end
+        separated || continue
         components = _BridgeLogq[]
         for k in 1:K
-            S = Matrix(Symmetric(M2[:, :, k], :U)) / (counts[k] - 1)
+            S = covs[k]
             L = cholesky(Symmetric(S + 1e-10I)).L
             push!(components, _BridgeLogq(mus[:, k], L, :student, 4.0))
         end
