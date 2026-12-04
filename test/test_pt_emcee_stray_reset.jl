@@ -29,6 +29,12 @@ function _stray_seed(path; enabled = true)
         s.logL[t, w] = Nereus.logdensity_bounded(tg, [x]) - s.logπ[t, w]
     end
     @test s.logπ[1, 1] - s.logπ[1, 11] > 40
+    if !enabled
+        # A pre-feature checkpoint has neither reset settings nor a counter.
+        @test !haskey(ck.fingerprint, :stray_reset)
+        legacy = (; (k => v for (k, v) in pairs(s) if k !== :stray_resets)...)
+        ck = merge(ck, (; state = legacy))
+    end
     open(io -> serialize(io, ck), path, "w")
 end
 function _stray_continue(path, steps; enabled = true, kw...)
