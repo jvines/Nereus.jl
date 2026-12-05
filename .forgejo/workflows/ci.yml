@@ -1,10 +1,10 @@
-# Pre-merge gate for Nereus.jl: the full test suite on every pull request into
-# develop or main. It builds nothing that leaves the host, pushes nothing and
-# needs no secrets beyond the job's own token.
+# Pre-merge gate for Nereus.jl: pull requests into develop use the fast tier;
+# release PRs into main and manual dispatches use the full suite. It builds
+# nothing that leaves the host, pushes nothing and needs no secrets beyond
+# the job's own token.
 #
-# There is no `push:` trigger. A push to develop or main is the merge of a PR
-# this job already gated; running the ~15-minute suite again buys nothing.
-# `workflow_dispatch` is there to re-run it on a branch by hand.
+# There is no `push:` trigger. Direct integrations and manual reruns use
+# `workflow_dispatch`, which runs the full suite on the branch selected.
 #
 # ZERO `uses:` STATEMENTS. Both runners are registered host-mode (their labels
 # carry `:host`), so steps run directly on the box with no job container and no

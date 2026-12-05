@@ -11,14 +11,19 @@
 
 ## CI
 
-Every pull request into `develop` or `main` runs the full test suite on
-Forgejo Actions (`.forgejo/workflows/ci.yml`) on two self-hosted runners at
-once, one linux/arm64 (~6 min) and one linux/amd64 (~15 min), inside the
-`ci/Dockerfile` image (Julia 1.13.3, the version `Manifest.toml` was resolved
-with), as five parallel shards (`ci/run_tests.sh`). Both must pass: the
-samplers are chaotic, so the same seed gives different chains on the two
-architectures, and a fixed-seed test can pass on one and fail on the other.
-The first run after the Manifest changes also precompiles the dependency stack.
+Pull requests into `develop` run the fast test tier; pull requests into
+`main` and manual workflow dispatches run the full suite. Forgejo Actions
+(`.forgejo/workflows/ci.yml`) tests Linux arm64 and amd64 in parallel, inside
+`ci/Dockerfile` (Julia 1.13.3, matching `Manifest.toml`), as five parallel
+shards (`ci/run_tests.sh`). Both architectures must pass: chaotic samplers can
+produce different fixed-seed chains on them. The first run after a Manifest
+change also precompiles the dependency stack.
+
+Manual runs use each matrix entry's dedicated runner. Pull requests can use
+its runner pool. Image builds, precompilation and tests each require at least
+50 GiB free. Per-run/per-matrix logs persist outside the temporary checkout,
+including commit, host and architecture metadata plus image-build,
+precompile and suite output. Failed commands retain their exit status.
 
 Run the whole suite locally in one process, or as the CI shards:
 
