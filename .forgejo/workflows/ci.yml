@@ -137,8 +137,8 @@ jobs:
         idx: [0, 1]
     # Minutes on a warm depot. The first run -- or the first after the Manifest
     # changes -- also precompiles ~636 packages (CairoMakie, Enzyme, NCDatasets,
-    # the MCMC stack), which is most of this budget.
-    timeout-minutes: 90
+    # the MCMC stack). Memory-limited hosts run the full shards in waves.
+    timeout-minutes: 180
     env:
       FORGEJO_TOKEN: ${{ github.token }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -213,8 +213,9 @@ jobs:
           [ "$CI_CPUS" -lt "$cpus" ] && cpus=$CI_CPUS
           want_g=${CI_MEMORY%[gG]}
           mem=$(( want_g < mem_g ? want_g : mem_g ))
-          # Shards at once: ~4 GB each. Five in an 11 GB VM were all killed.
-          par=$(( mem / 4 )); [ "$par" -lt 1 ] && par=1; [ "$par" -gt 5 ] && par=5
+          # Include each shard's sampler subprocesses: five shards exhausted
+          # a 23 GiB container. Reserve 6 GiB per shard and run in waves.
+          par=$(( mem / 6 )); [ "$par" -lt 1 ] && par=1; [ "$par" -gt 5 ] && par=5
           echo "CI_CPUS_HOST=$cpus" >> "$GITHUB_ENV"
           echo "CI_MEMORY_HOST=${mem}g" >> "$GITHUB_ENV"
           echo "CI_SHARDS_AT_ONCE=$par" >> "$GITHUB_ENV"
@@ -272,7 +273,7 @@ jobs:
               NR == 2 && $4 ~ /^[0-9]+$/ { free = $4; seen = 1; printf "Free disk: %.1f GiB\n", free / 1048576 }
               END { if (!seen || free < 52428800) { print "At least 50 GiB free is required" > "/dev/stderr"; exit 1 } }
             '
-            # Five shards in parallel (ci/run_tests.sh, split by test/shards.jl):
+            # Five shards, in memory-bounded waves (ci/run_tests.sh, split by test/shards.jl):
             # one process ran the suite in 15-33 min. The shards are balanced on
             # measured cost; shard 1 holds the heaviest unit of the tier and gets
             # 6 threads, the rest 3 -- the PT / nested / OFTI tests parallelise
