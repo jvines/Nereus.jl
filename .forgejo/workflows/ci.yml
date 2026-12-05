@@ -279,7 +279,11 @@ jobs:
             # over Threads.nthreads().
             # --cpus/--memory: the matrix ceiling, fitted to this host above.
             echo "test tier: $NEREUS_TEST_TIER"
-            docker run --rm --name "$CONTAINER" \
+            # Share the precompile lock: another run must not write the depot
+            # while these shards read it, or start a second suite on this host.
+            lock=$(command -v flock || command -v lockf)
+            "$lock" "$CI_ROOT/depot.lock" \
+              docker run --rm --name "$CONTAINER" \
               --label cl.jvines.owner=nereus-ci \
               --user "$(id -u):$(id -g)" -e HOME=/tmp -e NEREUS_TEST_TIER \
               -e JULIA_DEPOT_PATH=/depot -v "$CI_ROOT/depot":/depot \

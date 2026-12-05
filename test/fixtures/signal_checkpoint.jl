@@ -1,9 +1,13 @@
 # Shared by the parent test and its signal-receiving subprocesses.
 using Nereus, Random, Serialization
 
-# Cold package precompilation belongs to startup, before the ready marker and
-# signal delivery. Keep this budget separate from the ten-second shutdown check.
+# Cold package loading and JIT compilation belong to startup, before the ready
+# marker and signal delivery. Keep this separate from the ten-second shutdown check.
 const _SIGNAL_STARTUP_TIMEOUT = 900
+
+# Reuse caches without generating package images where the CLI supports it.
+_signal_cache_args(version = VERSION) =
+    version >= v"1.11" ? ["--compiled-modules=existing"] : String[]
 
 function _signal_action_fields(buf)
     Sys.islinux() || return (buf[1], buf[2])

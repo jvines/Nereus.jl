@@ -24,6 +24,8 @@ its runner pool. Image builds, precompilation and tests each require at least
 50 GiB free. Per-run/per-matrix logs persist outside the temporary checkout,
 including commit, host and architecture metadata plus image-build,
 precompile and suite output. Failed commands retain their exit status.
+Precompilation and the full test container share one depot lock, preventing
+concurrent cache writes and overlapping suites on the same CI host.
 
 Run the whole suite locally in one process, or as the CI shards:
 

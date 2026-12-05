@@ -9,7 +9,8 @@ function _signal_child(script, dir)
     # macOS Julia <= 1.13 also monitors signals through kqueue; workers there
     # must leave signal ownership to Nereus. Linux exercises default startup.
     mode = Sys.isapple() ? ["--handle-signals=no"] : String[]
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=2 $mode $script`
+    cache_args = _signal_cache_args()
+    cmd = `$(Base.julia_cmd()) $cache_args --startup-file=no --project=$project --threads=2 $mode $script`
     io = open(log, "w")
     p = run(pipeline(cmd; stdout = io, stderr = io); wait = false)
     close(io)
@@ -19,6 +20,12 @@ end
 function _signal_wait(p, predicate; seconds = _SIGNAL_STARTUP_TIMEOUT)
     timedwait(() -> predicate() || process_exited(p), seconds; pollint = 0.01)
     return predicate()
+end
+
+@testset "signal subprocess cache compatibility" begin
+    @test _signal_cache_args(v"1.10.10") == String[]
+    @test _signal_cache_args(v"1.11.0") == ["--compiled-modules=existing"]
+    @test _signal_cache_args() == (VERSION >= v"1.11" ? ["--compiled-modules=existing"] : String[])
 end
 
 @testset "checkpoint trajectory comparisons retain sampler state" begin

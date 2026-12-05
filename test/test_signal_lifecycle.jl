@@ -8,7 +8,8 @@ function _signal_lifecycle_child(script, dir; handle_signals = !Sys.isapple())
     log = joinpath(dir, "child.log")
     project = dirname(@__DIR__)
     mode = handle_signals ? "yes" : "no"
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=2 --handle-signals=$mode $script`
+    cache_args = _signal_cache_args()
+    cmd = `$(Base.julia_cmd()) $cache_args --startup-file=no --project=$project --threads=2 --handle-signals=$mode $script`
     io = open(log, "w")
     p = try
         run(pipeline(cmd; stdout = io, stderr = io); wait = false)
