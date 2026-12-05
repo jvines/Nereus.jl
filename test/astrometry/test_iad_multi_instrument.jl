@@ -77,8 +77,12 @@ function _multi_iad_scenario(; with_gaia::Bool)
     end
     data = Data(; t_rv = [49000.0, 49300.0] .+ 2_400_000.5, rv = [10.0, -10.0],
                 rv_err = [1.0, 1.0], kw...)
+    # The abscissae are a DARK companion's reflex, and the pins are of that
+    # model: the 3 M_sec point (0.15 M☉) would otherwise be a luminous star
+    # under the default `companion_light = :ms`.
     params = Params(max_kplanet = 1, planet_modes = [RVAS],
         instruments = InstrumentConfig(rv = ["X"]), data = data, stability = :none,
+        companion_light = :dark,
         M_s = M_pri, parametrization = ParametrizationConfig(time = :Mo, mass = :a_driven),
         priors = Dict{String, PriorSpec}(
             "n_p" => FixedPrior(1.0), "a_k1" => LogUniformPrior(0.5, 100.0),

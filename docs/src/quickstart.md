@@ -98,7 +98,9 @@ TI / TI+ / SS+ / H+ stack is in `res.evidence`.
 
 !!! note "What `build_target` auto-derives"
     - `planet_modes` from which observation kinds are present
-      (`RV_ONLY` / `PM_ONLY` / `RVPM` / `RVAS` / `RVPMAS`).
+      (`RV_ONLY` / `PM_ONLY` / `RVPM` / `RVAS` / `RVPMAS`). Select `AS_ONLY`
+      explicitly via `planet_modes` to suppress a companion's RV contribution
+      while fitting its absolute astrometry.
     - The mass parametrization: `:a_driven` if a planet declares `a` +
       `M_sec`, `:M_sec_driven` if `P` + `M_sec` (no `K`), else
       `:K_driven` (`P` + `K`).
@@ -217,7 +219,7 @@ bool; `density` ∈ {`rho_circ` (the default), `rho_star`}), `stability` ∈
 `ttv_n_transits`, `ttv_epochs`, `ttv_backend`.
 
 **`planet_modes`** (known values): `RV_ONLY`, `PM_ONLY`, `RVPM`,
-`RVAS`, `RVPMAS`, `RVPM_RM`, `RVPMAS_RM`, `RVPM_RM_R`, `RVPMAS_RM_R`,
+`RVAS`, `AS_ONLY`, `RVPMAS`, `RVPM_RM`, `RVPMAS_RM`, `RVPM_RM_R`, `RVPMAS_RM_R`,
 `RVPM_RM_A`, `RVPMAS_RM_A`, `RVPM_TTV`, `RVPMAS_TTV`, `RVPM_RM_TTV`,
 `PM_TTV`, `RVPM_TTV_NB`, `RVPMAS_TTV_NB`, `RVPM_GD`,
 `RVPM_RM_GD`, `PM_GD`, `BINARY`, `BINARY_RV`, `PM_DT`.
@@ -251,7 +253,12 @@ ESS at a wrong orbit. See [Samplers](samplers.md).
 **`transdim`** — `max_kplanet` (required), `birth_strategies`
 (`PriorBirth`, `InformedBirth`, `JointInformedBirth`, `DonorBirth`,
 `MoMSBirth`), `birth_weights` (same length), `transdim_fraction`
-(default 0.3), `planets`, `noise`.
+(default 0.3), `planets`, `noise`. Without `birth_strategies`, the default
+is equal shares of `PriorBirth` and RV-only `InformedBirth`;
+`informed_weight` (number in [0, 1], default 0.5) sets the informed share.
+Explicit strategies and weights take precedence. `JointInformedBirth` adds
+photometric BLS only when explicitly listed. For `transdim_pt_emcee`,
+`sampler.kwargs.informed_birth_fraction` overrides the informed share.
 
 **`noise_models`** — list of `{ "kind": "<Kind>", ... }`. Kinds:
 `CeleriteRotation`, `CeleriteSHO`, `CeleriteRotationFM17`,
@@ -267,7 +274,7 @@ sampler permitting).
 
 **Known plot names** (`output.plots`): `rv_timeseries`,
 `rv_components`, `rv_phasefold`, `pm_timeseries`, `pm_phasefold`,
-`rv_astrom_phasefold`, `orbit_skyplane`, `iad_residuals`,
+`orbit_skyplane`, `iad_residuals`,
 `epoch_astrometry_orbit`, `astrometry_model`, `hgca_pm_residuals`, `relastrom_timeseries`, `relastrom_residuals`,
 `g23h_residuals`, `pm_anomaly`, `ttv_oc`, `transit_overlay`,
 `rm_anomaly`, `activity_gp_latent`, `activity_gp_decomposition`,

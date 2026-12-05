@@ -69,6 +69,7 @@ include("noise/noise_menu.jl")        # default_noise_menu (needs all noise stru
 include("chain_draws.jl")    # _draws: a parameter's draws in one copy
 include("derived.jl")        # stability + derived quantities (needs constants, transit, model)
 include("astrometry/projection.jl")  # PlanetOrbits-backed sky projection (needs Theta + parameters.jl)
+include("astrometry/companion_light.jl")  # photocentre of a luminous single-lined companion (needs Theta)
 include("astrometry/likelihood.jl")  # rel + HGCA log-likelihoods (needs projection + Theta)
 include("astrometry/loaders.jl")     # FITS / orvara-format loaders for catalogs
 include("astrometry/fetchers.jl")    # ESA bundle + GOST scraper (cached)
@@ -91,6 +92,7 @@ include("builder.jl")     # high-level build_target convenience over Params + Da
 include("loaders_external.jl")   # TESS LC + Vizier RV CSV loaders (data prep happens in Python sidecar; Julia just ingests)
 include("progress.jl")          # ProgressBar utility used by every sampler
 include("graceful_stop.jl")     # stop file / wall-clock / interrupt: ending a PT run early with its draws
+include("checkpoint_signals.jl") # signal flag, scoped handlers and cooperative stops
 include("checkpoint.jl")        # sampler checkpoints: write, read, resume (needs Params, Data, priors)
 include("juliacall_compat.jl") # _is_under_juliacall + @maybe_threaded — gate every Julia threading construct so production workers don't deadlock under the Python GIL
 include("samplers/burnin_check.jl")  # n_burnin against n_steps, up front
@@ -101,6 +103,7 @@ include("samplers/moms.jl")     # MoMS sampler — needs rjmcmc helpers
 include("samplers/daedalus.jl")  # Daedalus — MoMS-within-nested-sampling
 include("samplers/evidence.jl")  # reddemcee-style TI+/SS+/H+ — used by PT
 include("samplers/bridge.jl")           # posterior-only evidence (bridge sampling)
+include("samplers/bridge_mixture.jl")   # multimodal bridge reference and clustering
 include("samplers/reference_path.jl")   # evidence via a path from a fitted reference
 include("samplers/pt.jl")
 include("samplers/pt_hmc.jl")  # Hamiltonian parallel tempering (fixed-dim, differentiable)
@@ -119,7 +122,9 @@ include("samplers/ess.jl")
 include("samplers/ofti.jl")
 include("samplers/pathfinder.jl")
 include("samplers/node_flip.jl") # astrometric (Ω, ω) → (Ω+π, ω+π) move for the PT ensembles
+include("samplers/circular_wrap.jl") # φ → φ + δ (mod 2π) for full-circle angles, across the chart seam
 include("samplers/period_jump.jl") # informed starts + periodogram period jumps for the fixed-k PT samplers
+include("samplers/transit_init.jl") # transit-informed starts (BLS of the photometry) for pt_emcee / transdim_pt_emcee
 include("samplers/lambda_slide.jl") # (Mo, ω) → (Mo+δ, ω−δ) slide along the mean-longitude ridge
 include("samplers/ladder_history.jl") # per-step T / swap rate / swap mean distance of a PT ensemble run
 include("samplers/burnin_hold.jl") # parameters the PT ensembles hold at a value early in burn-in
@@ -219,9 +224,9 @@ export
     transit_flux, transit_flux_uniform,
     kipping_q_to_u, kipping_u_to_q,
     # Priors
-    AbstractPrior, PriorSpec, Fixed, ModJeffreys,
+    AbstractPrior, PriorSpec, Fixed, ModJeffreys, HalfCauchy,
     UniformPrior, NormalPrior, LogUniformPrior,
-    BetaPrior, ModJeffreysPrior, FixedPrior, SinePrior,
+    BetaPrior, ModJeffreysPrior, HalfCauchyPrior, FixedPrior, SinePrior,
     WrappedUniformPrior, is_wrapped,
     WrappedSinePrior, is_cyclic_inclination, fold_inclination,
     bounds, is_fixed, fixed_value, in_support,
@@ -231,8 +236,10 @@ export
     PHYSICAL_BOUNDS, extract_base_name, physical_bounds, validate_physical,
     # Model configuration
     ExternalPrior,
+    CompanionLight, resolve_companion_light, companion_beta, companion_dG,
+    ms_abs_G, light_fraction, photocentre_mass,
     PlanetDataSources, has_rv, has_pm, has_as, has_rm, has_ttv,
-    RV_ONLY, PM_ONLY, RVPM, RVAS, RVPMAS, RVPM_RM, RVPMAS_RM,
+    RV_ONLY, PM_ONLY, RVPM, RVAS, AS_ONLY, RVPMAS, RVPM_RM, RVPMAS_RM,
     RVPM_TTV, RVPMAS_TTV, RVPM_RM_TTV, PM_TTV,
     RVPM_TTV_NB, RVPMAS_TTV_NB,
     RVPM_RM_R, RVPMAS_RM_R,
@@ -259,7 +266,7 @@ export
     planet_inc, planet_Omega, astrom_plx, astrom_M_pri,
     system_vsini, system_f_light,
     n_p, set_n_p!, planet_indices, is_noise_model_active,
-    rv_gamma, rv_sigma, rv_dvdt, rv_d2vdt2, as_jitter, iad_jitter,
+    rv_gamma, rv_sigma, rv_dvdt, rv_d2vdt2, as_jitter, iad_jitter, dr4_transit_jitter,
     pm_offset, pm_jitter, pm_dilution,
     rho_s,
     log_prior,
@@ -395,7 +402,7 @@ export
     plot_trace, plot_posteriors, plot_histograms, plot_corner, plot_corners,
     plot_ladder_rates, plot_beta_ladder,
     plot_detrending, plot_transit_phasefold, plot_posteriors_lp,
-    plot_orbit_skyplane, plot_pm_residuals, plot_rv_astrom_phasefold,
+    plot_orbit_skyplane, plot_pm_residuals,
     plot_iad_residuals, plot_epoch_astrometry_orbit, plot_astrometry_model,
     plot_rv_phasefold_astrom_sky,
     plot_relastrom_timeseries, plot_relastrom_residuals,

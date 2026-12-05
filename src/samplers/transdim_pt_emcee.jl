@@ -95,38 +95,20 @@ struct TransDimPTemceeResult
     # noise model -> planet). Counted in the sampling loop since the move existed;
     # reported here so a run's k transitions are all in the result.
     planet_noise_swap::Dict{String, Int}
+    # Period jumps: raw counts by (temperature, planet slot), including burn-in.
+    period_jump_proposed::Matrix{Int}
+    period_jump_accepted::Matrix{Int}
 end
 
 # ------------------------------------------------------------------
-# Periodic convergence diagnostic on the β=1 ensemble of a trans-dim run (the
-# counterpart of `_pt_convergence`). Same return, same use: (mean R̂, worst R̂,
-# mean bulk ESS, min tail ESS), read by the live readout and by the optional
-# `convergence_stop` gate.
-#
-# The GATING SET is what a trans-dim posterior is made of that is defined across
-# walkers and models:
-#   - `n_planets`, the model index (its occupancy of 0, 1, 2 ... planets): a
-#     walker entrenched in another model order shows up as a R̂ on it, which no
-#     per-parameter statistic can see;
-#   - every planet-slot parameter (`*_k<j>`) and `rho_s`, which in a trans-dim
-#     chain exist only where the slot is active. They are assessed CONDITIONED
-#     on the slot's activity (a slot's value while inactive is stale junk that
-#     drifts to 1e6 and would poison an unconditional R̂), with the slots
-#     relabelled into period order per draw so label switching between
-#     exchangeable slots is not read as non-convergence. This is exactly the
-#     machinery of `convergence_report` (src/reporting.jl), which this sampler
-#     already printed at the end of the run: the gate and the final report
-#     agree on what converged means.
-# Slot parameters of a slot active in under 1 % of the draws are not assessed
-# (nothing to measure), and in under half of them gate on R̂ only: a disfavoured
-# model has to mix, not to reach an ESS. Noise-model parameters, γ, jitter and
-# offsets are not gated, as in `sample_pt_emcee`. `canon` reads the cyclic
-# inclinations folded to [0, π] and the stellar spin in its reported
-# representative, as in `_pt_convergence` (`fold` alone only folds): a walker
-# in the mirror representative holds the same state. Full-circle angles are
-# NOT unwrapped here: `_convergence_stats` permutes planet slots by period,
-# and same-mode slots share one window (`unify_circular_groups!`), which a
-# per-column unwrap would split.
+# Science-only live readout for the β=1 ensemble. Keep its historical
+# per-walker, active-conditional statistics (including period-ordered slots),
+# diagnostic cap and rare-slot rules for progress reporting. This is not the
+# convergence_stop verdict: `_stop_fit_convergence` assesses the final chain
+# with fit health's parameter set, masks, splitting and thresholds.
+# `canon` folds cyclic inclinations and the stellar spin. Full-circle angles
+# are not unwrapped here: same-mode slots share a window and the statistics
+# permute slots by period, which a per-column unwrap would split.
 # ------------------------------------------------------------------
 function _td_convergence(samples::AbstractMatrix, keep_idx::Int, n_walkers::Int,
                          col_names::Vector{Symbol}, gate::Vector{Symbol},
@@ -213,6 +195,173 @@ function _newborn_slot(old_theta::Theta, new_theta::Theta, fallback::Int)
         matched || return k
     end
     return fallback
+end
+
+# Reversible-jump derivation (densities on raw, active parameters).
+# Let x have n planets, z be a newborn block, b_n/d_n the boundary-aware
+# birth/death probabilities, G(x) the number of nonfull interchangeable groups,
+# and h_s(beta) the selected strategy's weight. The actual forward density is
+#   Q_B = h_s b_n q_s(z | x) / G(x),
+# and deleting that planet has Q_D = h_s d_{n+1}/(n+1). Thus
+#   log A_B = beta*(log L(y)-log L(x)) + log p(y)-log p(x)
+#           + log d_{n+1}-log(n+1)-log b_n+log G(x)-log q_s(z|x).
+# Death uses the negative expression at its inverse birth state, including
+# +log q_s(z|x) and -log G(x). Strategy weights cancel because they depend
+# only on temperature, not direction or model. The indicator prior is included
+# in p: each added planet contributes log[p_include/(1-p_include)]. The slab
+# and its allowed/orbit-ordered mass are not silently renormalized. Insertion
+# sorting is a unit-Jacobian permutation on interchangeable physical planets.
+# All MoMS kernels within a group are explicitly tied, so redundant masks do
+# not select different proposal laws for the same physical state.
+#
+# For informed births, q_s = q(M_sec) * SUM_c w_c q_c(log x_P)/x_P
+# * PRODUCT_j q_c(z_j | x_P, eccentricity), with a separate prior component.
+# The sum is over joint components, not a product of marginal mixtures. 1/x_P
+# converts log-period (or log-a) density to the actual slot's units; lognormal
+# amplitudes likewise include 1/K. Frozen slots are neither drawn nor scored.
+# Normal/lognormal draws outside bounds are rejection mass, not truncated
+# densities. A wrapped anchor has SUM_j Normal(t-mu+j*T;0,sigma) on exactly
+# [lo,min(hi,lo+T)); it has zero informed density at other epoch copies.
+# MoMS' finite eight retries use phi(v)*SUM_{j=0}^7(1-Z)^j, not phi(v)/Z.
+#
+# Offset compensation is gamma' = gamma - m(z) for birth, gamma = gamma'+m(z)
+# for death, where m is each group's formal-error-weighted newborn RV mean.
+# The extended map (x,z,gamma) -> (x,z,gamma-m(z)) is triangular with diagonal
+# identity, so |J|=1, even though m depends on period/amplitude/phase/eccentricity.
+# The shifted gamma's prior and likelihood MUST be scored at the endpoint.
+# Our residual proposal subtracts DATA medians rather than sampled gamma, so
+# evaluating the death's q before this inverse gamma shift gives the same q.
+# Learned proposal contexts are fixed before recording; unseen keys evaluate
+# a deterministic function of the exact inverse state without learning it.
+# Both directions therefore use the same q, including after freezing/resume.
+# If a selected group has no peaks, the prior fallback retains that group and
+# any pre-drawn M_sec. Selecting a second group would add extra mixture mass
+# into another group's births that its death density does not contain.
+#
+# A period jump keeps dimension fixed. For the frozen informed setup S,
+#   log A_J = beta*Delta log L + Delta log p + log q_S(u)-log q_S(u'),
+# where u=(P,K,t) and eccentricity/other held coordinates condition both q's.
+# The complete wrapped-image sum and reachable support are used in both terms.
+# For a harmonic P'=rP, r and 1/r have equal choice probability, giving +log r.
+# Compensation gamma'=gamma+m(u)-m(u') adds no further determinant: the
+# informed map has |J|=1 and the harmonic map |J|=r. This sampler stores raw
+# priors, so there is no additional flat/log-coordinate Jacobian to remove.
+#
+# Preserve the formal-error-weighted RV mean of each sampled gamma group.
+# `source` holds the newborn (birth, sign = -1) or killed (death, sign = +1)
+# planet, before a MoMS death resets its slots. Delta depends only on that
+# planet and the data: this triangular map has unit Jacobian, so log_q is unchanged.
+function _td_shift_rv_offsets!(proposal::Theta, source::Theta, k::Int,
+                                data::Data, sign::Float64)
+    source.params.config.parametrization.marginalize_gamma && return proposal
+    has_rv(source.params.config.planet_modes[k]) || return proposal
+    isempty(data.t_rv) && return proposal
+    layout = proposal.params.layout
+    gamma = layout.systemic.rv_gamma
+    sampled = filter(j -> j in layout.unfrozen_idx, unique(gamma))
+    isempty(sampled) && return proposal
+    # Prior births can fall outside the eccentricity disk. Leave those for the
+    # likelihood's hard rejection without evaluating a non-elliptic RV orbit.
+    e, _ = planet_e_w(source, k)
+    0 <= e < 1 || return proposal
+    signal = _add_planet_rv!(zeros(Float64, length(data.t_rv)), source, data, k)
+    for j in sampled
+        wsum = 0.0
+        wvsum = 0.0
+        for i in eachindex(data.t_rv)
+            gamma[data.rv_inst[i]] == j || continue
+            w = inv(data.rv_err[i]^2)
+            wsum += w
+            wvsum += w * signal[i]
+        end
+        wsum > 0 && (proposal.values[j] += sign * (wvsum / wsum))
+    end
+    return proposal
+end
+
+# Each slot has its own fixed-k proposal. Its reference is the highest
+# logπ + logL COLD walker in which that slot is active, including that walker's
+# entire active set when subtracting the OTHER planets. No active cold walker
+# means no refresh for that slot (retain its previous setup, possibly nothing).
+# Called only on `_period_jump_refresh_due`: adaptation ends at the first
+# recorded step, so every recorded transition uses one fixed proposal object.
+function _td_period_jump_refresh!(plan::PeriodJumpPlan, theta::Theta,
+                                  state, td_states, logπ_arr, logL_arr,
+                                  unfrozen_idx, data::Data)
+    for (i, k) in enumerate(plan.planets)
+        best = 0; bv = -Inf
+        for w in axes(state, 2)
+            tds = td_states[1, w]
+            k <= length(tds.planet_active) && tds.planet_active[k] || continue
+            v = logπ_arr[1, w] + logL_arr[1, w]
+            (isfinite(v) && v > bv) && (bv = v; best = w)
+        end
+        best == 0 && continue
+        _pj_load!(theta, state, 1, best, unfrozen_idx, nothing)
+        copy_into!(theta.td, td_states[1, best])
+        plan.setups[i] = _period_jump_setup(theta, k, data)
+    end
+    return plan
+end
+
+# The joint map (u, γ) -> (u', γ + Δ(u) - Δ(u')) has unit Jacobian.
+# The proposal density on u and its Hastings correction are unchanged.
+function _td_period_jump_propose!(theta::Theta, i::Int, plan::PeriodJumpPlan,
+                                  data::Data, rng::AbstractRNG, offset_shift::Bool)
+    k = plan.planets[i]
+    offset_shift && _td_shift_rv_offsets!(theta, theta, k, data, 1.0)
+    lq = _period_jump_propose!(theta, i, plan, data, rng; exact_wrap = true)
+    isfinite(lq) || return lq
+    offset_shift && _td_shift_rv_offsets!(theta, theta, k, data, -1.0)
+    return lq
+end
+
+# Unlike pt_emcee, transdim_pt_emcee stores RAW x and RAW logπ, not flat y
+# and logπ + Σy. Thus Δlogπ here already is the raw-prior difference; there
+# is no flat-scale Jacobian to subtract. The active set is unchanged, so all
+# inclusion/spike terms cancel. `eval!` is the same reference/likelihood split
+# used by the within-model stretch and DE moves (also for untemper_transit).
+function _td_period_jump_sweep!(eval!::F, state::Array{Float64,3}, td_states,
+                                logπ_arr, logL_arr, βs, plan::PeriodJumpPlan,
+                                data::Data, prob::Float64, rngs, bufs, thetas,
+                                unfrozen_idx, offset_shift::Bool,
+                                proposed, accepted) where {F}
+    n_t, n_w, n_dim = size(state)
+    n_evals = Threads.Atomic{Int}(0)
+    chunks = _chunk_ranges(n_t * n_w, length(bufs))
+    Threads.@threads :static for slot in eachindex(chunks)
+        for task_idx in chunks[slot]
+            t = (task_idx - 1) ÷ n_w + 1
+            w = (task_idx - 1) % n_w + 1
+            rng = rngs[task_idx]; buf = bufs[slot]; theta = thetas[slot]
+            tds = td_states[t, w]
+            for (i, k) in enumerate(plan.planets)
+                k <= length(tds.planet_active) && tds.planet_active[k] || continue
+                rand(rng) < prob || continue
+                _pj_load!(theta, state, t, w, unfrozen_idx, nothing)
+                copy_into!(theta.td, tds)
+                Threads.atomic_add!(proposed[t, k], 1)
+                lq = _td_period_jump_propose!(theta, i, plan, data, rng, offset_shift)
+                isfinite(lq) || continue
+                @inbounds for d in 1:n_dim
+                    buf[d] = theta.values[unfrozen_idx[d]]
+                end
+                lp, ll = eval!(buf, t, w, slot)
+                Threads.atomic_add!(n_evals, 1)
+                log_ratio = βs[t] * (ll - logL_arr[t, w]) +
+                            (lp - logπ_arr[t, w]) + lq
+                if log(rand(rng)) < log_ratio
+                    @inbounds for d in 1:n_dim
+                        state[t, w, d] = buf[d]
+                    end
+                    logπ_arr[t, w] = lp
+                    logL_arr[t, w] = ll
+                    Threads.atomic_add!(accepted[t, k], 1)
+                end
+            end
+        end
+    end
+    return n_evals[]
 end
 
 # Per-parameter RWM step size for post-birth refinement, in NATURAL units.
@@ -620,26 +769,33 @@ selection on planet count.
   data-informed births (gated on β > 0.3) and every cold-side move are
   exercised. `test/test_transdim_likelihood_off.jl` runs it.
 - Planet births and deaths use `td.birth_strategies` with `td.birth_weights`:
-  `InformedBirth`/`JointInformedBirth` are the data-informed births below,
+  `InformedBirth` uses only the RV residual Lomb–Scargle periodogram, even
+  with photometry present. `JointInformedBirth` combines RV and photometric
+  BLS peaks and runs only when explicitly configured.
   `PriorBirth` draws from the prior and `MoMSBirth` is the native MoMS Gaussian
   RW (`DonorBirth` needs a population and is refused). Each strategy's birth
   pairs with its own death, and the strategy is drawn with the same weights for
   both, so each pair keeps detailed balance. Informed births run only at
   β > 0.3 (below); on hotter rungs their weight goes to the other strategies,
-  or to MoMS if there are none. These fields used to be ignored: every run drew
-  MoMS or informed births half and half whatever the config said.
+  or to MoMS if there are none. The default is equal shares of `PriorBirth`
+  and RV-only `InformedBirth`. If both informed types are configured, their
+  informed share is split according to their relative weights.
 - `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
   informed share of `td.birth_weights` (the rest then goes to the config's
   other strategies, or to MoMS). `nothing` keeps the config's weights.
-  The informed births are a
-  data-informed proposal (`JointInformedBirth`: BLS photometry peaks + RV
-  Lomb-Scargle, with depth→radius→mass→K and BLS-t0 anchoring; auto-falls back
-  to RV-only `InformedBirth` when there is no photometry) instead of the native
-  MoMS Gaussian RW. Forward/reverse use the same strategy family so detailed
-  balance is preserved (same pattern as `sample_moms`). Critical for finding
-  weak / arbitrary-period planets. It defaulted to `0.0` while this line called
-  it critical, and at 0.0 the blind births missed an easy 12.3 d, K = 12 m/s
-  planet outright: P(Nₚ = 0) = 0.84 with no draw at the period.
+  Relative weights within the informed and blind families are preserved.
+  When enabling informed births on a config with no informed strategy, the
+  override uses RV-only `InformedBirth`.
+
+With `offset_shift::Bool = true`, each planet birth subtracts the newborn's
+RV signal averaged with weights `1/rv_err^2` from every sampled RV offset;
+death adds the killed planet's mean back. Shared offsets use all epochs in
+their group, and frozen or marginalised offsets are untouched. This preserves
+each offset group's weighted mean RV. Period jumps add the old planet's mean
+and subtract the new one's. The shift depends only on the planet
+and data and has unit Jacobian, so the Hastings ratio is unchanged; acceptance
+scores the shifted posterior, including the offset priors. Set
+`transdim.offset_shift` to `false` in a runner job to disable it.
 
 # PT / ensemble kwargs (same as `sample_pt_emcee`)
 - `n_temps::Int = 16` — was 5, for the reason `sample_pt_emcee` gives. On the
@@ -647,22 +803,21 @@ selection on planet count.
   0-planet model; 16 left 13% at the old budget and none at the new one.
 - `n_walkers::Int = 100`
 - `n_steps::Int = 3000`
-- `convergence_stop::Bool = false` — end production once the gating set has
-  worst split-R̂ below `rhat_threshold` and worst tail-ESS above
-  `tail_ess_threshold` for `n_converged_checks` consecutive diagnostics, no
-  earlier than `min_steps`; the draws kept so far are the result and
-  `stop.stopped` is `"converged"`. The gating set is the model index
-  (`n_planets`), every planet-slot parameter and `rho_s`, the slot parameters
-  assessed only over the draws where the slot is active (and relabelled in
-  period order, so label switching between slots is not read as
-  non-convergence) -- the statistics of `convergence_report`. A slot active in
-  under half the draws gates on R̂ only; one active in under 1 % is not
-  assessed. Noise-model parameters, γ, jitter and offsets are not gated.
-  On a ladder that reaches β = 0 the gate also waits until H+ from the first
-  and the second half of the recorded steps agree within
-  `TEMPERED_SETTLE_TOL`, as in `sample_pt_emcee`.
-  `science_params` replaces the slot-and-`rho_s` part of the set with the names
-  given (`n_planets` stays in it).
+- `convergence_stop::Bool = false` — end production once the same fit-health
+  convergence screen as `sample_pt_emcee` passes for `n_converged_checks`
+  diagnostics, no earlier than `min_steps`. Every reporting parameter is
+  assessed, including noise parameters, γ, jitters and offsets. Slots are
+  period-ordered; planet and noise parameters use their active draws only,
+  and components active in under 5% of retained draws are not assessed.
+  Uses the final flat-chain layout, circular reporting windows and optional
+  burn-in trim, including all restored checkpoint draws. R-hat must be ≤
+  min(1.05, `rhat_threshold`) and bulk ESS ≥ max(200, `tail_ess_threshold`).
+  The final science-convergence and planet-count occupancy checks must also
+  pass. `run_job` uses those same limits in fit health. The historical keyword name
+  `tail_ess_threshold` remains accepted; the live science readout still shows
+  tail ESS. `science_params` selects that readout, not the stop verdict.
+  On a ladder reaching β = 0 the gate also waits for the tempered evidence
+  halves to agree within `TEMPERED_SETTLE_TOL`, as in `sample_pt_emcee`.
 - `rhat_threshold::Real = 1.01`, `tail_ess_threshold::Real = 1000`,
   `n_converged_checks::Int = 3`, `min_steps::Int = 0`, `diag_every::Int = 0`
   (steps between diagnostics; default `max(200, n_steps ÷ 40)`) -- the same
@@ -764,6 +919,17 @@ selection on planet count.
   moves -- the walker's active ones, on the same scales, with the same
   Jacobian -- and leaves parked and held ones where they are. `0` is the
   stretch-only kernel, and draws exactly what it did.
+- `period_jump_prob::Real = 0.1`: probability per walker, step and eligible
+  active planet slot of a within-model period jump; 0 disables it. Uses the
+  informed residual-periodogram and harmonic kernels of `sample_pt_emcee`,
+  over each slot's own period prior, with tempered Metropolis-Hastings
+  acceptance. Inactive slots never jump. Each slot's setup is refreshed from
+  the best cold walker with that slot active (highest log prior plus log
+  likelihood), on the fixed-k burn-in schedule, then held fixed for sampling.
+  A slot with no active cold walker skips that refresh. With `offset_shift`,
+  sampled RV offsets shift by the old planet's weighted mean signal minus
+  the new one's. Counts by temperature and slot are in `period_jump_proposed`
+  and `period_jump_accepted`, and in the progress and final report.
 - `noise_state_swap::Bool = true`, `noise_state_min_draws::Int = 200`,
   `noise_state_inflate::Real = 1.0`, `noise_state_share::Real = 0.8`,
   `noise_state_tries::Int = 4`, `noise_state_seed_steps::Int = 2000` — state
@@ -812,7 +978,7 @@ selection on planet count.
   at least the first half of burn-in, until the β = 1 rung stops climbing, then
   drawn from its prior walker by walker. Only a
   parameter every model has can be held; not a planet or noise-model slot, or
-  one the node flip or the λ slide moves.
+  one the node flip, λ slide or period jump moves (including shifted RV offsets).
 - `checkpoint=nothing` — path of a state file. The sampler writes its whole
   state there (every rung's walkers and their models, the ladder, every RNG
   stream, the MoMS proposal scales and off-values, the counters, the ladder
@@ -832,7 +998,7 @@ selection on planet count.
   extension continues it, as in `sample_pt_emcee`.
 
 # Notes
-- Within-step ordering: stretch on continuous params → MoMS planet
+- Within-step ordering: stretch/DE on continuous params → period jump → MoMS planet
   move per (walker, temp) → swap between temperatures. The MoMS move
   fires with probability `td.transdim_fraction` per (walker, temp)
   per step.
@@ -845,29 +1011,64 @@ selection on planet count.
   Same-mode planet slots share one window per angle, unified at the start when
   an earlier fit on the same target left them apart.
 """
+# Sorted interchangeable planets live on a physical quotient: the proposal
+# cannot depend on which redundant activation mask carries that physical set.
+# MoMS medians/scales are estimated independently per slot, so explicitly tie
+# their values within each group. Keep separate vectors (no aliasing across
+# adaptation or circular re-charting).
+function _td_match_moms_groups!(strategy::MoMSBirth, params::Params)
+    groups = birth_group_keys(params)
+    for k in eachindex(groups)
+        rep = findfirst(==(groups[k]), groups)
+        rep == k && continue
+        strategy.off_values[k] .= strategy.off_values[rep]
+        strategy.scales[k] .= strategy.scales[rep]
+    end
+    return strategy
+end
+
 # The planet-birth mixture of `td`: (blind strategies, their normalised
-# weights, informed share). Informed = InformedBirth/JointInformedBirth (both run
-# as JointInformedBirth, which falls back to the RV-only birth without
-# photometry); MoMSBirth stands for the sampler's own MoMS strategy, so it is
-# kept as the type. `frac` overrides the informed share.
+# weights, informed share, informed strategies, their normalised weights).
+# Keep the configured informed instances: only JointInformedBirth uses BLS.
+# MoMSBirth stands for the sampler's own MoMS strategy, so it is kept as the
+# type. `frac` overrides the total informed share, not the conditional mix.
 function _td_birth_mix(td, frac)
-    blind = Any[]; w = Float64[]; winf = 0.0
+    blind = Any[]; w = Float64[]
+    informed = BirthStrategy[]; iw = Float64[]
     for (s, wi) in zip(td.birth_strategies, td.birth_weights)
+        isfinite(wi) && wi >= 0 || throw(ArgumentError(
+            "transdim_pt_emcee: birth weights must be finite and nonnegative"))
         if s isa Union{InformedBirth, JointInformedBirth}
-            winf += wi
+            wi > 0 && (push!(informed, s); push!(iw, wi))
         elseif s isa Union{PriorBirth, MoMSBirth}
-            push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
+            if wi > 0
+                push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
+            end
         else
             throw(ArgumentError("transdim_pt_emcee: birth strategy " *
                 "$(typeof(s)) is not supported (PriorBirth, MoMSBirth, " *
                 "InformedBirth, JointInformedBirth)"))
         end
     end
+    winf = sum(iw; init = 0.0)
     tot = winf + sum(w; init = 0.0)
     f = frac === nothing ? (tot > 0 ? winf / tot : 0.0) : Float64(frac)
     0.0 <= f <= 1.0 || throw(ArgumentError("informed_birth_fraction must be in [0, 1]; got $f"))
     w = isempty(w) ? w : w ./ sum(w)
-    return (blind, w, f)
+    # The kwarg may enable informed proposals on a blind-only config.
+    if isempty(informed)
+        push!(informed, InformedBirth()); push!(iw, 1.0)
+    else
+        iw ./= winf
+    end
+    return (blind, w, f, informed, iw)
+end
+
+# Conditional informed-family draw, shared by the birth and death kernels.
+function _pick_informed_birth(informed, w, rng)
+    i = length(informed) == 1 ? 1 :
+        something(findfirst(>=(rand(rng)), cumsum(w)), length(w))
+    return informed[i]
 end
 
 # One blind strategy by weight; MoMS (the sampler's `moms`) when the config
@@ -881,17 +1082,20 @@ end
 # `likelihood_off`: a scored state counts 0; an unscorable one stays -Inf.
 _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
 
-function sample_transdim_pt_emcee(
+@checkpoint_signals function sample_transdim_pt_emcee(
     target::NereusTarget,
     data::Data;
     td::TransDimConfig,
     inclusion_prior::Real = 0.5,
     moms_init_scale::Real = 1.0,
     informed_birth_fraction::Union{Nothing,Real} = nothing,
+    offset_shift::Bool = true,
     likelihood_off::Bool = false,
     target_birth_accept::Real = 0.234,
     n_birth_refine::Int = 0,
     n_birth_tries::Int = 1,
+    # Transit-informed starts (src/samplers/transit_init.jl), as in pt_emcee.
+    transit_init::Bool = false,
     # Annealed noise birth. 1 = the ordinary single-draw birth (default, so
     # behaviour is unchanged unless asked for); >1 bridges through that many
     # stages, relaxing the newborn `n_noise_relax` steps at each.
@@ -906,6 +1110,7 @@ function sample_transdim_pt_emcee(
     swap_min::Real = 0.05,
     stretch_a::Real = 2.0,
     de_move::Real = DE_MOVE_DEFAULT,
+    period_jump_prob::Real = 0.1,
     seed::Int = 1,
     thin::Int = 1,
     show_progress::Bool = true,
@@ -968,11 +1173,12 @@ function sample_transdim_pt_emcee(
     moms_init_scale         = Float64(moms_init_scale)
     # Birth strategies from the config: the informed share and the blind
     # strategies with their weights (`_td_birth_mix`).
-    blind_births, blind_w, informed_birth_fraction =
+    blind_births, blind_w, informed_birth_fraction, informed_births, informed_w =
         _td_birth_mix(td, informed_birth_fraction)
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
     p_de                    = _de_check(de_move)
+    p_pj                    = _period_jump_check(period_jump_prob)
     ladder_adapt_ν0         = Float64(ladder_adapt_ν0)
     ladder_adapt_K          = Float64(ladder_adapt_K)
     ladder_adapt_method in _LADDER_ADAPT_METHODS || throw(ArgumentError(
@@ -1013,6 +1219,14 @@ function sample_transdim_pt_emcee(
     n_dim   = length(layout.unfrozen_idx)
     unfrozen_idx = layout.unfrozen_idx
     max_k   = td.max_kplanet
+    pj_plan = if p_pj > 0
+        all_pj = period_jump_plan(params, data)
+        keep = findall(k -> k <= max_k, all_pj.planets)
+        isempty(keep) ? nothing : PeriodJumpPlan(all_pj.planets[keep],
+            all_pj.slots[keep], all_pj.dims[keep], all_pj.setups[keep])
+    else
+        nothing
+    end
     td_debug = get(ENV, "TD_DEBUG_BIRTHS", "0") == "1"
     td_debug && empty!(_TD_DEBUG_EVENTS)
 
@@ -1068,8 +1282,11 @@ function sample_transdim_pt_emcee(
               exclusion = [Int[menu_pos(nm) for nm in g]
                            for g in td.noise_exclusion_groups],
               transdim_fraction = td.transdim_fraction),
-        inclusion_prior, moms_init_scale, informed_birth_fraction,
-        birth_mix = (string.(blind_births), blind_w),
+        planet_balance_version = 1,
+        inclusion_prior, moms_init_scale, informed_birth_fraction, offset_shift,
+        birth_mix = (blind = string.(blind_births), blind_weights = blind_w,
+                     informed = content_hash(informed_births),
+                     informed_weights = informed_w),
         target_birth_accept, n_birth_refine, n_birth_tries, n_noise_bridge,
         n_noise_relax, noise_swap, noise_swap_rate = Float64(noise_swap_rate),
         ((noise_state_swap && noise_swap && td.noise && !isempty(td.noise_exclusion_groups)) ?
@@ -1077,7 +1294,7 @@ function sample_transdim_pt_emcee(
                noise_state_inflate = Float64(noise_state_inflate),
                noise_state_share = Float64(noise_state_share), noise_state_tries,
                noise_state_seed_steps) : (;))...,
-        _burnin_hold_fp(hold, params)..., _de_fp(p_de)...,
+        _burnin_hold_fp(hold, params)..., _de_fp(p_de)..., _period_jump_fp(p_pj)...,
         (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
@@ -1144,8 +1361,11 @@ function sample_transdim_pt_emcee(
     # held coordinate (`is_held`, cleared at the release). Only an always-on
     # coordinate no other move writes can be held.
     # (`hold` itself is resolved before the checkpoint fingerprint, above.)
+    pj_offset_dims = pj_plan !== nothing && offset_shift &&
+                     !params.config.parametrization.marginalize_gamma ?
+        findall(j -> j in layout.systemic.rv_gamma, unfrozen_idx) : Int[]
     _burnin_hold_forbid(hold, params,
-        vcat(findall(!=(0), dim_owner), jitter_refine_idx,
+        vcat(findall(!=(0), dim_owner), jitter_refine_idx, pj_offset_dims,
              reduce(vcat, (vcat(f.shift, f.negate) for f in flips); init = Int[]),
              reduce(vcat, (Int[sl.mo, sl.se, sl.sc] for sl in slides); init = Int[]));
         sampler = "transdim_pt_emcee")
@@ -1160,6 +1380,7 @@ function sample_transdim_pt_emcee(
     # adapt step at the end of each window.
     strategy = MoMSBirth(params; init_scale = moms_init_scale,
                           rng = MersenneTwister(seed + 7))
+    _td_match_moms_groups!(strategy, params)
 
     # --- Walker state -------------------------------------------------
     state    = Array{Float64,3}(undef, n_temps, n_walkers_eff, n_dim)
@@ -1697,6 +1918,8 @@ function sample_transdim_pt_emcee(
     # before the main loop.
     n_init = ck === nothing ? n_temps * n_walkers_eff : 0
     init_seeds = rand(rng_master, UInt64, n_temps * n_walkers_eff)
+    tinit_plan = transit_init && ck === nothing ? transit_init_plan(target.params, data) : nothing
+    tinit_plan !== nothing && isempty(tinit_plan) && (tinit_plan = nothing)
     init_chunks = _chunk_ranges(n_init, n_slots)
     Threads.@threads :static for slot in 1:length(init_chunks)
         for task_idx in init_chunks[slot]
@@ -1707,7 +1930,9 @@ function sample_transdim_pt_emcee(
                 # allow_nonfinite: the bare target scores all noise active (−Inf for
                 # eval-incompatible menu members); the real gate is eval_bounded!
                 # against this walker's toggled td_state, below.
-                x_b = _draw_from_prior(target, rng; allow_nonfinite=true)
+                x_b = _draw_from_prior(target, rng; allow_nonfinite=true, transit_jitter_start = true)
+                tinit_plan === nothing ||
+                    _transit_init_draw!(x_b, tinit_plan, target.params.layout.unfrozen_priors, rng)
                 @inbounds for d in 1:n_dim
                     state[t, w, d] = x_b[d]
                 end
@@ -1724,6 +1949,12 @@ function sample_transdim_pt_emcee(
                 end
             end
         end
+    end
+    # Transit-informed starts sit at one transit phase, which can be on the
+    # circular seam: re-chart before the first step, as pt_emcee does.
+    if ck === nothing && tinit_plan !== nothing && !isempty(circ_groups)
+        _td_ensemble_recut!(state, td_states, params, circ_groups, strategy,
+                            (target.transform,), recut_moved)
     end
 
     # Prior-seeded CovarianceNoise hyperparams.
@@ -1885,11 +2116,7 @@ function sample_transdim_pt_emcee(
     rngs_h2 = [MersenneTwister(_walker_seed(seed, 2, i)) for i in 1:length(tasks_h2)]
     rngs_td = [MersenneTwister(_walker_seed(seed, 4, i))
                for i in 1:(n_temps * n_walkers_eff)]
-    # Informed births read and write process-global caches keyed by the walker's
-    # RNG and active set (src/transdim/birth_strategies.jl). A checkpoint has to
-    # carry them, so while checkpointing each walker records its keys here.
-    track_informed = ck_path !== nothing && td.planets && informed_birth_fraction > 0
-    informed_keys = [Set{Vector{Float64}}() for _ in 1:(n_temps * n_walkers_eff)]
+    birth_proposals = [_InformedProposalCache() for _ in rngs_td]
     # Node flip, one stream per (rung, walker); built only when a planet has
     # the move. Offered to a walker only while the planet is active AND coupled
     # to the astrometry: an inactive slot sits at its MoMS off-value and an
@@ -1909,6 +2136,19 @@ function sample_transdim_pt_emcee(
     slide_proposed  = zeros(Int, n_temps)
     slide_accepted  = zeros(Int, n_temps)
     flip_eval(buf, t, w, slot) = eval_bounded!(buf, td_states[t, w], slot)
+    # Stream 7 is independent of the stretch, trans-dim, flip and slide RNGs.
+    # Separate scratch Thetas: eval_bounded! writes thread_theta itself.
+    rngs_pj = pj_plan === nothing ? MersenneTwister[] :
+        [MersenneTwister(_walker_seed(seed, 7, i)) for i in 1:(n_temps * n_walkers_eff)]
+    pj_thetas = pj_plan === nothing ? Theta{Float64}[] :
+        [Theta{Float64}(params; td = TransDimState(max_planets = max_k,
+             n_noise = n_noise_slots)) for _ in 1:n_slots]
+    pj_ref = Theta{Float64}(params; td = TransDimState(max_planets = max_k,
+                                                     n_noise = n_noise_slots))
+    pj_prop_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps, _ in 1:max_k]
+    pj_acc_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps, _ in 1:max_k]
+    pj_proposed = zeros(Int, n_temps, max_k)
+    pj_accepted = zeros(Int, n_temps, max_k)
     # The pruning's own evaluations (`_td_prune_stranded!`), counted, and the
     # full-circle angles it measures on the circle.
     prune_eval(x, tds) = (Threads.atomic_add!(n_evals_atomic, 1);
@@ -2388,6 +2628,9 @@ function sample_transdim_pt_emcee(
                        theta.td.n_planets_active > 0 && rand(trng) < 0.5
                         dead, lq_pd = propose_planet_death(theta, trng)
                         if isfinite(lq_pd)
+                            kd = findfirst(k -> theta.td.planet_active[k] &&
+                                                !dead.td.planet_active[k], 1:max_k)
+                            offset_shift && _td_shift_rv_offsets!(dead, theta, kd, data, 1.0)
                             Threads.atomic_add!(pswap_prop, 1)
                             best_α = -Inf; best_nt = nothing
                             best_lp = -Inf; best_ll = -Inf
@@ -2620,39 +2863,22 @@ function sample_transdim_pt_emcee(
                 p_birth, _ = _birth_death_probs(n_active, max_k)
                 do_birth = rand(trng) < p_birth
 
-                # With probability `informed_birth_fraction`, use a DATA-INFORMED
-                # birth: JointInformedBirth (BLS photometry peaks + RV Lomb-Scargle,
-                # proposing P from the peak, K from depth→radius→mass, Tc from the
-                # BLS t0) when photometry is present, self-degrading to RV-only
-                # InformedBirth when t_phot is empty (birth_strategies.jl:748).
-                # Otherwise the native MoMS Gaussian RW around off_values. Forward
-                # and reverse use the SAME strategy family so detailed balance holds
-                # (mirrors sample_moms): MoMS births pair with the deterministic
-                # MoMS death; informed births pair with the generic uniform death
-                # (its reverse density is carried in the informed log_q). The spike-
-                # and-slab prior below always uses the MoMS `strategy` — its Bernoulli
-                # structure is strategy-independent.
-                # Informed births only on the cold side of the ladder: at β ≲ 0.3
-                # the tempered gain β·ΔlogL can't overcome the informed proposal's
-                # Hastings density penalty (~16 in ln p), so they are near-always
-                # rejected AND each hot junk-state would mint a fresh state-keyed
-                # BLS cache (~0.5 s build) — all cost, no benefit. Hot exploration
-                # belongs to the prior/MoMS births. The informed/MoMS mixture
-                # weight is fixed per temp and shared by the paired birth/death
-                # kernels, so detailed balance within each temp is unaffected.
+                # Draw the configured family for either direction of the move.
+                # InformedBirth is RV-only; JointInformedBirth also uses BLS.
+                # Each informed birth pairs with the generic uniform death
+                # carrying that strategy's reverse density. MoMS pairs with its
+                # deterministic death. The spike-and-slab prior always uses the
+                # MoMS `strategy`, independently of the proposal family.
+                # Informed moves run only at β > 0.3; hotter rungs use the blind
+                # strategies (or MoMS). These weights depend only on temperature
+                # and are identical for the paired birth and death kernels.
                 use_informed = informed_birth_fraction > 0.0 && βs[t] > 0.3 &&
                                 rand(trng) < informed_birth_fraction
-                chosen_strategy = use_informed ? JointInformedBirth() :
+                chosen_strategy = use_informed ?
+                    _pick_informed_birth(informed_births, informed_w, trng) :
                     _pick_blind_birth(blind_births, blind_w, strategy, trng)
-                # A death's reverse density can fill the entry of the state it
-                # leads to, so those keys are recorded as well.
-                if track_informed && use_informed
-                    if do_birth
-                        push!(informed_keys[task_idx], _active_set_key(theta))
-                    else
-                        union!(informed_keys[task_idx], _death_active_set_keys(theta))
-                    end
-                end
+                proposal_kw = use_informed ?
+                    (; data, proposal_cache = birth_proposals[task_idx]) : (; data)
                 β = βs[t]
 
                 # (1)+(2) Generous multi-try exploration, BURN-IN ONLY (discarded, so
@@ -2672,7 +2898,7 @@ function sample_transdim_pt_emcee(
                     best_α = -Inf; best_nt = nothing; best_lp = -Inf
                     best_ll = -Inf; best_k = 0
                     for _ in 1:n_birth_tries
-                        cand, lqc = propose_planet_birth(theta, trng, chosen_strategy; data=data)
+                        cand, lqc = propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
                         isfinite(lqc) || continue
                         kc = 0
                         for k in 1:max_k
@@ -2683,6 +2909,7 @@ function sample_transdim_pt_emcee(
                         kc == 0 && continue
                         # the sort may have moved the newborn off the bit-flip slot
                         kc = _newborn_slot(theta, cand, kc)
+                        offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0)
                         lpc = spike_slab_log_prior(cand, strategy, inclusion_prior)
                         isfinite(lpc) || continue
                         lpc, llc = split_ref(lpc, cand, slot)
@@ -2731,9 +2958,9 @@ function sample_transdim_pt_emcee(
                 # Each birth strategy pairs with its own death, which carries
                 # that birth's density at the killed values.
                 new_theta, log_q = if do_birth
-                    propose_planet_birth(theta, trng, chosen_strategy; data=data)
+                    propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
                 else
-                    propose_planet_death(theta, trng, chosen_strategy; data=data)
+                    propose_planet_death(theta, trng, chosen_strategy; proposal_kw...)
                 end
                 isfinite(log_q) || continue
 
@@ -2749,6 +2976,8 @@ function sample_transdim_pt_emcee(
                 end
                 k_touched == 0 && continue
                 do_birth && (k_touched = _newborn_slot(theta, new_theta, k_touched))
+                offset_shift && _td_shift_rv_offsets!(new_theta,
+                    do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0)
 
                 new_log_pi = spike_slab_log_prior(new_theta, strategy,
                                                     inclusion_prior)
@@ -2855,6 +3084,11 @@ function sample_transdim_pt_emcee(
         foreach(copy!, rngs_h1, ck.rngs_h1); foreach(copy!, rngs_h2, ck.rngs_h2)
         foreach(copy!, rngs_td, ck.rngs_td); foreach(copy!, rngs_flip, ck.rngs_flip)
         foreach(copy!, rngs_slide, ck.rngs_slide)
+        if pj_plan !== nothing
+            foreach(copy!, rngs_pj, ck.rngs_pj)
+            pj_plan.setups .= ck.pj_setups
+            pj_proposed .= ck.pj_proposed; pj_accepted .= ck.pj_accepted
+        end
         foreach((a, b) -> a .= b, strategy.off_values, ck.moms_off_values)
         foreach((a, b) -> a .= b, strategy.scales, ck.moms_scales)
         adapt_n_attempts .= ck.adapt_n_attempts; adapt_n_accepts .= ck.adapt_n_accepts
@@ -2885,6 +3119,8 @@ function sample_transdim_pt_emcee(
         smd_hist[1:step0, :] .= ck.smd_hist
         keep_idx = ck.keep_idx::Int
         samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
+        convergence_stop &&
+            (conv_run = _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold))
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -2895,7 +3131,7 @@ function sample_transdim_pt_emcee(
         _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, b_end)
         # The spin-flip axis the saved walkers were canonicalised by (src/circular.jl).
         hasproperty(ck, :spin_axis) && (params.layout.spin_axis .= ck.spin_axis)
-        _informed_cache_restore!(ck.informed, rngs_td, informed_keys)
+        birth_proposals .= ck.birth_proposals
         if hasproperty(ck, :noise_state)
             copyto!(sp_props, ck.noise_state.props)
             merge!(sp_buf, ck.noise_state.buf); merge!(sp_n, ck.noise_state.n)
@@ -2915,6 +3151,9 @@ function sample_transdim_pt_emcee(
             step0 >= hold.step && fill!(is_held, false)
         end
     end
+    # All resume fields have been restored; release the saved draw buffers.
+    ck = nothing
+    resume && GC.gc()   # the restored draws are the size of the run; free them before it allocates more
     last_ck = time()
     show_progress && any(is_held) &&
         _burnin_hold_info("td-pt_emcee", hold, params, n_burnin)
@@ -2925,6 +3164,15 @@ function sample_transdim_pt_emcee(
     try
     for step in (step0 + 1):n_steps
         cur_step = step; step_keep0 = keep_idx
+        if step > b_end
+            for ctx in birth_proposals
+                ctx.frozen = true
+            end
+        end
+        if pj_plan !== nothing && _period_jump_refresh_due(step, b_end)
+            _td_period_jump_refresh!(pj_plan, pj_ref, state, td_states, logπ_arr,
+                                     logL_arr, unfrozen_idx, data)
+        end
         do_half_step!(tasks_h1, :h1); _np_chk("h1", step)
         do_half_step!(tasks_h2, :h2); _np_chk("h2", step)
         if !isempty(flips)
@@ -2951,6 +3199,17 @@ function sample_transdim_pt_emcee(
                 slide_accepted[t] += Threads.atomic_xchg!(slide_acc_temp[t],  0)
             end
             _np_chk("lambda_slide", step)
+        end
+        if pj_plan !== nothing
+            Threads.atomic_add!(n_evals_atomic,
+                _td_period_jump_sweep!(flip_eval, state, td_states, logπ_arr, logL_arr,
+                    βs, pj_plan, data, p_pj, rngs_pj, thread_proposal, pj_thetas,
+                    unfrozen_idx, offset_shift, pj_prop_temp, pj_acc_temp))
+            for j in eachindex(pj_proposed)
+                pj_proposed[j] += Threads.atomic_xchg!(pj_prop_temp[j], 0)
+                pj_accepted[j] += Threads.atomic_xchg!(pj_acc_temp[j], 0)
+            end
+            _np_chk("period_jump", step)
         end
         do_transdim_step!(step); _np_chk("transdim", step)
         if sp_on && step <= n_burnin
@@ -2989,6 +3248,7 @@ function sample_transdim_pt_emcee(
         if step <= n_burnin && step % adapt_window == 0
             _adapt_moms_scales!(strategy, adapt_n_attempts, adapt_n_accepts,
                                   target_birth_accept, step, n_burnin)
+            _td_match_moms_groups!(strategy, params)
             fill!(adapt_n_attempts, 0)
             fill!(adapt_n_accepts,  0)
         end
@@ -3150,6 +3410,7 @@ function sample_transdim_pt_emcee(
         if !isempty(circ_groups) && recut_now
             _td_ensemble_recut!(state, td_states, params, circ_groups, strategy,
                                 (target.transform,), recut_moved)
+            _td_match_moms_groups!(strategy, params)
         end
 
         # ---- End of `burnin_hold` (threaded; within burn-in) -----------
@@ -3195,18 +3456,28 @@ function sample_transdim_pt_emcee(
                 rhat_str = string(round(meanr, digits = 3), "/", round(maxr, digits = 3))
                 ess_str  = string(round(Int, meanb), "/",
                                   isfinite(mte) ? round(Int, mte) : "∞")
-                if convergence_stop
-                    pass = step >= min_steps && maxr < rhat_threshold &&
-                           mte > tail_ess_threshold
-                    # As sample_pt_emcee: on a ladder that reaches β = 0 also wait
-                    # for the tempered evidence to settle (`TEMPERED_SETTLE_TOL`).
-                    if pass && minimum(βs) == 0
-                        pass = _tempered_settled(
-                            _evidence_halves(ev_blocks, b_end + 1, βs))[1]
-                    end
-                    conv_run = pass ? conv_run + 1 : 0
-                    conv_run >= n_converged_checks && (converged_at = step)
+            end
+            if convergence_stop
+                n_trim = trim_burnin ? Logging.with_logger(Logging.NullLogger()) do
+                    last(_td_trim(view(samples, 1:keep_idx, :),
+                        view(lp_samples, 1:keep_idx), n_walkers_eff, n_dim, max_k,
+                        noise_toggle_idx, collect(Bool, td_states[1, 1].noise_active),
+                        dim_owner, flat_shift, findall(is_held); trim = true,
+                        cuts = _evidence_cuts(ev_blocks, b_end, thin),
+                        n_burnin_used = b_end, thin, extend = ext_on, circ,
+                        names = layout.unfrozen_names, show_progress = false))
+                end : 0
+                health = _stop_fit_convergence(samples, lp_samples, keep_idx,
+                    n_walkers_eff, params; trim_rows = n_trim * n_walkers_eff,
+                    flat = true, check_reporting = true, col_names = diag_cols,
+                    rhat_threshold, tail_ess_threshold)
+                pass = step >= min_steps && health !== nothing && health.status === :ok
+                if pass && minimum(βs) == 0
+                    pass = _tempered_settled(
+                        _evidence_halves(ev_blocks, b_end + n_trim * thin + 1, βs))[1]
                 end
+                conv_run = pass ? conv_run + 1 : 0
+                conv_run >= n_converged_checks && (converged_at = step)
             end
         end
 
@@ -3225,6 +3496,9 @@ function sample_transdim_pt_emcee(
                               # the DE move's at β = 1, when it is on
                               (p_de > 0 ? (:β1_de => round(de_accepted[1] /
                                   max(de_proposed[1], 1), digits = 3),) : ())...,
+                              (pj_plan === nothing ? () : (:pj_β1 => join(
+                                  ("k$k=$(pj_accepted[1, k])/$(pj_proposed[1, k])"
+                                   for k in pj_plan.planets), ","),))...,
                               _td_progress_fields(td.planets, td.noise, td_rate, td_acc,
                                                   accept_noise_transdim,
                                                   propose_noise_transdim)...,
@@ -3238,7 +3512,8 @@ function sample_transdim_pt_emcee(
         # ---- Out-of-band stops (see src/graceful_stop.jl): an error during
         # burn-in, where there is nothing to keep.
         _step_hook!(step, sc)
-        stop_now = _stop_check!(sc, n_evals_atomic[];
+        signal_stop = _checkpoint_stop_requested(ck_path, step)
+        stop_now = signal_stop ? nothing : _stop_check!(sc, n_evals_atomic[];
                     force = step > b_end && (step - b_end) % diag_cadence == 0)
         if stop_now !== nothing
             step <= b_end && throw(_stop_in_burnin_error(
@@ -3248,7 +3523,7 @@ function sample_transdim_pt_emcee(
 
         if ck_path !== nothing &&
            (step == n_steps || (convergence_stop && converged_at > 0) ||
-            stop_now !== nothing || time() - last_ck >= checkpoint_interval)
+            signal_stop || stop_now !== nothing || time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "transdim_pt_emcee", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, td_states, betas = βs,
                 rng_master, rngs_h1, rngs_h2, rngs_td, rngs_flip, rngs_slide,
@@ -3272,16 +3547,22 @@ function sample_transdim_pt_emcee(
                 evidence = evidence_acc, windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
-                informed = _informed_cache_snapshot(rngs_td, informed_keys),
+                birth_proposals,
                 evidence_blocks = ev_blocks,
+                _stop_fit_checkpoint(convergence_stop, conv_run,
+                                     rhat_threshold, tail_ess_threshold)...,
+                _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 noise_state = (; props = sp_props, kprops = sp_kprops, buf = sp_buf, n = sp_n,
                                ens = sp_ens, ens_calls = sp_ens_calls[])))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
 
+        _checkpoint_stop!(signal_stop, step, pb)
+
         if convergence_stop && converged_at > 0
-            show_progress && @info "td-pt_emcee: gating set converged at step $converged_at " *
-                "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)); stopping early"
+            show_progress && @info "td-pt_emcee: fit-health convergence passed at step $converged_at " *
+                "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)); stopping early"
             stop_reason = "converged"; stop_step = step
             break
         end
@@ -3304,13 +3585,18 @@ function sample_transdim_pt_emcee(
         _announce_stop(stop_reason, stop_step, n_steps, keep_idx)
     if convergence_stop && converged_at == 0 && stop_reason == "steps"
         @warn "td-pt_emcee: hit n_steps=$n_steps WITHOUT meeting the convergence gate " *
-              "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)) on the gating set — " *
+              "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)) on the reporting parameters — " *
               "results may be unconverged (last $rhat_str Rhat, $ess_str ESS)"
     end
     show_progress && _node_flip_info("td-pt_emcee", flips, params, flip_proposed,
                                      flip_accepted)
     show_progress && _lambda_slide_info("td-pt_emcee", slides, params,
                                         slide_proposed, slide_accepted)
+    if show_progress && pj_plan !== nothing
+        counts = (; slots = pj_plan.planets, proposed = pj_proposed[:, pj_plan.planets],
+                    accepted = pj_accepted[:, pj_plan.planets])
+        @info "td-pt_emcee: period jumps accepted/proposed by slot (rungs cold first)" counts...
+    end
     show_progress && sum(pruned) > 0 && @info "td-pt_emcee: burn-in moved " *
         "$(sum(pruned)) stranded walker state(s), model included, onto their " *
         "rung's mode ($(pruned[1]) at β = 1), each from a region whose total " *
@@ -3333,35 +3619,29 @@ function sample_transdim_pt_emcee(
               "relabels the circle and changes neither the posterior nor the evidence."
     end
 
-    samples    = samples[1:keep_idx, :]
-    lp_samples = lp_samples[1:keep_idx]
+    draws_end = keep_idx
+    kept_samples = @view samples[1:draws_end, :]
+    kept_lp = @view lp_samples[1:draws_end]
 
     # --- Walkers still settling into the main mode (`trim_burnin`), as in
     # sample_pt_emcee, but within each model: log densities of different models
     # are never compared (src/samplers/burnin_trim.jl).
-    burnin_trim, n_trimmed = _td_trim(samples, lp_samples, n_walkers_eff, n_dim, max_k,
+    burnin_trim, n_trimmed = _td_trim(kept_samples, kept_lp, n_walkers_eff, n_dim, max_k,
         noise_toggle_idx, collect(Bool, td_states[1, 1].noise_active), dim_owner,
         flat_shift, findall(is_held); trim = trim_burnin,
         cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin), n_burnin_used, thin,
         extend = ext_on, circ, names = layout.unfrozen_names, show_progress)
     ev_acc = evidence_acc
+    r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
-        rows = n_trimmed * n_walkers_eff
-        samples = samples[(rows + 1):end, :]
-        lp_samples = lp_samples[(rows + 1):end]
-        keep_idx -= rows
+        keep_idx -= r0
         ev_acc = _evidence_from(ev_blocks, n_burnin_used + n_trimmed * thin + 1, n_temps)
         n_burnin_used += n_trimmed * thin
     end
+    kept_samples = @view samples[(r0 + 1):draws_end, :]
+    kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
-    # --- Evidence
-    ev_report = _with_halves(evidence_report(ev_acc, βs),
-                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
-    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
-            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
-            ev_report.ti[1]
-
-    # --- Output chains
+    # Column names shared by drift and the output chains.
     noise_active_names = [Symbol("noise_active_$(nm_idx)")
                             for nm_idx in noise_toggle_idx]
     param_names = vcat(Symbol.(layout.unfrozen_names),
@@ -3369,8 +3649,30 @@ function sample_transdim_pt_emcee(
                         [Symbol("planet_active_$k") for k in 1:max_k],
                         noise_active_names,
                         [:lp])
-    samples_with_lp = hcat(samples, lp_samples)
-    chains = MCMCChains.Chains(samples_with_lp, param_names)
+    # Collective drift of the cold ensemble, which R-hat cannot see (see
+    # `ensemble_drift`); warns when it finds one. Read before releasing draws.
+    drift = _td_drift(kept_samples, keep_idx, n_walkers_eff, param_names, params;
+                      sampler = "transdim_pt_emcee", de_move = p_de)
+
+    # --- Output chains
+    chains = MCMCChains.Chains(
+        _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff; flat = true),
+        param_names)
+    # Release the draw buffers without changing the variables' types (a binding
+    # that can be `nothing` would make the sampling loop above type-unstable).
+    samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
+    kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
+    GC.gc()   # buffers and the first cube go before the next all-draws array is built
+    # The draw buffers hold all draws; collect them before evidence and
+    # convergence work, which can allocate another full chain copy below.
+    GC.gc()
+
+    # --- Evidence
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
+    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
+            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
+            ev_report.ti[1]
 
     acc_within = accept_within ./ max.(propose_within, 1)
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
@@ -3409,11 +3711,6 @@ function sample_transdim_pt_emcee(
             @warn "convergence_report failed (chain may be too short)" exception=e
         end
     end
-    # Collective drift of the cold ensemble, which R-hat cannot see (see
-    # `ensemble_drift`); warns when it finds one.
-    drift = _td_drift(samples, keep_idx, n_walkers_eff, param_names, params;
-                      sampler = "transdim_pt_emcee", de_move = p_de)
-
     cnt(m, k) = Int[sp_cnt[m, t, k][] for t in 1:n_temps]
     noise_swaps = (stale_proposed = cnt(1, 1), stale_accepted = cnt(1, 2),
                    state_proposed = cnt(2, 1), state_accepted = cnt(2, 2),
@@ -3437,6 +3734,7 @@ function sample_transdim_pt_emcee(
         Dict{String, Int}("proposed" => pswap_prop[], "accepted" => pswap_acc[],
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
+        copy(pj_proposed), copy(pj_accepted),
     )
 end
 

@@ -112,7 +112,7 @@ Works in unconstrained space (with transforms) by default.
   walkers, burn-in, thinning, seed, `init`, `n_chains`, `de_move` or
   parameterisation.
 """
-function sample_ensemble(
+@checkpoint_signals function sample_ensemble(
     target::NereusTarget;
     n_walkers::Int = 50,
     n_steps::Int = 5000,
@@ -163,6 +163,8 @@ function sample_ensemble(
                   for c in 1:n_chains]
         rv = _ensemble_multichain_setup!(target, cks, max(n_steps, 2),
                                          n_burnin * thinning)
+        signal_group = ck_path === nothing ? nothing :
+            _CheckpointStopGroup([ck === nothing ? 0 : ck.step for ck in cks], n_steps)
         tasks = Vector{Task}(undef, n_chains)
         for c in 1:n_chains
             ck_c = ck_path === nothing ? nothing : _chain_checkpoint_path(ck_path, c)
@@ -171,13 +173,14 @@ function sample_ensemble(
                     n_burnin, thinning, init, seed + c - 1, n_chains,
                     show_progress && c == 1, ck_c, ck_every, resume;
                     pre = (fp = fps[c], ck = cks[c]), rendezvous = rv, prune_stranded,
+                    signal_group, signal_chain = c,
                     n_scouts, de_move = p_de, check_drift = false, extend_burnin,
                     max_burnin)
             finally
                 rv === nothing || _rendezvous_leave!(rv)
             end
         end
-        chs = [fetch(t) for t in tasks]
+        chs = _checkpoint_fetch(tasks)
         # An extended burn-in ends where each chain's walkers first sat in one
         # mode, so the chains can record different lengths: each keeps its last
         # draws, as many as the shortest has, and recording began, for all of
@@ -445,7 +448,9 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
                          prune_stranded::Bool = true, n_scouts::Int = 16,
                          de_move::Float64 = DE_MOVE_DEFAULT, check_drift::Bool = true,
                          extend_burnin::Bool = false, max_burnin = nothing,
-                         trim_burnin::Bool = false)
+                         trim_burnin::Bool = false,
+                         signal_group::Union{Nothing,_CheckpointStopGroup} = nothing,
+                         signal_chain::Int = 1)
     params = target.params
     layout = params.layout
     n_dim = length(layout.unfrozen_idx)
@@ -518,7 +523,7 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
                 all(valid) && break
                 for j in 1:n_walkers
                     valid[j] && continue
-                    x_bounded = _draw_from_prior(target, rng)
+                    x_bounded = _draw_from_prior(target, rng; transit_jitter_start = true)
                     if has_transform
                         x[:, j] = transform_forward(x_bounded, target.transform)
                     else
@@ -535,7 +540,7 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
             # mode even when no prior-drawn walker of this chain finds it.
             if n_scouts > 0
                 uf = layout.unfrozen_idx
-                draw!(th, r) = (th.values[uf] .= _draw_from_prior(target, r); th)
+                draw!(th, r) = (th.values[uf] .= _draw_from_prior(target, r; transit_jitter_start = true); th)
                 surv = _scout_survivors(Theta{Float64}(params), target.data, rng,
                                         _prior_widths(layout); draw!, n_scouts)
                 k = min(length(surv), n_walkers ÷ 2)
@@ -629,7 +634,8 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
         update!(pb; n_done = step)
 
         # ---- Checkpoint: every `checkpoint_interval` s and on the last step
-        if ck_path !== nothing && (step == n_steps || time() - last_ck >= ck_every)
+        signal_stop = _checkpoint_stop_requested(ck_path, step, signal_group, signal_chain)
+        if ck_path !== nothing && (signal_stop || step == n_steps || time() - last_ck >= ck_every)
             n_kept = max(div(step - b_end, thinning), 0)
             write_checkpoint(ck_path, "ensemble", ck_fp, (; step, x, lastll, rng,
                 kept = kept[:, :, 1:n_kept], kept_lp = kept_lp[:, 1:n_kept],
@@ -637,8 +643,10 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
                 spin_axis = copy(params.layout.spin_axis),
                 prune_mem = _prune_saved(prune_mem),
                 burnin_ext = (b_end, b_last, b_passes)))
+            signal_stop |= _checkpoint_signal_at_boundary(signal_group, signal_chain, step)
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, step, pb)
     end
     show_progress && finish!(pb)
 

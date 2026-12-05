@@ -241,3 +241,10 @@ end
     @test occursin("B", c.message)
     @test !any(p -> p.first == "A", c.details)
 end
+
+@testset "evidence_precision wording: no nats" begin
+    src = read(joinpath(pkgdir(Nereus), "src", "diagnostics", "fit_health.jl"), String)
+    for m in eachmatch(r"push!\(problems, \"[^\n]*", src)
+        @test !occursin("nats", m.match)
+    end
+end

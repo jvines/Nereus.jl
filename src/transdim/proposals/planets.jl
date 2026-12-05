@@ -79,6 +79,26 @@ function _sort_group_periods!(theta::Theta)
     return theta
 end
 
+# Prior fallback into an ALREADY SELECTED group. `predrawn` coordinates keep
+# their draws but still contribute their density (notably M_sec before the
+# mass-dependent a -> period conversion). Re-selecting a group or re-drawing
+# that mass here would add an unscored branch to the informed mixture.
+function _prior_planet_draw!(values, theta::Theta, block, rng; predrawn = ())
+    layout = theta.params.layout
+    lq = zero(eltype(values))
+    for slot in planet_slot_indices(block)
+        uf_pos = findfirst(==(slot), layout.unfrozen_idx)
+        uf_pos === nothing && continue
+        if !(slot in predrawn)
+            prior = layout.unfrozen_priors[uf_pos]
+            lo, hi = bounds(prior)
+            values[slot] = clamp(rand(rng, prior.dist), lo, hi)
+        end
+        lq += eval_packed_logpdf(values[slot], layout.packed_priors, uf_pos)
+    end
+    return lq
+end
+
 """
     propose_planet_birth(theta, rng, ::PriorBirth) -> (new_theta, log_q_ratio)
 
@@ -99,6 +119,7 @@ constrained M-H has no ΔL term).
 """
 function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
                                ::PriorBirth;
+                               target_slot::Union{Nothing,Int}=nothing,
                                data::Union{Data, Nothing}=nothing,
                                population::Union{AbstractVector{<:Theta}, Nothing}=nothing,
                                scratch::Union{Theta{T}, Nothing}=nothing) where {T}
@@ -111,7 +132,9 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
     # combinatorial term below.
     cand_slots = group_first_inactive(td, birth_group_keys(theta.params))
     isempty(cand_slots) && return (theta, convert(T, -Inf))  # all slots full
-    k = cand_slots[rand(rng, 1:length(cand_slots))]
+    target_slot === nothing || target_slot in cand_slots ||
+        throw(ArgumentError("target_slot must be a first inactive birth-group slot"))
+    k = target_slot === nothing ? cand_slots[rand(rng, 1:length(cand_slots))] : target_slot
     G = length(cand_slots)
 
     # Draw new planet params from prior
@@ -129,23 +152,7 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
         new_td = copy(td)
     end
 
-    log_q_fwd = zero(T)   # Σ log q_fwd(β_new) over all newly-drawn slot params
-
-    for slot in planet_slot_indices(block)
-        # Find this slot's position in the unfrozen arrays
-        uf_pos = findfirst(==(slot), layout.unfrozen_idx)
-        if uf_pos !== nothing
-            prior = layout.unfrozen_priors[uf_pos]
-            v = rand(rng, prior.dist)
-            lo, hi = bounds(prior)
-            v = clamp(v, lo, hi)
-            new_values[slot] = convert(T, v)
-            # q_fwd density for this slot (= prior density since drawn from prior)
-            lp = eval_packed_logpdf(v, layout.packed_priors, uf_pos)
-            log_q_fwd += lp
-        end
-        # If slot is frozen, it keeps its frozen value (already in new_values)
-    end
+    log_q_fwd = _prior_planet_draw!(new_values, theta, block, rng)
 
     # Activate planet in td
     activate_planet!(new_td, k)

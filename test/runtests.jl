@@ -2259,7 +2259,7 @@ end
         @test length(td.birth_strategies) == 2
         @test td.birth_strategies[1] isa PriorBirth
         @test td.birth_strategies[2] isa InformedBirth
-        @test td.birth_weights ≈ [0.3, 0.7]
+        @test td.birth_weights ≈ [0.5, 0.5]
         @test td.transdim_fraction == 0.2
     end
 
@@ -4686,6 +4686,8 @@ end  # _in_shard
 
 # The test files, in suite order. Which exist, how they group and what they
 # cost live in test/shards.jl -- add a new file THERE.
+# This includes test_pt_emcee_stray_reset.jl (burn-in reset and resume)
+# and test_pt_emcee_map_init.jl (conditional MAP starts).
 for unit in TEST_UNITS
     (isempty(unit.files) || !_in_shard(unit.name)) && continue
     t = @elapsed foreach(include, unit.files)

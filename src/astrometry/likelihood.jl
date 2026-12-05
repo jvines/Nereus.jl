@@ -977,20 +977,106 @@ function _iad_jitter2(theta::Theta{T}, n_inst::Int) where {T<:Real}
     return s2
 end
 
+function _dr4_transit_jitter2(theta::Theta{T}, n_inst::Int) where {T<:Real}
+    isempty(theta.params.layout.systemic.dr4_transit_jitter) && return nothing
+    return [dr4_transit_jitter(theta, m)^2 for m in 1:n_inst]
+end
+
+# Sherman-Morrison: W = D⁻¹ - f (D⁻¹1)(D⁻¹1)ᵀ,
+# f = τ²/(1 + τ² 1ᵀD⁻¹1). Accumulate it in weighted-centred form,
+# sum(w*(z-zbar)*(z-zbar)ᵀ) + sw/(1+τ²*sw)*zbar*zbarᵀ, with z=(r,X).
+# This avoids subtracting nearly equal large numbers at large τ/σ.
+# The only matrix is the existing small catalogue system, never a CCD covariance.
+function _iad_normal_equations!(A::AbstractMatrix{T}, v::AbstractVector{T},
+                                iad, r::AbstractVector{T}, pm_fac, pos_col,
+                                s2, transit2) where {T<:Real}
+    # Retain the original arithmetic, including normalization, at τ = 0.
+    (transit2 === nothing || all(iszero, transit2)) &&
+        return _iad_normal_equations!(A, v, iad, r, pm_fac, pos_col, s2)
+    rWr = zero(T); ld = zero(T)
+    for g in _iad_fov_transits(iad)
+        m = iad.inst[first(g)]
+        τ2 = transit2[m]
+        sc2 = s2 === nothing ? zero(T) : s2[m]
+        cols = (pos_col[m], pos_col[m] + 1, 3, 4)
+        sw = zero(T); sr = zero(T)
+        sx = zeros(T, 4)
+        @inbounds for j in g
+            w = iszero(sc2) ? oftype(sw, iad.weight[j]) : inv(iad.abscissa_err[j]^2 + sc2)
+            ld += iszero(sc2) ? log(iad.abscissa_err[j]) : log(iad.abscissa_err[j]^2 + sc2) / 2
+            s, c = iad.sinpsi[j], iad.cospsi[j]
+            xs = (s, c, s * pm_fac[j], c * pm_fac[j])
+            sw += w; sr += w * r[j]
+            for a in 1:4; sx[a] += w * xs[a]; end
+        end
+        rbar = sr / sw
+        sx ./= sw
+        @inbounds for j in g
+            w = iszero(sc2) ? oftype(sw, iad.weight[j]) : inv(iad.abscissa_err[j]^2 + sc2)
+            s, c = iad.sinpsi[j], iad.cospsi[j]
+            xs = (s, c, s * pm_fac[j], c * pm_fac[j])
+            dr = r[j] - rbar
+            rWr += w * dr * dr
+            for a in 1:4
+                wa = w * (xs[a] - sx[a])
+                v[cols[a]] += wa * dr
+                for b in a:4
+                    _iad_acc!(A, cols[a], cols[b], wa * (xs[b] - sx[b]))
+                end
+            end
+        end
+        wm = sw / (1 + τ2 * sw)
+        rWr += wm * rbar * rbar
+        for a in 1:4
+            v[cols[a]] += wm * sx[a] * rbar
+            for b in a:4
+                _iad_acc!(A, cols[a], cols[b], wm * sx[a] * sx[b])
+            end
+        end
+        # Matrix determinant lemma, returning half log det C.
+        ld += log1p(τ2 * sw) / 2
+    end
+    return rWr, ld
+end
+
 """
     iad_sigma_eff(theta, iad) -> Vector{Float64}
 
-Per-abscissa error the IAD likelihood uses at `theta`: `√(σ_i² + s_m²)` with
-the instrument's `sigma_iad_<name>` jitter, or the reported `σ_i` where there
-is none. What residual χ² and error bars downstream must use, so that they
-show the noise model that was fitted -- as the RV ones include `sigma_<inst>`.
+Marginal CCD errors for error bars: `√(err² + sigma_ccd² + sigma_transit²)`.
+Correlated chi-square uses `_iad_residual_chi2` rather than `(oc/σ)²`.
 """
 function iad_sigma_eff(theta, iad)
     s2 = _iad_jitter2(theta, n_iad_inst(iad))
+    t2 = _dr4_transit_jitter2(theta, n_iad_inst(iad))
+    if t2 !== nothing && any(!iszero, t2)
+        return [sqrt(iad.abscissa_err[j]^2 +
+                     (s2 === nothing ? 0.0 : Float64(s2[iad.inst[j]])) +
+                     Float64(t2[iad.inst[j]])) for j in eachindex(iad.abscissa_err)]
+    end
     s2 === nothing && return copy(iad.abscissa_err)
     return [iszero(s2[iad.inst[j]]) ? iad.abscissa_err[j] :
             sqrt(iad.abscissa_err[j]^2 + Float64(s2[iad.inst[j]]))
             for j in eachindex(iad.abscissa_err)]
+end
+
+# Nonnegative centred contributions summing to ocᵀ C⁻¹ oc. These are for
+# instrument sums, not independent z² values.
+function _iad_residual_chi2(theta, iad, oc)
+    t2 = _dr4_transit_jitter2(theta, n_iad_inst(iad))
+    (t2 === nothing || all(iszero, t2)) && return (oc ./ iad_sigma_eff(theta, iad)).^2
+    s2 = _iad_jitter2(theta, n_iad_inst(iad))
+    w = [inv(iad.abscissa_err[j]^2 +
+             (s2 === nothing ? 0.0 : Float64(s2[iad.inst[j]]))) for j in eachindex(oc)]
+    out = w .* oc.^2
+    for g in _iad_fov_transits(iad)
+        τ2 = Float64(t2[iad.inst[first(g)]])
+        iszero(τ2) && continue
+        sw = sum(w[g]); sr = sum(w[g] .* oc[g])
+        rbar = sr / sw
+        out[g] .= w[g] .* (oc[g] .- rbar).^2 .+
+                  w[g] .* (rbar^2 / (1 + τ2 * sw))
+    end
+    return out
 end
 
 """
@@ -1129,6 +1215,14 @@ method). That is what keeps `s_m` honest: without the `−½ log det A` and
 No instrument opted in (the default) and the cached-weight path runs,
 unchanged. A jitter at exactly zero reproduces it bit for bit.
 
+With `Params(dr4_transit_jitter = true)`, DR4 instruments additionally carry
+`sigma_dr4_transit` (instrument-suffixed for merged data). The CCD covariance
+of each `_iad_fov_transits` group is `D + τ²11ᵀ`, with the diagonal `D` above.
+Sherman–Morrison weights the catalogue normal equations and residual quadratic;
+the determinant lemma supplies `log1p(τ² sum(inv, diag(D)))` in `log det C`.
+The weighted-centred accumulation avoids cancellation at large `τ/σ`. With
+every `τ = 0` the original diagonal accumulation runs unchanged.
+
 Requires `n > n_q` transits (otherwise the correction is
 underdetermined and the likelihood is undefined) — 4 for one
 instrument, 6 for two; a target with fewer is refused where it is built
@@ -1180,7 +1274,7 @@ function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Rea
     v = zeros(T, n_q)
     rWr, log_sigma_sum =
         _iad_normal_equations!(A, v, iad, r, iad.pm_factor, _iad_pos_cols(n_inst),
-                               _iad_jitter2(theta, n_inst))
+                               _iad_jitter2(theta, n_inst), _dr4_transit_jitter2(theta, n_inst))
 
     solved = _iad_solve(A, v, rWr, n_q)
     if solved === nothing
@@ -1362,7 +1456,7 @@ function _iad_gaia_joint_log_likelihood(theta::Theta{T}, data, iad;
     A = zeros(T, n_q, n_q)
     v = zeros(T, n_q)
     rWr, log_sigma_sum = _iad_normal_equations!(A, v, iad, r, pm_fac, pos_col,
-                                                _iad_jitter2(theta, n_inst))
+                                                _iad_jitter2(theta, n_inst), _dr4_transit_jitter2(theta, n_inst))
 
     # --- Stage 2: orbit-induced Gaia 5-param shift, summed across planets.
     # gost_5param_fit returns Δq at GOST mean epoch; we re-evaluate it
@@ -1790,6 +1884,19 @@ enabled in the parametrization config. Returns 0 if no astrometry
 data is present.
 """
 function astrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+    if data isa Data && has_astrometry(data)
+        # RV decoding rejects unbound orbits, but AS_ONLY never enters it.
+        # Reject here before the numerical orbit clamp can turn an invalid
+        # eccentricity into a finite astrometric likelihood (and, under the
+        # K parametrization, a zero companion mass). An existing companion
+        # must be physical even when its astrometric coupling is switched off;
+        # parked trans-dimensional slots are omitted by planet_indices.
+        for k in planet_indices(theta)
+            has_AS(theta.params.layout.planet_blocks[k]) || continue
+            e, _ = planet_e_w(theta, k)
+            zero(e) <= e < one(e) || return convert(T, -Inf)
+        end
+    end
     # An unbounded M_pri prior lets a sampler propose a primary mass ≤ 0 (or
     # NaN). There is no orbit there: reject it, rather than let the total mass
     # go negative and PlanetOrbits throw on the square root of -Inf. Only with

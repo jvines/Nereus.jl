@@ -212,7 +212,7 @@ function _gep_build_source(cols, rows_idx; transit_ids::Bool = false)
                        "parallax factor (NULL obs_time_bary_corr / scan_pos_angle / " *
                        "parallax_factor_al)."
     iad = IADData(; t = t_mjd, abscissa = abscissa, abscissa_err = abscissa_err,
-                  psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac)
+                  psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac, dr4 = true)
     return transit_ids ? (iad, tid_out) : iad
 end
 

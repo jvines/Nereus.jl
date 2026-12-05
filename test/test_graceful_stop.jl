@@ -205,12 +205,17 @@ end
         r = _gs_with_hook(() -> _gs_td_run(stop_file = sf, diag_every = 10), hook)
         @test r.stop.stopped == "requested" && r.stop.step == 100
 
-        # The gate: an easy single-planet problem clears a loose threshold long
-        # before the 1500 steps it was given.
+        # Loose legacy thresholds cannot stop a chain that fails fit health.
+        # A genuinely mixed stop-and-resume fixture lives in
+        # test_convergence_stop_fit_health.jl.
         g = _gs_td_run(n_steps = 1500, convergence_stop = true, rhat_threshold = 3.0,
                        tail_ess_threshold = 10, diag_every = 40, n_converged_checks = 2)
-        @test g.stop.stopped == "converged"
-        @test 60 < g.stop.step < 1500
+        @test g.stop.stopped == "steps"
+        @test g.stop.step == 1500
+        hs = Dict{String,Any}()
+        Nereus._run_fit_health!(Dict("sampler" => "transdim_pt_emcee"), g.chains,
+                                first(_gs_td()).params, hs)
+        @test hs["fit_health"]["checks"]["convergence"]["status"] == "fail"
         @test size(g.chains.value.data, 1) == g.stop.n_draws
         @test g.stop.n_draws % (g.stop.step - 60) == 0
         # Off by default: the same run goes the whole way.
@@ -252,18 +257,19 @@ end
             "n_temps" => 3, "n_walkers" => 24, "n_steps" => 1500, "n_burnin" => 100,
             "show_progress" => false, [string(k) => v for (k, v) in kw]...))
 
-        @testset "rhat_max and ess_min stop a converging fit early" begin
+        @testset "rhat_max and ess_min cannot bypass fit health" begin
             out = mktempdir()
             r = fit_rv(data; planets = 1, priors = pri, science = false, output_dir = out,
                        engine = eng(), plots = String[],
                        stopping = Stopping(rhat_max = 3.0, ess_min = 10.0, check_every = 40))
-            @test r.summary["stopped"] == "converged"
-            @test r.summary["stopped_at_step"] >= 100 + 40
-            @test 100 < r.summary["stopped_at_step"] < 1500
+            @test r.summary["stopped"] == "steps"
+            @test r.summary["stopped_at_step"] == 1500
+            health = assess_fit(r.chains; ensemble = true)
+            @test only(c for c in health.checks if c.name === :convergence).status === :fail
             @test r.summary["n_steps"] == 1500
             @test r.summary["n_draws_kept"] == 24 * (r.summary["stopped_at_step"] - 100)
             disk = JSON3.read(read(joinpath(out, "summary.json"), String); allow_inf = true)
-            @test disk["stopped"] == "converged"
+            @test disk["stopped"] == "steps"
             @test disk["stop_file"] == joinpath(out, "STOP")     # the default, recorded
         end
 

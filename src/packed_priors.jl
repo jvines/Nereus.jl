@@ -23,6 +23,7 @@ const PACKED_WRAPPED_SINE = 8  # |sin x|/4 on a movable chart [lo, lo + 2π] (cy
 const PACKED_POLAR        = 9  # p(fold(x))/2 on a movable chart; base tid in p3 (polar angle)
 const PACKED_WRAPPED_NORMAL = 10 # wrapped Normal(p1, p2) truncated to [p3, p4], log mass p5
 const PACKED_WRAPPED_STEP = 11 # Uniform(p3, p4) wrapped onto one period
+const PACKED_HALFCAUCHY   = 12 # (scale, distribution upper, unused, unused, unused)
 
 """
     PackedPriors
@@ -118,6 +119,10 @@ function pack_priors(priors::AbstractVector{<:PriorSpec})
             pars[i, 1] = d.ρ.α
             pars[i, 2] = d.ρ.β
             pars[i, 5] = _beta_lognorm(d.ρ.α, d.ρ.β)
+        elseif d isa HalfCauchy
+            type_ids[i] = PACKED_HALFCAUCHY
+            pars[i, 1] = d.scale
+            pars[i, 2] = d.upper
         elseif d isa ModJeffreys
             type_ids[i] = PACKED_MODJEFFREYS
             pars[i, 1] = d.knee
@@ -242,6 +247,8 @@ end
             return -Inf
         end
         return -log(x) - log(log(hi / lo))
+    elseif tid == PACKED_HALFCAUCHY
+        return _halfcauchy_logpdf(x, p1, p2)
     elseif tid == PACKED_MODJEFFREYS
         knee = p1
         if x < 0

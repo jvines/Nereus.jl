@@ -223,6 +223,10 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                       sharing = nothing, transdim_noise = false,
                       ttv_n_transits = nothing, ttv_epochs = nothing,
                       ttv_backend = nothing,
+                      # Light of each single-lined astrometric companion in the
+                      # photocentre (`CompanionLight`); `nothing`: `:ms`.
+                      companion_light = nothing,
+                      dr4_transit_jitter::Bool = false,
                       # Per-planet data-source modes (a job config's
                       # `model.planet_modes`), the noise menu block and the
                       # collector for the menu it builds (see `build_target`).
@@ -525,6 +529,8 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
     ttv_epochs === nothing || (kw[:ttv_epochs] =
         Dict{Int,Vector{Int}}(_ttv_planet_key(k) => Int.(collect(v)) for (k, v) in pairs(ttv_epochs)))
     ttv_backend === nothing || (kw[:ttv_backend] = Symbol(ttv_backend))
+    companion_light === nothing || (kw[:companion_light] = companion_light)
+    dr4_transit_jitter && (kw[:dr4_transit_jitter] = true)
     M_pri === nothing || (kw[:M_pri] = M_pri)
     isnan(M_s) || (kw[:M_s] = M_s)
     return build_target(; kw...)
@@ -681,7 +687,7 @@ function fit_rv(rv; planets = 1, engine = nothing, transdim = nothing,
     tgt = _target_from([ch], planets; gaia_dr4, gaia_dr4_report = g4,
                        trend_order, noise_models = noise, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_rv", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, gaia_dr4 = g4, menu = isempty(menu) ? nothing : menu[1])
+                   star, photometry_specs=(ch,), gaia_dr4 = g4, menu = isempty(menu) ? nothing : menu[1])
 end
 
 """
@@ -994,7 +1000,7 @@ function fit_astrometry(; iad = nothing, hgca = nothing, gost = nothing,
     tgt = _target_from([ch], planets; iad_reports = reps, gaia_report = greps,
                        gaia_dr4, gaia_dr4_report = g4, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_astrometry", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
+                   star, photometry_specs=(ch,), gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1045,7 +1051,7 @@ function fit_joint(channels...; planets = 1, use_rho_s::Bool = false,
                        gaia_report = greps, gaia_dr4, gaia_dr4_report = g4,
                        use_rho_s, menu_out = menu, kwargs...)
     return _finish(tgt, engine, stopping, output_dir; op = "fit_joint", stop_file, transdim, plots, plot_kwargs, save_pdf, science, output,
-                   star, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
+                   star, photometry_specs=channels, gaia_dr4 = g4, iad_outliers = reps, gaia = greps,
                    menu = isempty(menu) ? nothing : menu[1])
 end
 
@@ -1328,7 +1334,7 @@ function _normalize(raw)
     lz = _ns_evidence("", raw)
     lz = lz !== nothing ? lz[1] :
          hasproperty(raw, :log_evidence) ? raw.log_evidence : NaN
-    for f in (:acceptance_within, :acceptance_swap, :betas, :n_evals)
+    for f in (:acceptance_within, :acceptance_swap, :betas, :n_evals, :stray_resets)
         hasproperty(raw, f) && (extra[String(f)] = getproperty(raw, f))
     end
     _stop_to_summary!(extra, raw)
@@ -1414,8 +1420,11 @@ _cfg_priors(p::AbstractDict) =
 # config twin into `model`. Anything else is refused by name: a run_job config
 # takes every option.
 const _CFG_STAR_KW  = (:M_s, :R_s, :T_eff, :J_mag, :K_mag, :Ab,
-                       :sigma_M_s, :sigma_R_s, :sigma_T_eff)
-const _CFG_MODEL_KW = (:stability, :phot_trend_order, :sharing, :ttv_backend)
+                       :sigma_M_s, :sigma_R_s, :sigma_T_eff,
+                       :distance_pc, :trend_sep_arcsec, :separation_epoch,
+                       :gaia_id, :name, :hip_id, :ra_deg, :dec_deg, :photometry_offline)
+const _CFG_MODEL_KW = (:stability, :phot_trend_order, :sharing, :ttv_backend,
+                       :companion_light, :dr4_transit_jitter)
 
 # The noise, planet-mode and indicator options of a job config, given as
 # keywords. `noise_models` is the config's `noise_models` list (dicts), which is
@@ -1529,6 +1538,7 @@ function _as_prior(d::AbstractDict)
     t === :uniform        && return UniformPrior(float(g("lo")), float(g("hi")))
     t === :loguniform     && return LogUniformPrior(float(g("lo")), float(g("hi")))
     t === :modjeffreys    && return ModJeffreysPrior(float(g("knee")), float(g("upper")))
+    t === :halfcauchy     && return HalfCauchyPrior(float(g("scale")), float(g("upper", Inf)))
     t === :fixed          && return FixedPrior(float(g("value")))
     t === :sine           && return SinePrior()
     t === :beta           && return BetaPrior(float(g("a")), float(g("b"));
@@ -1551,12 +1561,13 @@ end
 # them, and handed to `_finish`.
 const _STAR_DERIVED_KEYS = (:T_eff, :J_mag, :K_mag, :Ab,
                             :sigma_M_s, :sigma_R_s, :sigma_T_eff,
-                            :distance_pc, :trend_sep_arcsec, :separation_epoch)
+                            :distance_pc, :trend_sep_arcsec, :separation_epoch,
+                            :gaia_id, :name, :hip_id, :ra_deg, :dec_deg, :photometry_offline)
 function _split_star_kwargs(kwargs)
     star = Dict{Symbol,Any}(k => v for (k, v) in pairs(kwargs)
                             if k in _STAR_DERIVED_KEYS)
     rest = (; (k => v for (k, v) in pairs(kwargs)
-               if !(k in _STAR_DERIVED_KEYS))...)
+               if !(k in _STAR_DERIVED_KEYS) || k in (:gaia_id, :name))...)
     return star, rest
 end
 
@@ -1637,7 +1648,8 @@ end
 # keyword of the same meaning; a block this route has no place for is an error.
 const _OVR_MODEL_KEYS = (:stability, :trend_order, :phot_trend_order, :sharing,
                          :ttv_backend, :ttv_n_transits, :ttv_epochs,
-                         :planet_modes, :transdim_noise, :external_priors)
+                         :planet_modes, :transdim_noise, :external_priors, :companion_light,
+                         :dr4_transit_jitter)
 function _apply_target_overrides(co, kwargs, f::AbstractString)
     co === nothing && return (; pairs(kwargs)...)
     co isa AbstractDict || throw(ArgumentError(
@@ -1724,7 +1736,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
                  transdim = nothing, plots = nothing, plot_kwargs = nothing,
                  save_pdf::Bool = false, star = Dict{Symbol,Any}(),
                  iad_outliers = nothing, gaia = nothing, menu = nothing,
-                 gaia_dr4 = nothing)
+                 gaia_dr4 = nothing, photometry_specs=())
     t0 = time()
     # `Stopping` and `stop_file` are folded into the engine's own options below,
     # once the engine is known; a field the engine cannot honour throws.
@@ -1795,6 +1807,9 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
     # the chains returned. MAP has no chains and nothing to re-chart. The
     # window the engine sampled in is kept for fit_health (see run_job).
     sampled_windows = circular_windows(target.params)
+    # pt_emcee's circular wrap crosses the seams it sampled in (see run_job).
+    spec_name == "pt_emcee" && Float64(get(spec_opts, "circular_wrap", 0.1)) > 0 &&
+        (sampled_windows = _drop_wrapped_windows(sampled_windows, target.params))
     chains isa MCMCChains.Chains &&
         recenter_circular!(chains, target.params; transforms = (target.transform,))
     summary = Dict{String,Any}(
@@ -1804,6 +1819,11 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
         "elapsed_sec" => time() - t0,
     )
     merge!(summary, extra)
+    chains === nothing || (st = _resolve_photometry_star(st, target.params, target.data;
+        specs=(photometry_specs..., gaia_dr4)))
+    if hasproperty(st, :photometry)
+        get!(summary, "star", Dict{String,Any}())["photometry"] = st.photometry
+    end
     # What `clip_outliers` took out of the data, so a client that never sees
     # the Julia log still sees how many abscissae went, and which.
     (iad_outliers === nothing || isempty(iad_outliers)) ||
@@ -1811,7 +1831,7 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
     (gaia_dr4 === nothing || isempty(gaia_dr4)) || (summary["gaia_dr4"] = gaia_dr4[1])
     # Where the parallax prior came from, when it was looked up.
     (gaia === nothing || isempty(gaia)) ||
-        (summary["star"] = Dict{String,Any}("gaia" => _gaia_summary(gaia[1])))
+        (get!(summary, "star", Dict{String,Any}())["gaia"] = _gaia_summary(gaia[1]))
     # Run health, per engine. Harvested from whatever the engine actually
     # returned plus, where the chain structure supports it, R-hat and ESS --
     # which pt_emcee has always computed for the progress bar and thrown away.
@@ -1821,7 +1841,16 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
         summary["diagnostics"] = Dict{String,Any}("error" => sprint(showerror, err))
     end
     summary["provenance"] = provenance_block(spec_name, target.params)
+    relastrom = _relastrom_provenance(target.data.relastrom)
+    if relastrom !== nothing
+        info = get!(() -> Dict{String, Any}(), summary, "run_info")
+        prov = get!(() -> Dict{String, Any}(), info, "data_provenance")
+        prov["relastrom"] = relastrom
+    end
     summary["params"] = _summarise_params(chains, target.params)
+    target.params.config.dr4_transit_jitter &&
+        (summary["dr4_transit_jitter"] = _dr4_transit_jitter_summary(
+            target.params, target.data; chains, result = raw))
     _n_planets_posterior!(summary, chains)
     try
         # compute_derived(chains, params; M_s, R_s, ...) — stellar quantities

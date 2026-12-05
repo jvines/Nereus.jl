@@ -21,7 +21,8 @@ using Test, Nereus, JSON3, Random
             "instrument" => fill("A", n)))),
         "sampler" => Dict("name" => "pt_emcee",
             "kwargs" => Dict("n_temps" => 2, "n_walkers" => 16, "n_steps" => 40,
-                             "n_burnin" => 10, "show_progress" => false)),
+                             "n_burnin" => 10, "show_progress" => false,
+                             "bridge_n" => 4_000, "bridge_proposal" => "gaussian")),
         "output" => Dict("plots" => String[], "ppc" => false,
                          "detection_limits" => false, "loo" => false,
                          "show_progress" => false))
@@ -36,4 +37,6 @@ using Test, Nereus, JSON3, Random
     @test summary["status"] == "ok"
     @test !any(startswith(String(k), "P_k") for k in keys(summary["fitted"]["parameters"]))
     @test haskey(summary["fitted"]["parameters"], "sigma_A")
+    @test summary["evidence"]["bridge"]["n_proposal"] == 4_000
+    @test summary["evidence"]["bridge"]["proposal"] == "gaussian"
 end

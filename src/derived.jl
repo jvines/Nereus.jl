@@ -202,7 +202,8 @@ incident_flux_earth(L_s::Real, a_au::Real) = L_s / a_au^2
     tsm(R_p_earth, M_p_earth, R_s, T_eq, J_mag) -> TSM
 
 Transmission Spectroscopy Metric (Kempton+ 2018, PASP, 130, 114401).
-Scale factor depends on R_p range.
+Scale factor depends on R_p range (Table 1); the 1.15 factor is extended
+above 10 Earth radii. `T_eq` must use zero albedo and full redistribution.
 """
 function tsm(R_p_earth::Real, M_p_earth::Real, R_s::Real,
              T_eq::Real, J_mag::Real)
@@ -223,21 +224,33 @@ end
     esm(T_day, T_eff, R_p_jup, R_s, K_mag; epsilon=1.0) -> ESM
 
 Emission Spectroscopy Metric (Kempton+ 2018).
-T_day = dayside temperature (K), default from T_eq * 1.1.
+Supply T_day = 1.10 times the zero-albedo, full-redistribution T_eq (K).
 """
 function esm(T_day::Real, T_eff::Real, R_p_jup::Real, R_s::Real,
              K_mag::Real; epsilon::Real=1.0)
-    # B_7.5(T) ∝ Planck at 7.5μm
-    lambda = 7.5e-4  # 7.5 μm in cm
-    h = 6.626e-27    # erg s
-    c = 2.998e10      # cm/s
-    k_B = 1.381e-16  # erg/K
-    B(T) = 2h * c^2 / lambda^5 / (exp(h * c / (lambda * k_B * T)) - 1)
-
+    # The wavelength-dependent prefactor cancels. Exact SI constants and
+    # expm1 retain precision in the Rayleigh-Jeans limit.
+    hc_over_lambda_k = 6.62607015e-34 * 299792458 / (7.5e-6 * 1.380649e-23)
+    planck_ratio = expm1(hc_over_lambda_k / T_eff) / expm1(hc_over_lambda_k / T_day)
     R_p_cm = R_p_jup * _RJ
     R_s_cm = R_s * _RS
-    return 4.29e6 * epsilon * B(T_day) / B(T_eff) * (R_p_cm / R_s_cm)^2 *
+    return 4.29e6 * epsilon * planck_ratio * (R_p_cm / R_s_cm)^2 *
            10^(-K_mag / 5)
+end
+
+function _spectroscopy_metrics!(derived, rs, teff, J_mag, K_mag)
+    (teff === nothing || rs === nothing || !haskey(derived, "a_Rs") ||
+     !haskey(derived, "radius_jup") || (J_mag === nothing && K_mag === nothing)) && return derived
+    # Kempton's temperature is independent of the albedo used for the
+    # separately reported Teq. Recompute per draw, preserving stellar errors.
+    teq0 = equilibrium_temperature.(teff, derived["a_Rs"]; Ab=0.0)
+    if J_mag !== nothing && haskey(derived, "radius_earth") && haskey(derived, "mass_earth")
+        derived["TSM"] = tsm.(derived["radius_earth"], derived["mass_earth"], rs, teq0, J_mag)
+    end
+    if K_mag !== nothing && haskey(derived, "radius_jup")
+        derived["ESM"] = esm.(1.10 .* teq0, teff, derived["radius_jup"], rs, K_mag)
+    end
+    return derived
 end
 
 # =====================================================================
@@ -572,13 +585,30 @@ function _k_and_angular(want_K::Bool, want_ang::Bool, k::Int)
     end
 end
 
-# (sky separation [mas], position angle [rad, east of north]) of planet k's
-# companion relative to its host at `t_sep`, for one draw.
-function _sep_pa(k::Int, t_ref::Float64, t_sep::Float64)
+# (beta_G, dG [mag], alpha_phot [mas]) of planet k for one draw: the companion's
+# light fraction in G under the model's `companion_light` (`companion_beta`, the
+# likelihood's own), the magnitude difference behind it, and the semi-major
+# axis of the PHOTOCENTRE orbit, a ϖ (B − β), the angle comparable with the a0
+# of Gaia and Hipparcos.
+function _photocentre(k::Int)
+    return function (theta)
+        a = planet_a(theta, k)
+        ms = planet_M_sec(theta, k)
+        mp = astrom_M_pri(theta)
+        plx = astrom_plx(theta)
+        β = companion_beta(theta, k, mp, ms)
+        dG = companion_dG(theta, k, mp, ms)
+        return (Float64(β), Float64(dG), Float64(a * plx * (ms / (mp + ms) - β)))
+    end
+end
+
+# Sky separation [mas] of planet k's companion relative to its host at
+# `t_sep`, for one draw (a one-element tuple for `_per_draw`).
+function _companion_separation(k::Int, t_ref::Float64, t_sep::Float64)
     return function (theta)
         orb, _ = _planet_orbit(theta, k, astrom_M_pri(theta), astrom_plx(theta), t_ref)
         dra, ddec = relastrom_offset(orb, t_sep)
-        return (Float64(hypot(dra, ddec)), Float64(atan(dra, ddec)))
+        return (Float64(hypot(dra, ddec)),)
     end
 end
 
@@ -621,12 +651,12 @@ radii, temperatures, transit observables) a planet reports:
   `M_A`, `M_B`, `inc_deg` with astrometry): `omega_deg`, the projected relative
   semi-major axis `a_sini_au` = (K_A + K_B) P √(1 − e²)/2π, and `a_au` with the
   inclination.
-- `omega_p_deg`: the companion's argument of periastron, ω★ + 180°, with its
-  median in [0, 360).
-- `sep_mas` (mas) and `pa_deg` (deg, east of north): the companion's sky
-  separation and position angle at `separation_epoch` (same time system as the
-  data; default `t_ref`, the data's reference epoch), for planets whose block
-  carries astrometry. Evaluated with the relative-astrometry model's own orbit.
+- `omega_deg` is the star's argument of periastron (the RV convention, as in
+  orvara and Exo-Striker); the companion's is ω + 180° and is not reported.
+- `sep_mas` (mas): the companion's sky separation at `separation_epoch` (same
+  time system as the data; default `t_ref`, the data's reference epoch), for
+  planets whose block carries astrometry. Evaluated with the relative-astrometry
+  model's own orbit.
 - `a_mas` (mas) and `alpha_star_uas` (μas) for planets whose block carries
   absolute astrometry: the relative orbit's semi-major axis as an angle,
   `a·ϖ`, and the host's reflex orbit, `a·ϖ·M_sec/(M_pri+M_sec)`, the
@@ -833,9 +863,6 @@ function compute_derived(chains, params::Params;
         # summary and reporting all read the same contiguous draws. `w` itself
         # stays in radians for the transit durations below (sin ω is periodic).
         derived["omega_deg"] = _contiguous_deg(w, active, _deg_lo_ref("w_k$k"))
-        # The companion's own argument of periastron, ω_p = ω★ + 180°, one
-        # contiguous interval with its median in [0, 360).
-        derived["omega_p_deg"] = _contiguous_deg(w .+ π, active, 0.0)
 
         # Under :phic the sampled anchor is the transit phase at t_ref_c, and the
         # epochs the other anchors sample are reported instead. Each draw maps
@@ -929,6 +956,21 @@ function compute_derived(chains, params::Params;
             end
         end
 
+        # Luminous single-lined companion (`CompanionLight`, not :dark): the
+        # light fraction β in G the likelihood used, the magnitude difference
+        # ΔG behind it, and the photocentre orbit a ϖ (B − β). Reported only
+        # when some draw has β > 0, so planets and brown dwarfs under the
+        # default `:ms` add nothing.
+        cls = config.companion_light
+        if want_ang && !(block isa SB2Block) && k <= length(cls) && cls[k].mode !== :dark
+            beta_v, dG_v, aphot_v = _per_draw(_photocentre(k), chains, params, k, Val(3))
+            if any(b -> isfinite(b) && b > 0, beta_v)
+                derived["beta_G"] = beta_v
+                derived["dG"] = dG_v
+                derived["alpha_phot"] = aphot_v
+            end
+        end
+
         # Without an inclination (RV only) the star's orbit is known projected:
         # a_star sin i = K P sqrt(1 - e^2)/2pi (AU), and times the parallax,
         # when the model has one (sampled or frozen), the angle alpha_star sin i
@@ -945,20 +987,17 @@ function compute_derived(chains, params::Params;
             end
         end
 
-        # Companion separation and position angle on the sky at the separation
+        # Companion separation on the sky at the separation
         # epoch (default: the data's reference epoch `t_ref`), from the SAME
         # orbit and projection the relative-astrometry likelihood uses
         # (`_planet_orbit`, `relastrom_offset`). Needs a block with astrometry
         # (inclination, Ω, parallax); skipped silently otherwise.
         t_sep = separation_epoch === nothing ? t_ref : separation_epoch
         if want_ang && t_sep !== nothing && t_ref !== nothing
-            sep_mas, pa_rad = _per_draw(_sep_pa(k, Float64(t_ref), Float64(t_sep)),
-                                        chains, params, k, Val(2))
+            sep_mas, = _per_draw(_companion_separation(k, Float64(t_ref), Float64(t_sep)),
+                                chains, params, k, Val(1))
             if any(isfinite, sep_mas)
                 derived["sep_mas"] = sep_mas
-                derived["pa_deg"] = all(isfinite, pa_rad) ?
-                    _contiguous_deg(pa_rad, active, 0.0) :
-                    mod.(rad2deg.(pa_rad), 360.0)
             end
         end
 
@@ -1310,19 +1349,7 @@ function compute_derived(chains, params::Params;
             end
         end
 
-        # TSM / ESM
-        if haskey(derived, "radius_earth") && haskey(derived, "mass_earth") &&
-           haskey(derived, "Teq") && rs !== nothing && J_mag !== nothing
-            tsm_val = tsm.(derived["radius_earth"], derived["mass_earth"],
-                           rs, derived["Teq"], J_mag)
-            derived["TSM"] = tsm_val
-        end
-        if haskey(derived, "Teq") && haskey(derived, "radius_jup") &&
-           teff !== nothing && rs !== nothing && K_mag !== nothing
-            T_day = derived["Teq"] .* 1.1  # rough dayside
-            esm_val = esm.(T_day, teff, derived["radius_jup"], rs, K_mag)
-            derived["ESM"] = esm_val
-        end
+        _spectroscopy_metrics!(derived, rs, teff, J_mag, K_mag)
 
         push!(results, DerivedParams("planet_$k", derived))
     end

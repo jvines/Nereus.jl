@@ -21,6 +21,7 @@
 #   so they cannot be ignored.
 
 using FITSIO
+using DelimitedFiles: readdlm
 
 """
     load_hgca_row(fits_path::AbstractString, hip_id::Integer) -> HGCAData
@@ -148,6 +149,9 @@ orvara format:
      2012.48  2.594 0.014    298.6  0.1      0            0
      ...
 
+An optional eighth column named `instrument` in the commented header
+supplies a whitespace-delimited instrument key. Empty entries are unnamed.
+
 Converts to Nereus conventions:
   - `t` in MJD (decimal year → MJD)
   - `ra_off`, `dec_off` in **mas** (separation [arcsec] × 1000, projected
@@ -166,9 +170,19 @@ The (sep, PA) → (ΔRA, Δdec) transform with full error propagation:
 """
 function load_orvara_relast(path::AbstractString)
     rows = Tuple{Float64,Float64,Float64,Float64,Float64,Float64,Int}[]
+    names = String[]
+    has_instrument_column = false
     for line in eachline(path)
         s = strip(line)
-        (isempty(s) || startswith(s, "#")) && continue
+        isempty(s) && continue
+        if startswith(s, '#')
+            header = split(chop(s; head = 1, tail = 0))
+            if length(header) >= 8 && lowercase(header[1]) in ("date", "year", "epoch") &&
+               lowercase(header[8]) == "instrument"
+                has_instrument_column = true
+            end
+            continue
+        end
         toks = split(s)
         length(toks) >= 7 || continue
         date  = parse(Float64, toks[1])
@@ -179,6 +193,8 @@ function load_orvara_relast(path::AbstractString)
         ρ_sP  = parse(Float64, toks[6])
         pid   = parse(Int,     toks[7])
         push!(rows, (date, sep, ε_sep, pa, ε_pa, ρ_sP, pid))
+        name = has_instrument_column && length(toks) >= 8 ? toks[8] : ""
+        push!(names, startswith(name, '#') ? "" : name)
     end
     isempty(rows) && throw(ArgumentError("relAST file empty: $path"))
 
@@ -223,7 +239,47 @@ function load_orvara_relast(path::AbstractString)
     return RelAstromData(
         t = t, ra_off = ra_off, dec_off = dec_off,
         ra_err = ra_err, dec_err = dec_err,
-        corr = corr, planet_idx = pidx,
+        corr = corr, planet_idx = pidx, instrument = names,
+    )
+end
+
+# Configs use `csv` for both headered tangent-plane CSVs and legacy
+# whitespace-separated orvara files.
+function _load_relastrom_file(path::AbstractString)
+    table = open(path) do io
+        while !eof(io)
+            start = position(io)
+            line = strip(readline(io))
+            (isempty(line) || startswith(line, '#')) && continue
+            occursin(',', line) || return nothing
+            tryparse(Float64, first(split(line))) === nothing || return nothing
+            seek(io, start)
+            return readdlm(io, ',', String, '\n'; header = true)
+        end
+        return nothing
+    end
+    table === nothing && return load_orvara_relast(path)
+
+    raw, headers = table
+    header = vec(strip.(headers))
+    function col(::Type{T}, name; required = false) where T
+        idx = findfirst(==(name), header)
+        if idx === nothing
+            required && throw(ArgumentError("relative astrometry CSV $path needs column `$name`"))
+            return nothing
+        end
+        cells = raw[:, idx]
+        return T === String ? cells : parse.(T, strip.(cells))
+    end
+    return RelAstromData(;
+        t = col(Float64, "t"; required = true),
+        ra_off = col(Float64, "ra_off"; required = true),
+        dec_off = col(Float64, "dec_off"; required = true),
+        ra_err = col(Float64, "ra_err"; required = true),
+        dec_err = col(Float64, "dec_err"; required = true),
+        corr = col(Float64, "corr"),
+        planet_idx = col(Int, "planet_idx"),
+        instrument = col(String, "instrument"),
     )
 end
 

@@ -30,3 +30,13 @@ using Test
         end
     end
 end
+
+@testset "CI resource budget accommodates shard subprocesses" begin
+    script = joinpath(dirname(@__DIR__), "ci", "test_resource_budget.sh")
+    @test success(pipeline(`bash $script`; stdout = stdout, stderr = stderr))
+end
+
+@testset "CI suite time budget preserves cleanup" begin
+    script = joinpath(dirname(@__DIR__), "ci", "test_time_budget.sh")
+    @test success(pipeline(`bash $script`; stdout = stdout, stderr = stderr))
+end

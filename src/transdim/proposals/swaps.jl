@@ -128,7 +128,8 @@ function _swap_ad_q(theta::Theta{T}, ad::ActivityDecorrelation, data::Data, rng,
                      vals::Vector{T}; mode::Symbol) where {T}
     layout = theta.params.layout
     cnames, C_ols, F = ad_ols_fit(theta, data, ad)
-    (F === nothing || isempty(cnames)) && return convert(T,-Inf)
+    isempty(cnames) && return zero(T)
+    F === nothing && return convert(T,-Inf)
     Ccur = Float64[vals[layout.name_to_idx[nm]] for nm in cnames]
     if mode === :draw
         z = randn(rng, length(C_ols))

@@ -53,7 +53,7 @@ This is version `0.9.0`.
   jointly with RVs and transits through the shared orbit. →
   [CCF line components](ccf.md)
 - **A unified prior system** — `UniformPrior`, `NormalPrior`,
-  `LogUniformPrior`, `BetaPrior`, `ModJeffreysPrior`, `SinePrior`,
+  `LogUniformPrior`, `BetaPrior`, `ModJeffreysPrior`, `HalfCauchyPrior`, `SinePrior`,
   `FixedPrior` — with auto-priors generated from the data bounds
   (following Peña & Jenkins, in prep. conventions), and an
   `ExternalPrior` mechanism for one-off scientific constraints. Every

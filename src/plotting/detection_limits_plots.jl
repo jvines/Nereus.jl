@@ -1,6 +1,4 @@
-# Detection-limit figure: log-log K_lim(P), shaded below the curve.
-# Optional overlay of the actual posterior on (P, K) from the same chain for
-# context.
+# Posterior upper-limit figures in period versus K or true companion mass.
 
 using CairoMakie
 using Printf: @sprintf
@@ -9,13 +7,16 @@ using Printf: @sprintf
     plot_detection_limits(res::DetectionLimitResult;
                            filename=nothing, figsize=(900, 500),
                            K_min=nothing, K_max=nothing,
-                           color=NEREUS_COLORS.post,
+                           quantity=:K, color=last(cool_pastel(3)),
                            shade=true) -> Figure
 
 Plot `K_lim(P)` from a `DetectionLimitResult`. Log-log axes, shaded
 below the curve (when `shade = true`).
-NaN bins (insufficient samples) are skipped so the curve breaks
-visibly across coverage gaps.
+With `quantity = :mass`, plot the true-mass 95% and 99.7% conditional
+posterior upper limits in Jupiter masses, with pastel cool posterior samples
+and the region ABOVE the 99.7% curve shaded. At most `max_samples = 20_000`
+evenly spaced draws are displayed; all draws enter the quantiles.
+NaN bins (insufficient samples) break the curves and shading across gaps.
 """
 function plot_detection_limits(res::DetectionLimitResult;
                                 filename::Union{Nothing, AbstractString} = nothing,
@@ -23,16 +24,25 @@ function plot_detection_limits(res::DetectionLimitResult;
                                 figsize::Tuple{Int, Int} = (900, 500),
                                 K_min::Union{Nothing, Real} = nothing,
                                 K_max::Union{Nothing, Real} = nothing,
-                                color = NEREUS_COLORS.post,
-                                shade::Bool = true)
+                                color = last(cool_pastel(3)),
+                                shade::Bool = true,
+                                quantity::Symbol = :K,
+                                M_min::Union{Nothing, Real} = nothing,
+                                M_max::Union{Nothing, Real} = nothing,
+                                max_samples::Int = 20_000)
+    quantity in (:K, :mass) || throw(ArgumentError("quantity must be :K or :mass"))
+    if quantity === :mass
+        return _plot_detection_mass_limits(res; filename, save_pdf, figsize,
+                                           M_min, M_max, shade, max_samples)
+    end
     set_theme!(nereus_theme())
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1];
                xscale = log10,
                yscale = log10,
                xlabel = "Period (d)",
-               ylabel = @sprintf("K upper limit (%g%% credible) (m/s)",
-                                  100 * res.confidence),
+               ylabel = @sprintf("%sK upper limit (%g%% credible) (m/s)",
+                                  res.K_is_implied ? "Implied " : "", 100 * res.confidence),
                yticks = Makie.WilkinsonTicks(5))
 
     valid = isfinite.(res.K_limit) .& (res.K_limit .> 0)
@@ -48,21 +58,22 @@ function plot_detection_limits(res::DetectionLimitResult;
     K_lo_axis = K_min === nothing ? max(minimum(K_v) * 0.5, 1e-3) : Float64(K_min)
     K_hi_axis = K_max === nothing ? maximum(K_v) * 2.0 : Float64(K_max)
 
-    # Shaded band below the curve, up to K_lim(P).
+    # Preserve NaNs rather than joining valid bins across unsampled periods.
+    curve = [valid[i] ? res.K_limit[i] : NaN for i in eachindex(valid)]
     if shade
-        band!(ax, P_v, fill(K_lo_axis, length(K_v)), K_v;
+        band!(ax, res.P_centers, fill(K_lo_axis, length(curve)), curve;
                color = (color, 0.15))
     end
 
-    lines!(ax, P_v, K_v; color = color, linewidth = 2.0)
+    lines!(ax, res.P_centers, curve; color = color, linewidth = 2.0)
     scatter!(ax, P_v, K_v; color = color, markersize = 6,
-              strokewidth = 0.4, strokecolor = :black)
+              strokewidth = 0.4, strokecolor = color)
 
     # Mark bins with marginal sample count for caller awareness.
     sparse = (res.n_in_bin .< 50) .& valid
     if any(sparse)
         scatter!(ax, res.P_centers[sparse], res.K_limit[sparse];
-                  color = NEREUS_COLORS.kep, marker = :xcross,
+                  color = first(cool_pastel(3)), marker = :xcross,
                   markersize = 10, strokewidth = 0)
     end
 
@@ -70,6 +81,64 @@ function plot_detection_limits(res::DetectionLimitResult;
     xlims!(ax, minimum(P_v) * 0.9, maximum(P_v) * 1.1)
 
     filename === nothing || _save_plot(filename, fig; save_pdf=save_pdf)
+    return fig
+end
+
+function _plot_detection_mass_limits(res::DetectionLimitResult;
+                                      filename, save_pdf, figsize,
+                                      M_min, M_max, shade, max_samples)
+    res.M_limit_95 === nothing && throw(ArgumentError(
+        "true-mass limits require an astrometric companion slot"))
+    max_samples >= 1 || throw(ArgumentError("max_samples must be ≥ 1"))
+    set_theme!(nereus_theme())
+    fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
+    ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
+        xlabel = "Period (d)", ylabel = "True companion mass (M_J)")
+    valid95 = isfinite.(res.M_limit_95) .& (res.M_limit_95 .> 0)
+    valid997 = isfinite.(res.M_limit_997) .& (res.M_limit_997 .> 0)
+    values = vcat(res.M_limit_95[valid95], res.M_limit_997[valid997], res.M_samples)
+    if isempty(values)
+        @warn "plot_detection_limits: no valid mass bins or samples to plot"
+        filename === nothing || _save_plot(filename, fig; save_pdf)
+        return fig
+    end
+    lo = M_min === nothing ? minimum(values) / 1.5 : Float64(M_min)
+    hi = M_max === nothing ? maximum(values) * 2.0 : Float64(M_max)
+    (0 < lo < hi) || throw(ArgumentError("require 0 < M_min < M_max"))
+    colors = cool_pastel(4; strength = 0.15)
+    if !isempty(res.M_samples)
+        n = length(res.M_samples)
+        rows = n <= max_samples ? collect(1:n) :
+               round.(Int, range(1, n; length = max_samples))
+        scatter!(ax, res.P_samples[rows], res.M_samples[rows];
+            color = log10.(res.P_samples[rows]), colormap = cool_pastel(256),
+            alpha = 0.22, markersize = 3, strokewidth = 0,
+            label = "Posterior samples")
+    end
+    # A conditional quantile applies throughout its period bin. Give each
+    # bin both edges and a NaN separator so isolated bins remain visible and
+    # missing bins never acquire an interpolated boundary or excluded region.
+    P_steps, curve95, curve997 = Float64[], Float64[], Float64[]
+    for i in eachindex(valid95)
+        append!(P_steps, (res.P_edges[i], res.P_edges[i+1], NaN))
+        v95 = valid95[i] ? res.M_limit_95[i] : NaN
+        v997 = valid997[i] ? res.M_limit_997[i] : NaN
+        append!(curve95, (v95, v95, NaN))
+        append!(curve997, (v997, v997, NaN))
+    end
+    if shade && any(valid997)
+        band!(ax, P_steps, curve997, fill(hi, length(curve997));
+              color = (colors[end], 0.12), label = "Excluded (99.7% credible)")
+    end
+    lines!(ax, P_steps, curve997; color = colors[end], linewidth = 2.5,
+           label = "99.7% upper limit")
+    lines!(ax, P_steps, curve95; color = colors[2], linewidth = 2.0,
+           linestyle = :dash, label = "95% upper limit")
+    ylims!(ax, lo, hi)
+    xlims!(ax, first(res.P_edges), last(res.P_edges))
+    Legend(fig[0, 1], ax; orientation = :horizontal, nbanks = 2,
+           framevisible = false, labelsize = 13, tellwidth = false)
+    filename === nothing || _save_plot(filename, fig; save_pdf)
     return fig
 end
 

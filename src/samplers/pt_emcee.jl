@@ -59,8 +59,11 @@ using Random
 end
 using MCMCChains
 using Statistics: cov, quantile, median, std
-using LinearAlgebra: cholesky, logdet, Symmetric, norm, I, issuccess
+using LinearAlgebra: cholesky, logdet, Symmetric, norm, I, issuccess, ldiv!
 import Dates, JSON3
+
+# Loaded here before all three PT ensemble samplers (see src/Nereus.jl).
+include("draws_finalize.jl")
 
 export sample_pt_emcee, PTemceeResult, mode_laplace_evidence
 
@@ -109,6 +112,7 @@ Container for a `sample_pt_emcee` run.
   phase transition; below `swap_min` the tempered evidence is not quotable.
 - `betas::Vector{Float64}` — β ladder used.
 - `n_evals::Int` — total likelihood evaluations.
+- `stray_resets::Int` — walker states re-seeded by the burn-in fixed-gap reset.
 - `ladder::LadderHistory` — the ladder, the swap acceptance and the swap mean
   distance at every step, and `⟨log L⟩` per rung: what [`plot_ladder_rates`](@ref)
   and [`plot_beta_ladder`](@ref) draw. See [`LadderHistory`](@ref).
@@ -157,10 +161,11 @@ struct PTemceeResult
     n_burnin_used::Int
     n_trimmed::Int
     burnin_trim::NamedTuple
+    stray_resets::Int
 end
 
 """
-    mode_laplace_evidence(target, chains; mode_frac=0.3) -> Float64
+    mode_laplace_evidence(target, chains; mode_frac=0.3, mixture=true) -> Float64
 
 Laplace log-evidence anchored on the posterior MODE, computed from a PT run's own
 cold chain — a fast estimator that is **immune to the phase-transition bias** that
@@ -178,6 +183,15 @@ inner fraction. Carries a non-Gaussian bias of ~O(100) in ln Z on pathological
 posteriors — negligible for strong detections, cross-check nested for marginal
 ones. Returns `NaN` if not computable (bounded target, or too few samples).
 
+When bridge's Gaussian fit has distinct density maxima, only draws from the
+dominant modal group enter the mode and local covariance calculation. Gaussian
+mean shift groups soft EM components reaching the same strict maximum, so a
+multi-Gaussian approximation to one skewed mode keeps all draws. This keeps a
+small, high-density alias from anchoring the cross-check. With one mode, the
+original calculation is unchanged. `mixture=false` skips component selection.
+The density keeps its global normalization: this remains the local mode's
+evidence, without rescaling by the component fraction.
+
 The chain's `:lp` is read as the log posterior in the bounded space (pt_emcee,
 pt, pt_whitening) or in the unconstrained one (pt_hmc, NUTS), whichever it
 matches at a few draws against a full evaluation (`_laplace_logq`); without
@@ -188,59 +202,188 @@ Hipparcos-IAD companion that put pt_emcee's value about Δln Z = 1.1 above bridg
 and pt_hmc's 2.6 to 3.1 below.
 """
 function mode_laplace_evidence(target::NereusTarget, chains::MCMCChains.Chains;
-                               mode_frac::Real = 0.3)
+                               mode_frac::Real = 0.3, mixture::Bool = true)
     try
         target.transform === nothing && return NaN
         nms = target.params.layout.unfrozen_names
         d = length(nms)
         d >= 1 || return NaN
-        cols = [_draws(chains, Symbol(nm)) for nm in nms]
+        # Read the backing array directly, including non-Float64 chains: the
+        # general _draws_view fallback would copy those parameter columns.
+        data = chains.value.data
+        cnames = names(chains)
+        idx = indexin(Symbol.(nms), cnames)
+        any(isnothing, idx) && return NaN
+        cols = [vec(view(data, :, j::Int, :)) for j in idx]
         N = length(cols[1])
-        lp = :lp in names(chains) ? Float64.(_draws(chains, :lp)) : fill(NaN, N)
         N >= 2d + 2 || return NaN
-        pt = target.transform
-        # Cyclic inclinations folded to [0, π] (src/circular.jl), and the
-        # stellar spin put in its reported representative (`spin_flip`): one
-        # representative's mode, whose Laplace volume holds half of Z per fold
-        # -- the mirror ones hold the rest (`n_folds` below).
-        cinc = cyclic_inclination_indices(target.params)
-        sc = spin_canon(target.params)
-        Y = Matrix{Float64}(undef, d, N)
-        @inbounds for i in 1:N
-            xi = Float64[cols[j][i] for j in 1:d]
-            fold_cyclic_inclinations!(xi, target.params; idx = cinc, sf = nothing)
-            spin_canon!(xi, sc)
-            Y[:, i] = transform_forward(xi, pt)
+        jlp = findfirst(==(:lp), cnames)
+        lp = jlp === nothing ? nothing : vec(view(data, :, jlp, :))
+        if mixture
+            D = _BridgeDraws(chains, nms, target.transform;
+                             cinc = cyclic_inclination_indices(target.params),
+                             sc = spin_canon(target.params))
+            mix = _bridge_mixture(D, _bridge_moments(D))
+            if mix !== nothing
+                selected = _bridge_dominant_draws(mix)
+                if selected !== nothing
+                    cols = [view(col, selected) for col in cols]
+                    lp = lp === nothing ? nothing : view(lp, selected)
+                end
+            end
         end
-        good = vec(all(isfinite, Y; dims = 1))
-        any(isfinite, lp) && (good .&= isfinite.(lp))
-        count(good) >= 2d + 2 || return NaN
-        Y = Y[:, good]; lp = lp[good]; Nk = length(lp)
-        logq = _laplace_logq(target, Y, lp)
-        logq === nothing && return NaN
-        imax = argmax(logq); mode = Y[:, imax]
-        Σ  = cov(Y; dims = 2) + 1e-8 * I(d)
-        Lc = cholesky(Symmetric(Σ)).L
-        md = [norm(Lc \ (Y[:, i] .- mode)) for i in 1:Nk]
-        sel = md .< quantile(md, mode_frac)
-        # The draws within a Mahalanobis radius √q of a Gaussian's centre have
-        # covariance c·Σ, c = F_{d+2}(q) / F_d(q) (F_k the χ²_k CDF): for d = 7
-        # and the inner 30%, c = 0.46 and ½·logdet is short by 2.7 in ln Z. Undo it.
-        local_ = count(sel) >= 2d + 2
-        Yc = local_ ? Y[:, sel] : Y
-        Sc = cov(Yc; dims = 2) + 1e-8 * I(d)
-        shrink = 0.0
-        if local_
-            f = count(sel) / Nk
-            c = cdf(Chisq(d + 2), quantile(Chisq(d), f)) / f
-            shrink = d * log(c)
-        end
-        lz = logq[imax] + 0.5 * d * log(2π) + 0.5 * (logdet(Symmetric(Sc)) - shrink)
-        nf = n_folds(sc, cinc)
-        return nf == 0 ? lz : lz + nf * log(2.0)
+        return _mode_laplace_streaming(target, cols, lp, mode_frac)
     catch
         return NaN
     end
+end
+
+@inline _laplace_lp(::Nothing, i) = NaN
+@inline _laplace_lp(lp, i) = Float64(lp[i])
+
+# Exactly the former column preparation, with reusable bounded/unconstrained
+# buffers. The direct inclination loop avoids even a selectdim wrapper.
+function _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+    @inbounds for j in eachindex(xi)
+        xi[j] = cols[j][i]
+    end
+    @inbounds for j in cinc
+        xi[j] = fold_inclination(xi[j])
+    end
+    spin_canon!(xi, sc)
+    transform_forward!(yi, xi, pt)
+    return yi
+end
+
+# Welford's symmetric rank-one update. Only the upper triangle is accumulated;
+# (n-1)/n * δδ' is the same update as δ(y - new_mean)', without asymmetry.
+function _laplace_cov_update!(mu, M2, delta, y, n)
+    @inbounds for j in eachindex(mu)
+        delta[j] = y[j] - mu[j]
+        mu[j] += delta[j] / n
+    end
+    w = (n - 1) / n
+    @inbounds for j in eachindex(mu), k in 1:j
+        M2[k, j] += w * delta[k] * delta[j]
+    end
+    return nothing
+end
+
+# Unbiased sample covariance, with the same diagonal regularisation as before.
+function _laplace_cov_finish!(M2, n)
+    @inbounds for j in axes(M2, 2), k in 1:j
+        v = M2[k, j] / (n - 1)
+        M2[k, j] = M2[j, k] = v
+    end
+    @inbounds for j in axes(M2, 1)
+        M2[j, j] += 1e-8
+    end
+    return M2
+end
+
+# Function barrier keeps the concrete column-view and optional lp types in the
+# hot loops. Apart from md (and quantile's copy), storage is O(d²).
+function _mode_laplace_streaming(target, cols, lp, mode_frac)
+    pt = target.transform
+    d, N = length(cols), length(cols[1])
+    cinc = cyclic_inclination_indices(target.params)
+    sc = spin_canon(target.params)
+    xi, yi = zeros(d), zeros(d)
+    md = Vector{Float64}(undef, N)
+    filter_lp = lp !== nothing && any(isfinite, lp)
+
+    # Preflight: count the old `good` draws before choosing the eight probes.
+    # Reuse the eventual distance buffer as validity flags, with no N-bit mask.
+    Nk = 0
+    @inbounds for i in 1:N
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        good = all(isfinite, yi) && (!filter_lp || isfinite(_laplace_lp(lp, i)))
+        md[i] = good ? 0.0 : NaN
+        Nk += good
+    end
+    Nk >= 2d + 2 || return NaN
+    k = unique(round.(Int, range(1, Nk; length = min(Nk, 8))))
+    Yk, lpk = Matrix{Float64}(undef, d, length(k)), zeros(length(k))
+    rank, probe = 0, 1
+    @inbounds for i in 1:N
+        isnan(md[i]) && continue
+        rank += 1
+        rank == k[probe] || continue
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        Yk[:, probe] = yi
+        lpk[probe] = _laplace_lp(lp, i)
+        probe += 1
+        probe > length(k) && break
+    end
+    ev = _BridgeEvaluator(target)
+    convention = _laplace_lp_convention(ev, Yk, lpk)
+
+    # Pass 1: global covariance and the first argmax of logq (including argmax's
+    # ordering of NaNs), without retaining any transformed draws or densities.
+    mu, delta, mode = zeros(d), zeros(d), zeros(d)
+    Σ = zeros(d, d)
+    n, mode_logq, finite_q = 0, -Inf, false
+    @inbounds for i in 1:N
+        isnan(md[i]) && continue
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        q = _laplace_logq_draw(ev, yi, _laplace_lp(lp, i), convention, xi)
+        n += 1
+        _laplace_cov_update!(mu, Σ, delta, yi, n)
+        if n == 1 || isless(mode_logq, q)
+            mode_logq = q
+            copyto!(mode, yi)
+        end
+        finite_q |= isfinite(q)
+    end
+    convention === :evaluate && !finite_q && return NaN
+    _laplace_cov_finish!(Σ, Nk)
+    Lc = cholesky(Symmetric(Σ)).L
+
+    # Pass 2: compact the flags into distances. Writes are always at or behind
+    # the read position, so unvisited flags remain intact.
+    n = 0
+    @inbounds for i in 1:N
+        isnan(md[i]) && continue
+        _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+        for j in 1:d
+            delta[j] = yi[j] - mode[j]
+        end
+        ldiv!(Lc, delta)
+        n += 1
+        md[n] = norm(delta)
+    end
+    resize!(md, Nk)
+    cutoff = quantile(md, mode_frac)
+    nsel = count(v -> v < cutoff, md)
+    # The draws within a Mahalanobis radius √q of a Gaussian's centre have
+    # covariance c·Σ, c = F_{d+2}(q) / F_d(q) (F_k the χ²_k CDF): for d = 7
+    # and the inner 30%, c = 0.46 and ½·logdet is short by 2.7 in ln Z. Undo it.
+    local_ = nsel >= 2d + 2
+    Sc = Σ
+    shrink = 0.0
+    if local_
+        # Pass 3: recompute the same good predicate, then use distances in
+        # their original order (quantile is deliberately non-mutating).
+        Sc = zeros(d, d)
+        fill!(mu, 0.0)
+        rank, n = 0, 0
+        @inbounds for i in 1:N
+            _laplace_draw!(xi, yi, cols, i, pt, cinc, sc)
+            all(isfinite, yi) || continue
+            filter_lp && !isfinite(_laplace_lp(lp, i)) && continue
+            rank += 1
+            md[rank] < cutoff || continue
+            n += 1
+            _laplace_cov_update!(mu, Sc, delta, yi, n)
+        end
+        _laplace_cov_finish!(Sc, nsel)
+        f = nsel / Nk
+        c = cdf(Chisq(d + 2), quantile(Chisq(d), f)) / f
+        shrink = d * log(c)
+    end
+    lz = mode_logq + 0.5 * d * log(2π) + 0.5 * (logdet(Symmetric(Sc)) - shrink)
+    nf = n_folds(sc, cinc)
+    return nf == 0 ? lz : lz + nf * log(2.0)
 end
 
 # The log posterior density in the unconstrained space at each column of `Y`
@@ -251,24 +394,35 @@ end
 # against a full evaluation; with neither (or no `:lp`) every draw is
 # evaluated. `nothing` if that leaves no finite value.
 function _laplace_logq(target::NereusTarget, Y::AbstractMatrix, lp::AbstractVector)
-    pt = target.transform
     N = size(Y, 2)
-    # bridge's per-task evaluators: thread-safe scratch, and the same
-    # unconstrained log density (`_bridge_logdensity!`).
-    evs = [_BridgeEvaluator(target) for _ in 1:max(1, _bridge_ntasks(N))]
-    lj = [Float64(transform_logabsdetjac_inv(Y[:, i], pt)) for i in 1:N]
+    ev = _BridgeEvaluator(target)
     k = unique(round.(Int, range(1, N; length = min(N, 8))))
-    fk = [_bridge_logdensity!(evs[1], Y[:, i]) for i in k]
+    convention = _laplace_lp_convention(ev, view(Y, :, k), view(lp, k))
+    xi = zeros(size(Y, 1))
+    q = [_laplace_logq_draw(ev, view(Y, :, i), lp[i], convention, xi) for i in 1:N]
+    return convention !== :evaluate || any(isfinite, q) ? q : nothing
+end
+
+# Y/lp here contain only the convention probes, already chosen from good draws.
+function _laplace_lp_convention(ev, Y, lp)
+    lj = [Float64(transform_logabsdetjac_inv(view(Y, :, i), ev.target.transform))
+          for i in axes(Y, 2)]
+    fk = [_bridge_logdensity!(ev, view(Y, :, i)) for i in axes(Y, 2)]
     tol(v) = 1e-6 + 1e-10 * abs(v)
-    if all(isfinite, lp[k]) && all(isfinite, fk)
-        all(abs(lp[i] + lj[i] - f) <= tol(f) for (i, f) in zip(k, fk)) && return lp .+ lj
-        all(abs(lp[i] - f) <= tol(f) for (i, f) in zip(k, fk)) && return Vector{Float64}(lp)
+    if all(isfinite, lp) && all(isfinite, fk)
+        all(abs(lp[i] + lj[i] - fk[i]) <= tol(fk[i]) for i in eachindex(lp)) && return :bounded
+        all(abs(lp[i] - fk[i]) <= tol(fk[i]) for i in eachindex(lp)) && return :unconstrained
     end
-    q = Vector{Float64}(undef, N)
-    _bridge_eval!(q) do c, i
-        _bridge_logdensity!(evs[c], Y[:, i])
+    return :evaluate
+end
+
+@inline function _laplace_logq_draw(ev, y, lp, convention, xi)
+    if convention === :bounded
+        return Float64(lp) + Float64(transform_logabsdetjac_inv(y, ev.target.transform))
+    elseif convention === :unconstrained
+        return Float64(lp)
     end
-    return any(isfinite, q) ? q : nothing
+    return _bridge_logdensity!(ev, y, xi)
 end
 
 # ------------------------------------------------------------------
@@ -278,11 +432,9 @@ end
 # their summaries: mean/max R-hat, mean bulk ESS and min tail ESS over the
 # finite values, with the position in `science_cols` of the worst R-hat and of
 # the worst tail ESS (0 when none is finite). `nothing` when there are too few
-# post-burnin steps. Steps are thinned to ≤ `cap` so the cost stays flat as the
-# chain grows. The gate (convergence_stop) is on the WORST science param (max
-# R-hat, min tail-ESS); nuisances are excluded so a poorly-constrained
-# jitter/GP hyperparameter can never stall the run — and a nuisance that's
-# coupled to a science param surfaces in that param's R-hat.
+# post-burnin steps. Steps are thinned to ≤ `cap` for the live readout only.
+# This science-only diagnostic is NOT the convergence_stop verdict; that uses
+# `_stop_fit_convergence` on every fit-health reporting parameter and draw.
 # `canon` (an `AngleCanon`, src/circular.jl) reads every angle in its reported
 # representative: cyclic inclinations folded to [0, π] (a walker that passed
 # through π sits in the mirror representative, the same inclination), the
@@ -476,7 +628,7 @@ function _pt_progress_record(; step::Int, n_steps::Int, n_burnin::Int, final::Bo
                              elapsed::Float64, rate::Float64, n_evals::Int,
                              accept_within, propose_within, accept_swap, propose_swap,
                              lp::NTuple{2,Float64}, diag, window,
-                             names::AbstractVector{<:AbstractString})
+                             names::AbstractVector{<:AbstractString}, stray_resets::Int = 0)
     r(x, d) = isfinite(x) ? round(x; digits = d) : nothing
     per(f, d) = diag === nothing ? nothing :
         NamedTuple{Tuple(Symbol.(names))}(Tuple(r(x, d) for x in getfield(diag, f)))
@@ -489,7 +641,7 @@ function _pt_progress_record(; step::Int, n_steps::Int, n_burnin::Int, final::Bo
               step, n_steps, n_burnin, phase = step <= n_burnin ? "burn" : "sample",
               final, elapsed_s = r(elapsed, 1),
               eta_s = final ? 0.0 : rate > 0 ? r((n_steps - step) / rate, 1) : nothing,
-              steps_per_s = r(rate, 4), n_evals,
+              steps_per_s = r(rate, 4), n_evals, stray_resets,
               acc = n_prop > 0 ? r(sum(accept_within) / n_prop, 4) : nothing,
               beta1_acc = r(accept_within[1] / max(propose_within[1], 1), 4),
               swap_acc = [r(x, 4) for x in sw.rates],
@@ -803,6 +955,57 @@ function _pt_tempered!(ℓ::Vector{Float64}, logπ_arr::Matrix{Float64},
         ℓ[w] = isfinite(v) ? v : -Inf
     end
     return ℓ
+end
+
+# Serial burn-in reset, using the sampler's master RNG. Positions and widths
+# are frozen for each pass so newly seeded walkers never become donors.
+_pt_stray_due(step, n_burnin, every) =
+    step > 0 && step <= (4 * n_burnin) ÷ 5 && step % every == 0
+
+function _pt_reset_strays!(state, logπ_arr, logL_arr, βs, rng;
+                           dlnp, evalf, flat_shift, held = Int[])
+    nt, nw, nd = size(state)
+    moved, failed = 0, 0
+    scores = zeros(nw)
+    y = zeros(nd)
+    for t in 1:nt
+        for w in 1:nw
+            jac = sum((state[t, w, j] for j in 1:nd
+                       if flat_shift[j] !== nothing); init = 0.0)
+            # At beta=0 the likelihood drops out, including non-finite caches.
+            v = logπ_arr[t, w] - jac + (βs[t] == 0 ? 0.0 : βs[t] * logL_arr[t, w])
+            scores[w] = isfinite(v) ? v : -Inf
+        end
+        best = maximum(scores)
+        isfinite(best) || continue
+        good = findall(>=(best - dlnp), scores)
+        bad = findall(<(best - dlnp), scores)
+        isempty(bad) && continue
+        donors = copy(state[t, good, :])
+        widths = [max(0.1 * std(view(donors, :, j); corrected = false), 1e-12)
+                  for j in 1:nd]
+        for w in bad
+            accepted = false
+            for attempt in 1:200
+                donor = rand(rng, axes(donors, 1))
+                for j in 1:nd
+                    y[j] = j in held ? state[t, w, j] :
+                           donors[donor, j] + widths[j] * randn(rng)
+                end
+                all(isfinite, y) || continue
+                lp, ll = evalf(y)
+                (isfinite(lp) && isfinite(ll)) || continue
+                state[t, w, :] .= y
+                logπ_arr[t, w], logL_arr[t, w] = lp, ll
+                moved += 1
+                accepted = true
+                break
+            end
+            failed += !accepted
+        end
+    end
+    failed > 0 && @warn "pt_emcee: stray reset exhausted support retries" failed
+    return moved
 end
 
 function _pt_prune_stranded!(state::Array{Float64,3}, logπ_arr::Matrix{Float64},
@@ -1178,6 +1381,56 @@ function _pt_recut_info(sampler::AbstractString,
     return nothing
 end
 
+# Initialization uses a temporary physical-coordinate model. Replacing its
+# priors by FixedPrior removes those dimensions from the optimizer only.
+function _pt_map_values(values, params, option)
+    values === nothing && return Dict{String,Float64}()
+    values isa AbstractDict || throw(ArgumentError("$option must be a parameter => value dict"))
+    out = Dict{String,Float64}()
+    for (key, value) in pairs(values)
+        nm = String(key)
+        j = findfirst(==(nm), params.layout.unfrozen_names)
+        j === nothing && throw(ArgumentError("$option: $nm is not a free physical parameter"))
+        v = Float64(value)
+        isfinite(v) && isfinite(logpdf(params.layout.unfrozen_priors[j], v)) ||
+            throw(ArgumentError("$option: $nm = $v is outside its prior support"))
+        out[nm] = v
+    end
+    return out
+end
+
+function _pt_map_center(target; map_init = nothing, map_fixed = nothing,
+                         pf_n_runs = 2, seed = 1)
+    # sample_map also optimizes in rho_star coordinates. Take the same route
+    # before applying named constraints, then map the complete center back.
+    p0 = without_density_reparam(deepcopy(target.params), target.data)
+    starts = _pt_map_values(map_init, p0, "map_init")
+    fixed = _pt_map_values(map_fixed, p0, "map_fixed")
+    c = deepcopy(p0.config)
+    for (nm, v) in fixed
+        c.priors[nm] = FixedPrior(v)
+    end
+    pm = Params(c, _build_layout(c; data = target.data))
+    tm = NereusTarget(pm, target.data; unconstrained = true)
+    values = copy(fixed)
+    if !isempty(pm.layout.unfrozen_names)
+        x = _draw_from_prior(tm, MersenneTwister(seed))
+        for (j, nm) in enumerate(pm.layout.unfrozen_names)
+            haskey(starts, nm) && (x[j] = starts[nm])
+        end
+        r = sample_map(tm; init = transform_forward(x, tm.transform),
+            method = :LBFGS, maxiter = 500, g_tol = 1e-6,
+            n_starts = max(2, pf_n_runs), seed)
+        merge!(values, Dict(zip(pm.layout.unfrozen_names, r.x_map)))
+    end
+    x0 = circular_relabel_point!([values[nm] for nm in p0.layout.unfrozen_names], p0)
+    center = density_active(target.params) ? density_new_x(x0, p0, target.params) : x0
+    circular_relabel_point!(center, target.params)
+    isfinite(logdensity_bounded(target, center)) || throw(ArgumentError(
+        "conditional MAP initialization produced a non-finite full-model posterior"))
+    return center
+end
+
 """
     sample_pt_emcee(target, data; kwargs...) -> PTemceeResult
 
@@ -1197,17 +1450,21 @@ in place.
   collapsed to 0.002 against a published 0.335, silently.
 - `n_walkers::Int=100` — walkers per temperature (≥ `2·n_dim + 2`, even).
 - `n_steps::Int=3000` — steps per walker.
-- `convergence_stop::Bool=false` — end production once the gating parameters
-  (the planet block and `rho_s`, or `science_params`) have worst split-R̂ below
-  `rhat_threshold` and worst tail-ESS above `tail_ess_threshold` for
-  `n_converged_checks` consecutive diagnostics, no earlier than `min_steps`.
-  The diagnostics run every `diag_every` steps (default `max(200, n_steps ÷ 40)`)
-  and also drive the live `Rhat` mean/worst and `ESS` readout, whether or not
-  the gate is on. The draws kept so far are the result; `stop.stopped` is
-  `"converged"`. On a ladder that reaches β = 0 the gate also waits until the
-  tempered evidence (H+) from the first and the second half of the recorded
-  steps agree within `TEMPERED_SETTLE_TOL` (1 in ln Z): the β = 1 chain
-  converges long before the middle rungs settle.
+- `convergence_stop::Bool=false` — end production once the post-run fit-health
+  convergence screen passes for `n_converged_checks` consecutive diagnostics,
+  no earlier than `min_steps`. It uses every reporting parameter (including
+  nuisance and derived columns), circular reporting representatives, the same
+  trans-dim masks, and all retained draws after thinning and any `trim_burnin`.
+  The screen requires R-hat ≤ min(1.05, `rhat_threshold`) and bulk ESS ≥
+  max(200, `tail_ess_threshold`); the latter keyword keeps its historical name.
+  `run_job` applies these same limits in fit health when the gate is enabled.
+  The gate also requires the final science-convergence and planet-count
+  occupancy checks to pass, using the same final run-verdict rule.
+  The live science-only Rhat / tail-ESS readout is independent of this screen.
+  Diagnostics run every `diag_every` steps (default `max(200, n_steps ÷ 40)`).
+  The draws kept so far are the result; `stop.stopped` is `"converged"`.
+  On a ladder reaching β = 0 the gate also waits for the tempered evidence
+  halves to agree within `TEMPERED_SETTLE_TOL` (1 in ln Z).
 - `rhat_threshold::Real=1.01`, `tail_ess_threshold::Real=1000`,
   `n_converged_checks::Int=3`, `min_steps::Int=0`, `diag_every::Int=0` — the
   gate's settings, see `convergence_stop`.
@@ -1252,6 +1509,9 @@ in place.
   did.
 - `init::Union{Nothing,Vector{Float64}}=nothing` — bounded-space walker
   init point (Gaussian scatter around it).
+- `bridge_n::Int=20_000`, `bridge_proposal=:student` — bridge proposal draws
+  and reference family (`:student` or `:gaussian`; strings also accepted).
+  Both are post-processing options and may change when resuming a checkpoint.
 - `init_strategy::Symbol=:prior` — how walkers are initialized when
   `init === nothing`:
     - `:prior` (default, astroEMPEROR-style) — every walker at every
@@ -1268,8 +1528,20 @@ in place.
       scatter. Even tighter than Pathfinder; only safe when the
       posterior is approximately Gaussian around the MAP.
   Anything else is an `ArgumentError`. Ignored when `init` is given.
-- `pf_n_runs::Int=2` — Pathfinder L-BFGS basins (only used if
-  `:pathfinder`).
+- `map_init=nothing` — physical parameter => value dict seeding the first
+  `sample_map` start under `:map_scatter`; other starts explore the prior.
+- `map_fixed=nothing` — physical parameter => value dict held fixed during
+  that MAP only. All original priors and free parameters are restored for
+  sampling. Both dicts use physical names (rho_s, sesinw/secosw even when
+  sampling rho_circ/eta), with angles in radians; values must be in support.
+  Fixed values take precedence over the corresponding `map_init` entries.
+- `map_scatter_scale::Real=1.0` — positive multiplier of the MAP ball's
+  per-parameter width (1% of a finite prior span, otherwise
+  `max(0.01*abs(MAP), 1e-4)`). For log-scale priors, use 1% of the log-span
+  linearized at the MAP. Smaller values preserve tight ephemerides.
+  Unsupported or non-finite points are drawn again, independently per walker.
+  MAP options only initialize fresh runs; checkpoint resumes use saved states.
+- `pf_n_runs::Int=2` — Pathfinder L-BFGS basins or MAP multistarts (at least 2).
 - `seed::Int=1`
 - `thin::Int=1` — thinning factor on β=1 posterior output.
 - `show_progress::Bool=true` — display the per-step progress bar. After the
@@ -1296,6 +1568,17 @@ in place.
   so bridge and mode-Laplace cannot run here). On a bounded target the
   warnings about the estimates this run cannot make are then left to that
   choice, which warns on its own if it finds nothing quotable.
+- `stray_reset::Bool=true`, `stray_dlnp::Real=20.0`, `stray_every::Int=100` —
+  every `stray_every` steps through 80% of nominal `n_burnin`, re-seed walkers
+  more than `stray_dlnp` below their rung's best physical tempered log posterior.
+  A donor is chosen uniformly among the in-mode walkers, with independent
+  Gaussian noise of 0.1 times their per-coordinate standard deviation on the
+  move scale (absolute floor 1e-12). Held coordinates stay fixed. Non-finite or
+  out-of-support proposals are retried up to 200 times; an exhausted walker is
+  left in place with a warning. No reset runs during recorded sampling or an
+  extended burn-in. `stray_resets` counts successful resets in the result,
+  progress log and summary. To resume a checkpoint predating this option, set
+  `stray_reset=false`; disabled resets add no fingerprint fields.
 - `prune_stranded::Bool=true` — every 50 steps through the first three quarters
   of burn-in, move walkers stranded far below their rung's mode onto walkers in
   it. A walker counts as stranded only at the second pass running that finds
@@ -1385,6 +1668,16 @@ in place.
   solutions, and swaps alone left Gaia-4 at 61/39 where the symmetry demands
   50/50, with R-hat 1.003. Costs one likelihood evaluation per proposal; never
   offered to a planet with RV, transit or any other data. `0` disables it.
+- `circular_wrap::Real=0.1` — per walker and step, the probability of
+  proposing x_d → x_d + δ (mod 2π) for one full-circle angle d (Mo, φ_c, Ω, λ,
+  ω under :ew), chosen uniformly, accepted with the tempered Metropolis ratio
+  (src/samplers/circular_wrap.jl). The burn-in re-cuts fix each angle's chart
+  for the recorded run, and the stretch and DE moves cannot cross its seam; a
+  mode that reaches the seam later burned in as two lobes that only swaps
+  connected (LTT 9779: phic_k2 with 7.3% of its draws at the seam). Costs one
+  likelihood evaluation per proposal; `0` disables it.
+- `circular_wrap_sigma::Real=0.3` — the scale (rad) of the local half of the
+  wrap's δ; the other half is uniform over the circle.
 - `informed_init::Bool=false` — opt-in. Each walker of every rung places each
   planet from its residual periodogram instead of the prior, as an informed
   trans-dim birth proposes one (src/samplers/period_jump.jl): the residual
@@ -1400,6 +1693,16 @@ in place.
   Walkers spread over several peaks start the ensemble multimodal, where the
   stretch and DE moves stall, so use it with `period_jump_prob`. Off draws
   exactly what it did.
+- `transit_init::Bool=false` — opt-in. The planets with transit geometry
+  slots and a sampled period (`:phic` or `:Tc` anchor) start every walker of
+  every rung at the box least-squares solution of the photometry within their
+  period prior (src/samplers/transit_init.jl): P, the time anchor and (with
+  `geom = :b_rr`) Rp/R★ = √depth, scattered by the search's resolution; the
+  rest from the prior. For a period prior wide against what the light curve
+  measures, where prior draws start outside the transit basin and settle in
+  local modes (transits in the gaps, a period that lines up part of them).
+  Applies to the prior starts (`init = nothing`, `init_strategy = :prior`);
+  the prior and the posterior are unchanged.
 - `period_jump_prob::Real=0.0` — opt-in. Per walker, step and eligible planet
   (as for `informed_init`), the probability of a period jump: with probability
   3/4 the planet's (P, K, time anchor) are redrawn from the mixture over its
@@ -1472,7 +1775,7 @@ in place.
   `progress.jsonl` in `output_dir` unless the job gives one (`null` turns it
   off).
 """
-function sample_pt_emcee(
+@checkpoint_signals function sample_pt_emcee(
     target::NereusTarget,
     data::Data;
     n_temps::Int = 16,
@@ -1485,6 +1788,9 @@ function sample_pt_emcee(
     de_move::Real = DE_MOVE_DEFAULT,
     init::Union{Nothing,Vector{Float64}} = nothing,
     init_strategy::Symbol = :prior,
+    map_init = nothing,
+    map_fixed = nothing,
+    map_scatter_scale::Real = 1.0,
     pf_n_runs::Int = 2,
     seed::Int = 1,
     thin::Int = 1,
@@ -1507,15 +1813,22 @@ function sample_pt_emcee(
     swap_min::Real = 0.05,
     bridge_headline::Bool = true,
     bridge_n::Int = 20_000,
+    bridge_proposal::Union{Symbol,AbstractString} = :student,
     bridge_warn_tol::Real = 20.0,
     evidence_postfit::Bool = false,
     untemper_transit::Bool = false,
+    stray_reset::Bool = true,
+    stray_dlnp::Real = 20.0,
+    stray_every::Int = 100,
     prune_stranded::Bool = true,
     extend_burnin::Bool = false,
     max_burnin::Union{Nothing,Real} = nothing,
     trim_burnin::Bool = false,
     node_flip::Real = 0.1,
+    circular_wrap::Real = 0.1,
+    circular_wrap_sigma::Real = 0.3,
     informed_init::Bool = false,
+    transit_init::Bool = false,
     period_jump_prob::Real = 0.0,
     burnin_hold = nothing,
     burnin_hold_frac::Real = 0.5,
@@ -1525,6 +1838,12 @@ function sample_pt_emcee(
     progress_log::Union{Nothing,AbstractString,Symbol} = nothing,
 )
     _check_burnin("pt_emcee", n_steps, n_burnin; thin, checkpoint)
+    isfinite(stray_dlnp) && stray_dlnp > 0 || throw(ArgumentError(
+        "stray_dlnp must be finite and positive"))
+    stray_every > 0 || throw(ArgumentError("stray_every must be positive"))
+    bridge_proposal = Symbol(bridge_proposal)
+    bridge_proposal in (:student, :gaussian) || throw(ArgumentError(
+        "bridge_proposal must be :student or :gaussian; got :$bridge_proposal"))
     # JSON delivers floats-as-Int and arrays-as-JSON3.Array; normalize.
     stretch_a       = Float64(stretch_a)
     # The DE share (src/samplers/de_move.jl).
@@ -1532,6 +1851,13 @@ function sample_pt_emcee(
     node_flip       = Float64(node_flip)
     0 <= node_flip <= 1 || throw(ArgumentError(
         "node_flip is a probability; got $node_flip"))
+    # The circular wrap (src/samplers/circular_wrap.jl).
+    circular_wrap       = Float64(circular_wrap)
+    0 <= circular_wrap <= 1 || throw(ArgumentError(
+        "circular_wrap is a probability; got $circular_wrap"))
+    circular_wrap_sigma = Float64(circular_wrap_sigma)
+    circular_wrap_sigma > 0 || throw(ArgumentError(
+        "circular_wrap_sigma must be positive; got $circular_wrap_sigma"))
     # Informed starts and the period jump (src/samplers/period_jump.jl).
     p_pj = _period_jump_check(period_jump_prob)
     informed_init && (init !== nothing || init_strategy !== :prior) && throw(ArgumentError(
@@ -1542,6 +1868,11 @@ function sample_pt_emcee(
     init_strategy in (:prior, :pathfinder, :map_scatter) || throw(ArgumentError(
         "init_strategy must be :prior (default), :pathfinder or :map_scatter; " *
         "got :$init_strategy"))
+    isfinite(map_scatter_scale) && map_scatter_scale > 0 || throw(ArgumentError(
+        "map_scatter_scale must be finite and positive"))
+    (map_init !== nothing || map_fixed !== nothing) &&
+        (init !== nothing || init_strategy !== :map_scatter) && throw(ArgumentError(
+            "map_init and map_fixed require init_strategy = :map_scatter and init = nothing"))
     ladder_adapt_ν0 = Float64(ladder_adapt_ν0)
     ladder_adapt_K  = Float64(ladder_adapt_K)
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)
@@ -1614,9 +1945,14 @@ function sample_pt_emcee(
     flat_shift = Union{Nothing,Float64}[log_scale_shift(ps)
                                         for ps in layout.unfrozen_priors]
     pruned = zeros(Int, n_temps)
+    stray_resets = 0
     # Astrometry-only planets get the (Ω, ω) → (Ω + π, ω + π) move
     # (src/samplers/node_flip.jl); empty, and never drawn for, anything else.
     flips = node_flip > 0 ? node_flips(params, data; flat_shift) : NodeFlip[]
+    # Full-circle angles get the wrap around the circle, which crosses the seam
+    # the burn-in re-cuts leave fixed for the recorded run
+    # (src/samplers/circular_wrap.jl); empty when off or when there are none.
+    cw_dims = circular_wrap > 0 ? circular_wraps(params; flat_shift) : Int[]
     # The period jump's planets (src/samplers/period_jump.jl); `nothing` when off.
     pj_plan = p_pj > 0 ? period_jump_plan(params, data) : nothing
     if pj_plan !== nothing && isempty(pj_plan.planets)
@@ -1631,7 +1967,7 @@ function sample_pt_emcee(
     # held at 0 must take the unjittered path. Emptied at the release.
     hold = _burnin_hold(params, burnin_hold, burnin_hold_frac, n_burnin;
                         forbid = vcat(reduce(vcat, (vcat(f.shift, f.negate) for f in flips);
-                                             init = Int[]),
+                                             init = Int[]), cw_dims,
                                       pj_plan === nothing ? Int[] : _period_jump_dims(pj_plan)))
     held_x = Tuple{Int,Float64}[(unfrozen_idx[j], v) for (j, v) in zip(hold.dims, hold.values)]
     held_y = Float64[flat_shift[j] === nothing ? v : log(v + flat_shift[j])
@@ -1678,7 +2014,9 @@ function sample_pt_emcee(
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
         ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
         prune_stranded, node_flip, _burnin_hold_fp(hold, params)...,
-        _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...)
+        (stray_reset ? (; stray_reset = true, stray_dlnp = Float64(stray_dlnp), stray_every) : (;))...,
+        _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...,
+        _circular_wrap_fp(cw_dims, circular_wrap, circular_wrap_sigma)...)
     ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
@@ -1762,37 +2100,31 @@ function sample_pt_emcee(
         end
     elseif ck === nothing && init === nothing && init_strategy === :map_scatter
         # MAP point in BOUNDED space + per-parameter scatter sized to
-        # 1% of the prior range (for uniform priors) or 1·σ (for normal
-        # priors). This keeps walkers in a tight in-support cluster
+        # 1% of the prior range, linearized about the MAP for log-scale
+        # priors, times map_scatter_scale. This keeps walkers in a tight cluster
         # around the MAP — stretch moves between near-neighbors stay
         # in-box, acceptance is high.
-        n_pf_draws = n_temps * n_walkers_eff
-        map_res = sample_map(target; method = :LBFGS, maxiter = 500,
-                             g_tol = 1e-6, n_starts = max(2, pf_n_runs))
-        # Bounded space, circular angles in the layout's current windows
-        # (`sample_map` may have moved them; see src/circular.jl).
-        x_map = circular_relabel_point!(copy(map_res.x_map), params)
+        x_map = _pt_map_center(target; map_init, map_fixed, pf_n_runs, seed)
         scatter_per_dim = Vector{Float64}(undef, n_dim)
         @inbounds for j in 1:n_dim
             ps = layout.unfrozen_priors[j]
-            if isfinite(ps.lo) && isfinite(ps.hi)
+            shift = log_scale_shift(ps)
+            if shift !== nothing && isfinite(ps.lo) && isfinite(ps.hi)
+                # A linear fraction of rho_circ's many-decade prior would
+                # throw every draw out of physical support. Linearize the
+                # log-span at the MAP to retain a small Gaussian ball in x.
+                scatter_per_dim[j] = 0.01 * (x_map[j] + shift) *
+                    (log(ps.hi + shift) - log(ps.lo + shift))
+            elseif isfinite(ps.lo) && isfinite(ps.hi)
                 scatter_per_dim[j] = 0.01 * (ps.hi - ps.lo)
             else
                 scatter_per_dim[j] = max(0.01 * abs(x_map[j]), 1e-4)
             end
         end
-        jitter_seed = MersenneTwister(seed)
-        pf_d = Matrix{Float64}(undef, n_dim, n_pf_draws)
-        for j in 1:n_pf_draws
-            @inbounds for d in 1:n_dim
-                pf_d[d, j] = x_map[d] + scatter_per_dim[d] * randn(jitter_seed)
-            end
-            # A circular scatter wraps instead of leaving the window: each
-            # walker retries its own column below, so an out-of-window one
-            # would never start in support.
-            circular_relabel_point!(view(pf_d, :, j), params)
-        end
-        pf_d
+        scatter_per_dim .*= map_scatter_scale
+        # MAP center and widths. Each walker draws afresh on every support
+        # retry below, from its own deterministically seeded stream.
+        hcat(x_map, scatter_per_dim)
     else
         nothing
     end
@@ -1820,6 +2152,10 @@ function sample_pt_emcee(
               "not the :a_driven parametrization); walkers start from the prior."
         init_plan = nothing
     end
+    # Transit-informed starts (`transit_init`, src/samplers/transit_init.jl).
+    tinit_plan = transit_init && ck === nothing && init === nothing &&
+                 init_strategy === :prior ? transit_init_plan(target.params, data) : nothing
+    tinit_plan !== nothing && isempty(tinit_plan) && (tinit_plan = nothing)
     # Buffers are keyed by CHUNK, never by `Threads.threadid()` (see
     # src/threading.jl); `:static` keeps the 1:1 chunk-to-thread mapping, but
     # the buffers no longer depend on it.
@@ -1848,17 +2184,18 @@ function sample_pt_emcee(
                             state[t, w, d] = x_b[d]
                         end
                     else
-                        # :map_scatter — already in bounded space.
+                        # :map_scatter — fresh bounded-space Gaussian ball.
                         @inbounds for d in 1:n_dim
-                            state[t, w, d] = pf_draws[d, col]
+                            state[t, w, d] = pf_draws[d, 1] + pf_draws[d, 2] * randn(rng)
                         end
+                        circular_relabel_point!(view(state, t, w, :), params)
                     end
                 elseif x_init !== nothing
                     @inbounds for d in 1:n_dim
                         state[t, w, d] = x_init[d] + 1e-3 * randn(rng)
                     end
                 else
-                    x_b = _draw_from_prior(target, rng)
+                    x_b = _draw_from_prior(target, rng; transit_jitter_start = true)
                     if init_plan !== nothing
                         # The planets from their residual periodograms.
                         th = thread_theta[slot]
@@ -1870,6 +2207,8 @@ function sample_pt_emcee(
                             x_b[d] = th.values[idx]
                         end
                     end
+                    tinit_plan === nothing ||
+                        _transit_init_draw!(x_b, tinit_plan, target.params.layout.unfrozen_priors, rng)
                     @inbounds for d in 1:n_dim
                         state[t, w, d] = x_b[d]
                     end
@@ -1895,6 +2234,17 @@ function sample_pt_emcee(
         end
     end
     end   # _sigint_deferred
+    # Started walkers that sit on a circular seam (transit_init puts every walker
+    # at one transit phase, and a phase at ±π is where a reference epoch half a
+    # period from a transit puts it) are re-charted before the first step: the
+    # first pruning pass otherwise measures that cluster as spanning the window
+    # and seeds walkers between its two halves, off the transit, 750 in ln p
+    # below it on the test light curve. A no-op for prior starts, whose
+    # angles fill the circle (circular_cut keeps a seam unless an arc is
+    # clearly emptier).
+    if ck === nothing && tinit_plan !== nothing && !isempty(seam)
+        _pt_ensemble_recut!(state, params, seam, (target.transform,), recut_moved)
+    end
 
     # --- Sample storage (β=1, post-burnin, thinned; bounded space) ---
     n_keep_per_walker = max(0, cld(n_steps - n_burnin, thin))
@@ -1982,6 +2332,14 @@ function sample_pt_emcee(
     flip_proposed  = zeros(Int, n_temps)
     flip_accepted  = zeros(Int, n_temps)
     flip_eval(buf, t, w, slot) = eval_bounded!(buf, slot)
+    # Circular wrap: one stream per (rung, walker), built only when on, so a fit
+    # without full-circle angles draws exactly what it did.
+    rngs_cw = isempty(cw_dims) ? MersenneTwister[] :
+        [MersenneTwister(_walker_seed(seed, 7, i)) for i in 1:(n_temps * n_walkers_eff)]
+    cw_prop_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
+    cw_acc_temp  = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
+    cw_proposed  = zeros(Int, n_temps)
+    cw_accepted  = zeros(Int, n_temps)
     # Period jump (`period_jump_prob`): one stream per (rung, walker), a scratch
     # Theta per chunk slot for the proposal, and the setups' reference state.
     # Built only when on, so every other fit draws exactly what it did.
@@ -2169,6 +2527,10 @@ function sample_pt_emcee(
         copy!(rng_master, ck.rng_master)
         foreach(copy!, rngs_h1, ck.rngs_h1); foreach(copy!, rngs_h2, ck.rngs_h2)
         foreach(copy!, rngs_flip, ck.rngs_flip)
+        if !isempty(cw_dims)
+            foreach(copy!, rngs_cw, ck.rngs_cw)
+            cw_proposed .= ck.cw_proposed; cw_accepted .= ck.cw_accepted
+        end
         if pj_plan !== nothing
             foreach(copy!, rngs_pj, ck.rngs_pj)
             pj_plan.setups .= ck.pj_setups
@@ -2179,6 +2541,7 @@ function sample_pt_emcee(
         flip_proposed .= ck.flip_proposed; flip_accepted .= ck.flip_accepted
         hasproperty(ck, :de_proposed) && (de_proposed .= ck.de_proposed;
                                           de_accepted .= ck.de_accepted)
+        stray_resets = get(ck, :stray_resets, 0)::Int
         pruned .= ck.pruned
         _prune_restore!(prune_mem, ck)
         n_evals_atomic[] = ck.n_evals::Int
@@ -2189,7 +2552,10 @@ function sample_pt_emcee(
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
-        conv_run = ck.conv_run::Int; rhat_str = ck.rhat_str::String
+        # Legacy science-only passes cannot count toward the health screen.
+        conv_run = convergence_stop ?
+            _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold) : ck.conv_run::Int
+        rhat_str = ck.rhat_str::String
         ess_str = ck.ess_str::String
         burn_rhat_str = get(ck, :burn_rhat_str, "—")::String
         burn_ess_str  = get(ck, :burn_ess_str, "—")::String
@@ -2209,6 +2575,10 @@ function sample_pt_emcee(
             step0 >= hold.step && empty!(held_x)
         end
     end
+    # All resume fields have been restored. Release the checkpoint's draw
+    # buffers before sampling and finalisation allocate further arrays.
+    ck = nothing
+    resume && GC.gc()   # the restored draws are the size of the run; free them before it allocates more
     last_ck = time()
     show_progress && !isempty(held_x) &&
         _burnin_hold_info("pt_emcee", hold, params, n_burnin)
@@ -2248,6 +2618,18 @@ function sample_pt_emcee(
             @inbounds for t in 1:n_temps
                 flip_proposed[t] += Threads.atomic_xchg!(flip_prop_temp[t], 0)
                 flip_accepted[t] += Threads.atomic_xchg!(flip_acc_temp[t],  0)
+            end
+        end
+
+        # ---- Circular wrap (threaded; full-circle angles) -------------
+        if !isempty(cw_dims)
+            Threads.atomic_add!(n_evals_atomic,
+                _circular_wrap_sweep!(flip_eval, state, logπ_arr, logL_arr, βs, cw_dims,
+                                      params, circular_wrap, circular_wrap_sigma,
+                                      rngs_cw, thread_proposal, cw_prop_temp, cw_acc_temp))
+            @inbounds for t in 1:n_temps
+                cw_proposed[t] += Threads.atomic_xchg!(cw_prop_temp[t], 0)
+                cw_accepted[t] += Threads.atomic_xchg!(cw_acc_temp[t],  0)
             end
         end
 
@@ -2344,6 +2726,16 @@ function sample_pt_emcee(
         !isempty(cinc) && recut_now &&
             fold_cyclic_inclinations!(state, params; idx = cinc,
                                       decide_from = view(state, 1, :, :))
+
+        # Fixed-gap reset ends on the nominal schedule even if the burn-in
+        # guard extends burn-in. Held dimensions keep their exact values.
+        if stray_reset && _pt_stray_due(step, n_burnin, stray_every)
+            moved = _pt_reset_strays!(state, logπ_arr, logL_arr, βs, rng_master;
+                dlnp = stray_dlnp, evalf = prune_eval, flat_shift,
+                held = isempty(held_x) ? Int[] : hold.dims)
+            stray_resets += moved
+            moved > 0 && _prune_forget!(prune_mem)
+        end
 
         # ---- Stranded walkers (serial; burn-in only) -----------------
         # See `_pt_prune_stranded!`. Stops at 3/4 of burn-in so the moved
@@ -2471,26 +2863,41 @@ function sample_pt_emcee(
 
         # ---- Periodic convergence diagnostic (β=1 science params) ----
         # Mean/worst R-hat and bulk/tail ESS over the gating set; drives both
-        # the live readout and (optionally) the run-until-converged stop.
+        # the live readout. The stop verdict below uses the fit-health screen.
         post_check = step > b_end && (step - b_end) % diag_cadence == 0
         pdiag = post_check ?
             _pt_convergence(samples, keep_idx, n_walkers_eff, science_cols;
                             canon = AngleCanon(params)) : nothing
         if pdiag !== nothing
             rhat_str, ess_str = _pt_diag_strings(pdiag, sci_names)
-            if convergence_stop
-                pass = step >= min_steps && pdiag.max_rhat < rhat_threshold &&
-                       pdiag.min_tail > tail_ess_threshold
-                # A ladder that reaches β = 0 carries a tempered evidence: the
-                # gate also waits for it to settle (`TEMPERED_SETTLE_TOL`). The
-                # β = 1 chain converges long before the middle rungs do.
-                if pass && minimum(βs) == 0
-                    pass = _tempered_settled(
-                        _evidence_halves(ev_blocks, b_end + 1, βs))[1]
-                end
-                conv_run = pass ? conv_run + 1 : 0
-                conv_run >= n_converged_checks && (converged_at = step)
+        end
+        if convergence_stop && post_check
+            # Use precisely the retained reporting window, including the optional
+            # post-hoc trim. The preview has no effect on the live sampler.
+            n_trim = trim_burnin ? Logging.with_logger(Logging.NullLogger()) do
+                last(_pt_trim("pt_emcee", view(samples, 1:keep_idx, :),
+                    view(lp_samples, 1:keep_idx), n_walkers_eff,
+                    n_dim - (isempty(held_x) ? 0 : length(hold.dims)); flat_shift,
+                    trim = true, cuts = _evidence_cuts(ev_blocks, b_end, thin),
+                    n_burnin_used = b_end, thin, extend = ext_on, circ,
+                    names = layout.unfrozen_names, show_progress = false))
+            end : 0
+            health = _stop_fit_convergence(samples, lp_samples, keep_idx,
+                n_walkers_eff, params; trim_rows = n_trim * n_walkers_eff,
+                check_reporting = true,
+                rhat_threshold, tail_ess_threshold)
+            pass = step >= min_steps && health !== nothing && health.status === :ok
+            # Evidence is an additional stop condition, over that same window.
+            if pass && minimum(βs) == 0
+                pass = _tempered_settled(
+                    _evidence_halves(ev_blocks, b_end + n_trim * thin + 1, βs))[1]
             end
+            conv_run = pass ? conv_run + 1 : 0
+            conv_run >= n_converged_checks && (converged_at = step)
+        end
+
+        if show_progress && (burn_check || post_check) && stray_reset
+            @info "pt_emcee: burn-in stray resets" step stray_resets
         end
 
         # ---- Progress log: one line per diagnostic check -------------
@@ -2504,7 +2911,7 @@ function sample_pt_emcee(
                 diag = burn_check ? bdiag : pdiag,
                 window = burn_check ? _pt_burn_window(step, burn_stride, burn_count) :
                                       [n_burnin + 1, step],
-                names = sci_names)
+                names = sci_names, stray_resets)
         end
 
         # ---- Progress update ----------------------------------------
@@ -2548,7 +2955,8 @@ function sample_pt_emcee(
         # The file is looked for every few seconds (and at every diagnostic),
         # never per step. During burn-in there is nothing to keep: an error.
         _step_hook!(step, sc)
-        stop_now = _stop_check!(sc, n_evals_atomic[];
+        signal_stop = _checkpoint_stop_requested(ck_path, step)
+        stop_now = signal_stop ? nothing : _stop_check!(sc, n_evals_atomic[];
                     force = step > b_end && (step - b_end) % diag_cadence == 0)
         if stop_now !== nothing
             step <= b_end && throw(_stop_in_burnin_error(
@@ -2557,31 +2965,52 @@ function sample_pt_emcee(
         end
 
         if ck_path !== nothing && (step == n_steps || (convergence_stop && converged_at > 0) ||
-                                   stop_now !== nothing ||
+                                   signal_stop || stop_now !== nothing ||
                                    time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "pt_emcee", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, betas = βs, rng_master,
                 rngs_h1, rngs_h2, rngs_flip, accept_within, propose_within,
-                accept_swap, propose_swap, flip_proposed, flip_accepted, pruned,
+                accept_swap, propose_swap, flip_proposed, flip_accepted, pruned, stray_resets,
                 prune_mem = _prune_saved(prune_mem), de_proposed, de_accepted,
                 n_evals = n_evals_atomic[], β_hist = β_hist[1:step, :],
                 swap_hist = swap_hist[1:step, :], smd_hist = smd_hist[1:step, :],
                 keep_idx, samples = samples[1:keep_idx, :],
                 lp_samples = lp_samples[1:keep_idx], evidence = evidence_acc,
                 conv_run, rhat_str, ess_str, burn_rhat_str, burn_ess_str,
+                _stop_fit_checkpoint(convergence_stop, conv_run,
+                                     rhat_threshold, tail_ess_threshold)...,
                 windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, hold_on = !isempty(held_x), hold_med = hold_med[],
                 burnin_ext = (b_end, b_last, b_passes), evidence_blocks = ev_blocks,
-                _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...))
+                _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
+                _circular_wrap_ck(cw_dims, rngs_cw, cw_proposed, cw_accepted)...))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+
+        if signal_stop && plog !== nothing
+            el = time() - t_loop
+            _pt_log_line(plog, plog_warned; step, n_steps, n_burnin = b_end,
+                final = true, elapsed = el, rate = (step - step0) / max(el, 1e-9),
+                n_evals = n_evals_atomic[], accept_within, propose_within,
+                accept_swap, propose_swap,
+                lp = _pt_cold_lp(state, logπ_arr, logL_arr, flat_shift),
+                diag = step > b_end ?
+                    _pt_convergence(samples, keep_idx, n_walkers_eff, science_cols;
+                                    canon = AngleCanon(params)) :
+                    _pt_ring_diag(burn_ring, burn_next, burn_count, circ_pos),
+                window = step > b_end ? [b_end + 1, step] :
+                    _pt_burn_window(step, burn_stride, burn_count),
+                names = sci_names, stray_resets)
+        end
+        _checkpoint_stop!(signal_stop, step, pb)
 
         # ---- Run-until-converged: stop once the science params clear the
         # gate for `n_converged_checks` consecutive diagnostics ----------
         if convergence_stop && converged_at > 0
-            show_progress && @info "pt_emcee: science params converged at step $converged_at " *
-                "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)); stopping early"
+            show_progress && @info "pt_emcee: fit-health convergence passed at step $converged_at " *
+                "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)); stopping early"
             stop_reason = "converged"; stop_step = step
             break
         end
@@ -2605,6 +3034,8 @@ function sample_pt_emcee(
     show_progress && _pt_recut_info("pt_emcee", recut_moved)
     show_progress && _node_flip_info("pt_emcee", flips, params, flip_proposed,
                                      flip_accepted)
+    show_progress && _circular_wrap_info("pt_emcee", cw_dims, params, cw_proposed,
+                                         cw_accepted)
     show_progress && pj_plan !== nothing &&
         _period_jump_info("pt_emcee", pj_plan, params, pj_proposed, pj_accepted)
     show_progress && sum(pruned) > 0 && @info "pt_emcee: burn-in moved " *
@@ -2618,7 +3049,7 @@ function sample_pt_emcee(
     n_burnin_used = min(b_end, n_done)
     if convergence_stop && converged_at == 0 && stop_reason == "steps"
         @warn "pt_emcee: hit max_steps=$n_steps WITHOUT meeting the convergence gate " *
-              "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)) on science params — " *
+              "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)) on the reporting parameters — " *
               "results may be unconverged (last $rhat_str Rhat, $ess_str ESS)"
     end
 
@@ -2639,11 +3070,12 @@ function sample_pt_emcee(
                 _pt_ring_diag(burn_ring, burn_next, burn_count, circ_pos),
             window = ended_post ? [b_end + 1, n_done] :
                                   _pt_burn_window(n_done, burn_stride, burn_count),
-            names = sci_names)
+            names = sci_names, stray_resets)
     end
 
-    samples = samples[1:keep_idx, :]
-    lp_samples = lp_samples[1:keep_idx]
+    draws_end = keep_idx
+    kept_samples = @view samples[1:draws_end, :]
+    kept_lp = @view lp_samples[1:draws_end]
 
     # --- Walkers still settling into the main mode (`trim_burnin`) ------
     # The test runs on every run and only warns. With `trim_burnin` the
@@ -2651,29 +3083,25 @@ function sample_pt_emcee(
     # from the draws and from the evidence sums, and everything below is
     # computed from the rest; n_burnin_used counts them. The run's own state and
     # its checkpoint keep everything (src/samplers/burnin_trim.jl).
-    burnin_trim, n_trimmed = _pt_trim("pt_emcee", samples, lp_samples, n_walkers_eff,
+    burnin_trim, n_trimmed = _pt_trim("pt_emcee", kept_samples, kept_lp, n_walkers_eff,
         n_dim - (isempty(held_x) ? 0 : length(hold.dims)); flat_shift,
         trim = trim_burnin, cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin),
         n_burnin_used, thin, extend = ext_on, circ, names = layout.unfrozen_names,
         show_progress)
     ev_acc = evidence_acc
+    r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
-        rows = n_trimmed * n_walkers_eff
-        samples = samples[(rows + 1):end, :]
-        lp_samples = lp_samples[(rows + 1):end]
-        keep_idx -= rows
+        keep_idx -= r0
         ev_acc = _evidence_from(ev_blocks, n_burnin_used + n_trimmed * thin + 1, n_temps)
         n_burnin_used += n_trimmed * thin
     end
+    kept_samples = @view samples[(r0 + 1):draws_end, :]
+    kept_lp = @view lp_samples[(r0 + 1):draws_end]
 
-    # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
-    ev_report = _with_halves(evidence_report(ev_acc, βs),
-                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
-    # H+ is the reddemcee recommended estimator; fall back to TI+
-    # if H+ is degenerate (β* selection failed), TI as last resort.
-    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
-            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
-            ev_report.ti[1]
+    # Collective drift of the cold ensemble, which R-hat cannot see (see
+    # `ensemble_drift`); warns when it finds one. Read before releasing draws.
+    drift = _pt_drift(kept_samples, keep_idx, n_walkers_eff, params; sampler = "pt_emcee",
+                      de_move = p_de)
 
     # --- Output -------------------------------------------------------
     # Append :lp (log-posterior at β=1) so downstream plotting can do
@@ -2686,27 +3114,30 @@ function sample_pt_emcee(
     # stuck walkers / mode-hops) instead of a flattened black blob.
     param_names = Symbol.(layout.unfrozen_names)
     push!(param_names, :lp)
-    samples_with_lp = hcat(samples, lp_samples)
-    chains = if keep_idx > 0 && n_walkers_eff > 0 &&
-                keep_idx % n_walkers_eff == 0
-        # Reshape: row k corresponds to walker ((k-1) mod N)+1 at step
-        # ((k-1) ÷ N)+1. permutedims to (step, dim, walker).
-        n_step_kept = keep_idx ÷ n_walkers_eff
-        cube = Array{Float64, 3}(undef, n_step_kept, n_dim + 1, n_walkers_eff)
-        @inbounds for w in 1:n_walkers_eff, s in 1:n_step_kept
-            row = (s - 1) * n_walkers_eff + w
-            for d in 1:(n_dim + 1)
-                cube[s, d, w] = samples_with_lp[row, d]
-            end
-        end
-        MCMCChains.Chains(cube, param_names)
-    else
-        # Fallback: single flat chain (very small kept count)
-        MCMCChains.Chains(samples_with_lp, param_names)
-    end
+    chains = MCMCChains.Chains(
+        _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff),
+        param_names)
+    # Release the draw buffers without changing the variables' types (a binding
+    # that can be `nothing` would make the sampling loop above type-unstable).
+    samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
+    kept_samples = @view samples[1:0, :]; kept_lp = @view lp_samples[1:0]
+    GC.gc()   # buffers and the first cube go before the next all-draws array is built
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl). The evidence and the
     # diagnostics below read the sampled columns by name.
     chains = with_density_columns(chains, target.params)
+    # The draw buffers and the replaced Chains cube each hold all draws.
+    # Collect them before the bridge to halve the finalisation peak.
+    GC.gc()
+
+    # --- Evidence report (TI + TI+ + SS+ + H+) ------------------------
+    ev_report = _with_halves(evidence_report(ev_acc, βs),
+                             _evidence_halves(ev_blocks, n_burnin_used + 1, βs))
+    # H+ is the reddemcee recommended estimator; fall back to TI+
+    # if H+ is degenerate (β* selection failed), TI as last resort.
+    log_z = isfinite(ev_report.hybrid[1]) ? ev_report.hybrid[1] :
+            isfinite(ev_report.ti_plus[1]) ? ev_report.ti_plus[1] :
+            ev_report.ti[1]
+
     acc_within = accept_within ./ max.(propose_within, 1)
     acc_swap   = accept_swap   ./ max.(propose_swap,   1)
 
@@ -2734,7 +3165,7 @@ function sample_pt_emcee(
     # Bridge sampling from the cold chain we already have. Touches no hot rung,
     # and assumes only that the fitted reference OVERLAPS the posterior -- not
     # that the posterior is Gaussian about its mode. Requires an unconstrained
-    # target, as the proposal is Gaussian on R^n.
+    # target, as the proposal is fitted on R^n.
     #
     # Costs `bridge_n` likelihood evaluations: the posterior at every kept
     # draw is its `:lp` (log prior + log L in the bounded space) plus the
@@ -2753,7 +3184,8 @@ function sample_pt_emcee(
     bridge_se = NaN
     if bridge_headline && target.transform !== nothing
         try
-            b = bridge_evidence(target, chains; n_proposal = bridge_n, seed = seed)
+            b = bridge_evidence(target, chains; n_proposal = bridge_n,
+                                proposal = bridge_proposal, seed = seed)
             if b.converged && isfinite(b.log_z)
                 log_z_bridge = b.log_z
                 bridge_overlap = b.overlap
@@ -2897,17 +3329,12 @@ function sample_pt_emcee(
               "check." tempered = log_z_tempered reported = log_z
     end
 
-    # Collective drift of the cold ensemble, which R-hat cannot see (see
-    # `ensemble_drift`); warns when it finds one.
-    drift = _pt_drift(samples, keep_idx, n_walkers_eff, params; sampler = "pt_emcee",
-                      de_move = p_de)
-
     return PTemceeResult(
         chains, log_z, log_z_laplace, log_z_bridge, ev_report, acc_within,
         _de_acceptance(de_accepted, de_proposed), acc_swap,
         βs, n_evals_atomic[],
         _ladder_history(β_hist, swap_hist, smd_hist, ev_acc, n_done, n_burnin_used),
         _stop_record(stop_reason, stop_step, n_steps, keep_idx, sc), drift, n_burnin_used,
-        n_trimmed, burnin_trim
+        n_trimmed, burnin_trim, stray_resets
     )
 end

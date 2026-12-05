@@ -144,20 +144,28 @@ function MoMSBirth(params::Params; init_scale::Float64 = 1.0,
     return MoMSBirth(off_values, scales, slot_idx)
 end
 
-# log P(lo ≤ N(μ,σ) ≤ hi): the normalizer of the bounds-TRUNCATED Gaussian
-# random-walk kernel the MoMS birth actually samples from (out-of-bounds draws
-# are rejected/retried). Omitting it — using the raw Gaussian density — makes
-# the birth too easy and the deterministic death too hard by |log Z| each, so
-# the stationary P(Np) is inflated by ~2·Σ|log Z| (≈1.9 on the white-noise
-# DB gate; the per-slot |log Z| are 0.2–0.3 for the default prior-IQR scales).
-# Carrying it in BOTH the forward birth density and the reverse death density
-# restores detailed balance.
+# Log probability of one Gaussian attempt landing inside the bounds. The
+# finite-retry proposal below uses this probability in its geometric sum.
 @inline function _log_trunc_norm(μ::Float64, σ::Float64, lo, hi)
     σ > 0 || return 0.0
     zhi = isfinite(hi) ? cdf(Normal(), (hi - μ) / σ) : 1.0
     zlo = isfinite(lo) ? cdf(Normal(), (lo - μ) / σ) : 0.0
     Z = zhi - zlo
     Z > 0 ? log(Z) : -Inf
+end
+
+# A successful draw can be the first through eighth attempt. The remaining
+# mass is an explicit no-move rejection, not conditioning on eventual success:
+# q_8(v) = φ(v;μ,σ) Σ_{j=0}^7 (1-Z)^j, Z = Pr(lo <= Normal <= hi).
+# This finite geometric sum also avoids cancellation when Z is very small.
+@inline function _moms_log_retry_factor(μ::Float64, σ::Float64, lo, hi)
+    logZ = _log_trunc_norm(μ, σ, lo, hi)
+    logfail = log1p(-exp(logZ))
+    total = 1.0
+    for j in 1:7
+        total += exp(j * logfail)
+    end
+    return log(total)
 end
 
 """
@@ -206,10 +214,8 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
 
     # Propose new values via random walk around off-location, with up
     # to 8 retries if a draw lands outside prior bounds. The
-    # rejected-and-retried draws are not part of the M-H proposal —
-    # the recorded log_q corresponds only to the accepted (in-bounds)
-    # draw, which is the right density for the truncated proposal in
-    # the limit where retries succeed (high acceptance regime).
+    # returned density includes all possible successful attempt numbers;
+    # exhausting the eight attempts leaves an explicit rejection mass.
     proposed = similar(offs)
     log_q_propose = 0.0
     for i in eachindex(uf_idx)
@@ -225,8 +231,8 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
         end
         isnan(v) && return (theta, convert(T, -Inf))
         proposed[i] = v
-        log_q_propose += -0.5 * ((v - offs[i]) / scs[i])^2 - log(scs[i] * sqrt(2π)) -
-                         _log_trunc_norm(offs[i], scs[i], lo, hi)
+        log_q_propose += -0.5 * ((v - offs[i]) / scs[i])^2 - log(scs[i] * sqrt(2π)) +
+                         _moms_log_retry_factor(offs[i], scs[i], lo, hi)
     end
 
     if scratch !== nothing
@@ -289,14 +295,14 @@ function propose_planet_death(theta::Theta{T}, rng::AbstractRNG,
     uf_idx = strategy.slot_indices[k]
 
     # Compute the reverse-proposal density q(β_old | β_off) before resetting,
-    # including the bounds-truncation normalizer (MUST match the forward birth).
+    # including the finite retry factor (MUST match the forward birth).
     log_q_reverse = 0.0
     for i in eachindex(uf_idx)
         slot = layout.unfrozen_idx[uf_idx[i]]
         v = Float64(theta.values[slot])
         lo, hi = bounds(layout.unfrozen_priors[uf_idx[i]])
-        log_q_reverse += -0.5 * ((v - offs[i]) / scs[i])^2 - log(scs[i] * sqrt(2π)) -
-                         _log_trunc_norm(offs[i], scs[i], lo, hi)
+        log_q_reverse += -0.5 * ((v - offs[i]) / scs[i])^2 - log(scs[i] * sqrt(2π)) +
+                         _moms_log_retry_factor(offs[i], scs[i], lo, hi)
     end
 
     if scratch !== nothing

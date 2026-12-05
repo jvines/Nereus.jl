@@ -117,6 +117,8 @@ function run_job(cfg::AbstractDict)
 
         # --- Save outputs ----------------------------------------------
         chains = result.chains
+        star = _resolve_photometry_star(star, params, data;
+            specs=(_get(cfg, :data; default=Dict()),))
         # Re-chart every full-circle angle (Mo, Ω, λ; ω under :ew) before
         # anything reads a draw: seam into the emptiest arc of its posterior,
         # median inside the user's window. Without it a posterior centred on
@@ -128,6 +130,13 @@ function run_job(cfg::AbstractDict)
         # The window the engine SAMPLED in is kept for fit_health: a seam the
         # engine could not cross only shows in that chart.
         sampled_windows = circular_windows(params)
+        # An engine that wraps full-circle angles around the circle during the
+        # recorded run (pt_emcee's `circular_wrap`, src/samplers/circular_wrap.jl)
+        # crossed every seam it sampled in, so a pile-up there is not a
+        # truncation: those angles are checked in the reporting window, whose
+        # seam recenter_circular! put in the emptiest arc of the draws.
+        _wraps_circular(cfg) &&
+            (sampled_windows = _drop_wrapped_windows(sampled_windows, params))
         chains isa MCMCChains.Chains &&
             recenter_circular!(chains, params; transforms = (target.transform,))
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
@@ -135,6 +144,14 @@ function run_job(cfg::AbstractDict)
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
+        # the period mode each RV fold's band is made of (a multimodal period
+        # posterior: the line's mode only), for the text to report
+        try
+            fbm = _fold_mode_summary(chains, params, data)
+            isempty(fbm) || (summary["fold_band_mode"] = fbm)
+        catch err
+            @warn "fold_band_mode not computed" exception = err
+        end
         # figures manifest: scan the rendered plots/ tree → logical_name → path,
         # where logical_name is the path relative to plots/ without extension
         # (e.g. "models/RV_phasefold_K1", "transdim/occupancy",
@@ -201,6 +218,8 @@ function run_job(cfg::AbstractDict)
         end
         _postfit_stage!(pf, "summary")
         _populate_summary!(summary, result, params, chains)
+        params.config.dr4_transit_jitter &&
+            (summary["dr4_transit_jitter"] = _dr4_transit_jitter_summary(params, data; chains, result))
         isempty(data.transit_times) ||
             (summary["transit_times"] = _transit_times_summary(chains, params, data))
         slots = _ttv_slots_summary(cfg, chains, params, data)
@@ -228,6 +247,9 @@ function run_job(cfg::AbstractDict)
                               n_walkers = _ensemble_n_walkers(cfg, params),
                               result = result, _star_science_kwargs(star)...)
         for (k, v) in sci; k == "status" || (summary[k] = v); end
+        if haskey(sci["run_info"], "photometry")
+            get!(summary, "star", Dict{String,Any}())["photometry"] = sci["run_info"]["photometry"]
+        end
         # The planet-count block, one convergence verdict, evidence reliability.
         _finalize_run_reporting!(summary, chains, params, result; cfg,
                                  engine = _job_sampler_name(cfg),
@@ -302,6 +324,23 @@ const _COUPLED_ENGINES = union(Set(keys(_WALKER_ENSEMBLES)), Set(("pa", "smc")))
 
 _is_coupled_population(cfg) = _job_sampler_name(cfg) in _COUPLED_ENGINES
 
+# Whether the job's engine runs the circular wrap (pt_emcee, `circular_wrap` > 0,
+# on by default; src/samplers/circular_wrap.jl).
+function _wraps_circular(cfg)
+    _job_sampler_name(cfg) == "pt_emcee" || return false
+    s = _get(cfg, :sampler; default = Dict())
+    kw = s isa AbstractDict ? _get(s, :kwargs; default = Dict()) : nothing
+    p = kw === nothing ? 0.1 : _get(kw, :circular_wrap; default = 0.1)
+    return Float64(p) > 0
+end
+
+# `sampled_windows` without the angles the circular wrap acts on.
+function _drop_wrapped_windows(windows, params::Params)
+    windows === nothing && return nothing
+    names = Set(params.layout.unfrozen_names[d] for d in circular_wraps(params))
+    return Dict(k => v for (k, v) in windows if !(String(k) in names))
+end
+
 # Effective walker count for the active-conditional convergence gate and the
 # per-walker trace plots: the sampler's own max(n_walkers, 2·n_dim + 2), rounded
 # up to even where the sampler does so. `nothing` for an engine that is not a
@@ -324,7 +363,7 @@ end
 
 # Schema-known string sets. Kept inline (no dependency on later constants)
 # so the validator can run before the rest of the module is fully built.
-const _KNOWN_PLANET_MODES   = ("RV_ONLY", "PM_ONLY", "RVPM", "RVAS",
+const _KNOWN_PLANET_MODES   = ("RV_ONLY", "PM_ONLY", "RVPM", "RVAS", "AS_ONLY",
                                 "RVPMAS", "RVPM_RM", "RVPMAS_RM",
                                 "RVPM_TTV", "RVPMAS_TTV",
                                 "RVPM_RM_TTV", "PM_TTV",
@@ -368,10 +407,15 @@ const _SAMPLERS_REQUIRE_TD  = Set(("transdim_pt_emcee", "rjmcmc", "moms",
 const _KNOWN_BIRTH_STRATEGIES = ("PriorBirth", "InformedBirth",
                                   "JointInformedBirth", "DonorBirth",
                                   "MoMSBirth")
+# Plot names that no longer exist, with what replaces them: a config asking for
+# one fails validation with this message rather than as an unknown name.
+const _REMOVED_PLOTS = Dict(
+    "rv_astrom_phasefold" => "use rv_phasefold (RV_phasefold_K*), astrometry_model " *
+        "(astrometry_model_K*) and rv_phasefold_astrom_sky (rv_phasefold_astrom_sky_K*)")
 const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
                                 "rv_activity_corr",
                                 "pm_timeseries", "pm_phasefold",
-                                "rv_astrom_phasefold", "orbit_skyplane",
+                                "orbit_skyplane",
                                 "iad_residuals", "epoch_astrometry_orbit",
                                 "astrometry_model", "rv_phasefold_astrom_sky",
                                 "hgca_pm_residuals",
@@ -461,6 +505,8 @@ function _validate_config(cfg::AbstractDict)
     # ---- model ----
     if _has(cfg, :model)
         mdl = _get(cfg, :model)
+        _get(mdl, :dr4_transit_jitter; default = false) isa Bool ||
+            push!(errs, "model.dr4_transit_jitter must be true or false")
         # An obliquity model is one planet by construction; its block states
         # everything else.
         if _has(mdl, :obliquity)
@@ -561,6 +607,22 @@ function _validate_config(cfg::AbstractDict)
         end
     end
 
+    # ---- model.companion_light ----
+    if _has(cfg, :model) && _has(_get(cfg, :model), :companion_light) &&
+       _has(_get(cfg, :model), :planet_modes)
+        mdl_cl = _get(cfg, :model)
+        modes_cl = [get(_PLANET_MODES, String(m), nothing)
+                    for m in _get(mdl_cl, :planet_modes)]
+        if all(!isnothing, modes_cl)
+            try
+                resolve_companion_light(_get(mdl_cl, :companion_light), modes_cl)
+            catch err
+                err isa Union{ArgumentError, KeyError, MethodError} || rethrow()
+                push!(errs, "model.companion_light: " * sprint(showerror, err))
+            end
+        end
+    end
+
     # ---- noise_models ----
     if _has(cfg, :noise_models)
         for (i, nm) in enumerate(_get(cfg, :noise_models))
@@ -621,6 +683,13 @@ function _validate_config(cfg::AbstractDict)
     if _has(cfg, :transdim) && _get(cfg, :transdim) !== false
         td = _get(cfg, :transdim)
         _has(td, :max_kplanet) || push!(errs, "missing `transdim.max_kplanet`")
+        if _has(td, :offset_shift) && !(_get(td, :offset_shift) isa Bool)
+            push!(errs, "transdim.offset_shift must be a bool")
+        end
+        if _has(td, :informed_weight) &&
+           !_valid_informed_weight(_get(td, :informed_weight))
+            push!(errs, "transdim.informed_weight must be a number in [0, 1]")
+        end
         if _has(td, :birth_strategies)
             for s in _get(td, :birth_strategies)
                 String(s) in _KNOWN_BIRTH_STRATEGIES || push!(errs,
@@ -643,6 +712,10 @@ function _validate_config(cfg::AbstractDict)
         out = _get(cfg, :output)
         if _has(out, :plots)
             for p in _get(out, :plots)
+                if String(p) in keys(_REMOVED_PLOTS)
+                    push!(errs, "output.plot=`$p` was removed: " * _REMOVED_PLOTS[String(p)])
+                    continue
+                end
                 String(p) in _KNOWN_PLOTS || push!(errs,
                     "unknown output.plot=`$p` (known: $(join(_KNOWN_PLOTS, ", ")))")
             end
@@ -1322,6 +1395,7 @@ function _parse_iad_block(block)
             ref_params     = _has(vals, :ref_params) ?
                              [Tuple(Float64.(_get(vals, :ref_params)))] : nothing,
             abscissa_kind  = Symbol(_get(vals, :abscissa_kind; default = "absolute")),
+            dr4            = _get(vals, :dr4; default = false),
         )
     else
         error("iad block needs `hip_id` (Hipparcos auto-fetch), " *
@@ -1610,10 +1684,7 @@ end
 
 function _parse_relastrom_block(block)
     if _has(block, :csv)
-        # `load_relastrom` was never defined — this branch was an
-        # UndefVarError for every config that used it. The real loader is
-        # the orvara-format reader.
-        return load_orvara_relast(String(_get(block, :csv)))
+        return _load_relastrom_file(String(_get(block, :csv)))
     elseif _has(block, :values)
         vals = _get(block, :values)
         return RelAstromData(;
@@ -1625,6 +1696,7 @@ function _parse_relastrom_block(block)
             corr        = _has(vals, :corr) ? Float64.(_get(vals, :corr)) : nothing,
             planet_idx  = Int.(_get(vals, :planet_idx; default = ones(Int,
                                                                        length(_get(vals, :t))))),
+            instrument  = _get(vals, :instrument; default = nothing),
         )
     else
         error("relastrom block needs `csv` or `values`")
@@ -1662,6 +1734,10 @@ function _build_star(s)
         T_eff = _get(s, :T_eff; default = nothing),
         J_mag = _get(s, :J_mag; default = nothing),
         K_mag = _get(s, :K_mag; default = nothing),
+        photometry_offline = Bool(_get(s, :photometry_offline; default = _gaia_offline_default())),
+        hip_id = _get(s, :hip_id; default = _get(s, :hip; default = nothing)),
+        ra_deg = _get(s, :ra_deg; default = _get(s, :ra; default = nothing)),
+        dec_deg = _get(s, :dec_deg; default = _get(s, :dec; default = nothing)),
         Ab    = Float64(_get(s, :Ab; default = 0.3)),
         sigma_M_s   = sig(:sigma_M_s),
         sigma_R_s   = sig(:sigma_R_s),
@@ -1682,6 +1758,18 @@ function _build_star(s)
             n === nothing ? nothing : String(n)
         end,
     )
+end
+
+# Resolve ahead of both the legacy derived summary and the science tables so
+# a failed lookup produces only one warning for the whole result.
+function _resolve_photometry_star(star, params, data; specs=())
+    (star.T_eff === nothing || star.R_s === nothing ||
+     !any(has_geometry, params.layout.planet_blocks)) && return star
+    p = _resolve_metric_photometry(star.J_mag, star.K_mag;
+        gaia_id=star.gaia_id, name=star.name, hip_id=star.hip_id,
+        ra_deg=star.ra_deg, dec_deg=star.dec_deg, data, specs,
+        offline=star.photometry_offline)
+    return merge(star, (; J_mag=p.J_mag, K_mag=p.K_mag, photometry=p.provenance))
 end
 
 # The Gaia DR3 parallax a fit asked for through `star.gaia_id` / `star.name`, or
@@ -1708,6 +1796,10 @@ function _star_science_kwargs(star)
     f(x) = x === nothing ? nothing : Float64(x)
     return (; M_s = f(star.M_s), R_s = f(star.R_s), T_eff = f(star.T_eff),
               J_mag = f(star.J_mag), K_mag = f(star.K_mag), Ab = star.Ab,
+              gaia_id = star.gaia_id, name = star.name, hip_id = star.hip_id,
+              ra_deg = star.ra_deg, dec_deg = star.dec_deg,
+              photometry_offline = star.photometry_offline,
+              photometry_provenance = get(star, :photometry, nothing),
               sigma_M_s = star.sigma_M_s, sigma_R_s = star.sigma_R_s,
               sigma_T_eff = star.sigma_T_eff,
               distance_pc = star.distance_pc, trend_sep_arcsec = star.trend_sep_arcsec,
@@ -1724,7 +1816,7 @@ const _GEOM_PARAM = Dict("b_rr" => :b_rr, "b_r" => :b_r)
 const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman)
 const _PLANET_MODES = Dict(
     "RV_ONLY" => RV_ONLY, "PM_ONLY" => PM_ONLY,
-    "RVPM" => RVPM, "RVAS" => RVAS, "RVPMAS" => RVPMAS,
+    "RVPM" => RVPM, "RVAS" => RVAS, "AS_ONLY" => AS_ONLY, "RVPMAS" => RVPMAS,
     "RVPM_RM" => RVPM_RM, "RVPMAS_RM" => RVPMAS_RM,
     "RVPM_TTV" => RVPM_TTV, "RVPMAS_TTV" => RVPMAS_TTV,
     "RVPM_RM_TTV" => RVPM_RM_TTV, "PM_TTV" => PM_TTV,
@@ -1749,6 +1841,7 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
     modes_str = String.(_get(mdl, :planet_modes;
                               default = fill("RV_ONLY", max_k)))
     pm = PlanetDataSources[_PLANET_MODES[m] for m in modes_str]
+    require_as_only_data(pm, data)
 
     par = _get(mdl, :parametrization; default = Dict())
     # `time`, when absent, is ParametrizationConfig's default `:auto`, as in
@@ -1833,6 +1926,7 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
         :stability       => _STAB[String(_get(mdl, :stability;
                                                 default = "none"))],
         :noise_models    => noise_models,
+        :dr4_transit_jitter => _get(mdl, :dr4_transit_jitter; default = false),
     )
     isempty(priors) || (p_kw[:priors] = priors)
     star.M_s !== nothing && (p_kw[:M_s] = Float64(star.M_s))
@@ -1875,6 +1969,12 @@ function _build_model(cfg, data, star, inst_names_rv, inst_names_pm,
 
     (menu !== nothing || td_noise) && (p_kw[:transdim_noise] = true)
 
+    # Light of a single-lined astrometric companion in the photocentre
+    # (`CompanionLight`): "ms" (default), "dark", a per-planet list, or
+    # {"k1": "dark" | {"beta": 0.02} | {"dG": 4.3} | {"beta": "free"} | ...}.
+    cl_cfg = _get(mdl, :companion_light; default = nothing)
+    cl_cfg === nothing || (p_kw[:companion_light] = cl_cfg)
+
     params = Params(; p_kw...)
     require_a_Rs_source(params, data)
     require_iad_determined(params, data)
@@ -1900,6 +2000,7 @@ const _PRIOR_TYPES = Dict{Symbol, Any}(
     :truncnorm      => _truncnorm_from_args,
     :loguniform     => LogUniformPrior,
     :modjeffreys    => ModJeffreysPrior,
+    :halfcauchy     => HalfCauchyPrior,
     :fixed          => FixedPrior,
     :sine           => SinePrior,
     :beta           => BetaPrior,
@@ -2261,6 +2362,9 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         return sample_pt_emcee(target, data; kw...)
     elseif name == "transdim_pt_emcee"
         td === nothing && error("transdim_pt_emcee requires `transdim` block")
+        kw[:offset_shift] = (td_block !== nothing && td_block !== false &&
+                            _has(td_block, :offset_shift)) ?
+            _transdim_offset_shift(td_block) : get(kw, :offset_shift, true)
         return sample_transdim_pt_emcee(target, data; td = td, kw...)
     elseif name == "pt"
         # `pt_warm` used to be a second engine here; it is now
@@ -2528,6 +2632,17 @@ function _job_transdim_noise(cfg)
     return tog isa AbstractVector && !isempty(tog)
 end
 
+# Shared by job validation and the direct builder; JSON booleans are not weights.
+_valid_informed_weight(w) =
+    w isa Real && !(w isa Bool) && isfinite(w) && 0 <= w <= 1
+
+function _transdim_offset_shift(td_cfg)
+    flag = td_cfg === nothing || td_cfg === false ? true :
+        _get(td_cfg, :offset_shift; default = true)
+    flag isa Bool || throw(ArgumentError("transdim.offset_shift must be a bool"))
+    return flag
+end
+
 """
     _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                     noise_models_cfg = nothing) -> TransDimConfig
@@ -2547,12 +2662,30 @@ The trans-dim block of a job config. Its noise menu comes from one of:
 given: switchable models with switching off is never what a config means.
 With `noise_models` given, co-activity the likelihood cannot score is refused
 (`validate_noise_coactivity`).
+
+Without `birth_strategies`, planet proposals mix `PriorBirth` with RV-only
+`InformedBirth` in equal shares. `informed_weight` sets the latter's share
+(a number in [0, 1], default 0.5) only when `birth_strategies` is absent.
+An explicit strategy list and its `birth_weights` are used as given;
+`JointInformedBirth` must be listed to use photometric BLS proposals.
+The sampler's `informed_birth_fraction` kwarg overrides the informed share.
+`offset_shift` is a boolean (default true), forwarded to `transdim_pt_emcee`
+to preserve the weighted RV means during planet births and deaths.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                          noise_models_cfg = nothing)
-    bstr = String.(_get(td_cfg, :birth_strategies; default = ["PriorBirth"]))
+    _transdim_offset_shift(td_cfg)
+    informed_weight = _has(td_cfg, :informed_weight) ?
+        _get(td_cfg, :informed_weight) : 0.5
+    _valid_informed_weight(informed_weight) || throw(ArgumentError(
+        "transdim.informed_weight must be a number in [0, 1]"))
+    explicit_births = _has(td_cfg, :birth_strategies)
+    bstr = String.(_get(td_cfg, :birth_strategies;
+                       default = ["PriorBirth", "InformedBirth"]))
     strategies = [_BIRTH_TYPES[s]() for s in bstr]
-    weights    = Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies))))
+    weights = explicit_births ?
+        Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies)))) :
+        Float64[1 - informed_weight, informed_weight]
     # With a `noise_menu` block, the toggleable set + exclusion groups come from
     # the SERVER-BUILT menu (same NoiseModel objects as params.config.noise_models
     # — identity matters downstream). A config that sets both is contradictory:
@@ -2730,7 +2863,6 @@ function _auto_plot_kinds(chains, params, data; result = nothing)
     data.hgca     !== nothing && push!(kinds, "hgca_pm_residuals")
     data.g23h     !== nothing && push!(kinds, "g23h_residuals")
     data.gost     !== nothing && push!(kinds, "pm_anomaly")
-    (n_rv(data) > 0 && has_astrometry(data)) && push!(kinds, "rv_astrom_phasefold")
     (n_rv(data) > 0 && data.iad !== nothing) && push!(kinds, "rv_phasefold_astrom_sky")
     n_phot(data) > 0 && append!(kinds, ["ttv_oc", "transit_overlay"])
     isempty(data.transit_times) || push!(kinds, "ttv_oc")
@@ -2807,15 +2939,19 @@ function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
     ASTROMETRY_NAMES[] = Dict{String,String}(String(k) => String(v) for (k, v) in
                                              _get(out_cfg, :astrometry_names; default = Dict()))
     haskey(plot_kwargs, :save_pdf) || (plot_kwargs[:save_pdf] = save_pdf_global)
-    # Display binning is OFF by default: every plot draws the data it fitted.
-    # `output.bin_plots = true` turns it on for every figure that can bin (RV and
-    # transit phase folds, the astrometry sky plots); `output.bin_target` (points
-    # per phase bin) and `output.bin_gap` (astrometry normal-point gap, days)
-    # size the bins. A per-plot `plot_kwargs` entry still wins.
+    # Gaia RVS markers translucent (error bars at half) only when asked for
+    (!haskey(plot_kwargs, :gaia_rv_alpha) && _has(out_cfg, :gaia_rv_alpha)) &&
+        (plot_kwargs[:gaia_rv_alpha] = _get(out_cfg, :gaia_rv_alpha))
+    # Display binning of the phase folds is OFF by default: every plot draws the
+    # data it fitted. `output.bin_plots = true` turns it on for the RV and transit
+    # phase folds; `output.bin_target` (points per phase bin) sizes the bins. The
+    # epoch-astrometry figures always draw one line per Gaia FoV transit and per
+    # Hipparcos orbit (`IAD_NORMAL_POINT_GAP`); `output.bin_gap` (days) sets that
+    # gap, 0 draws every abscissa. A per-plot `plot_kwargs` entry still wins.
+    (!haskey(plot_kwargs, :normal_point_gap) && _has(out_cfg, :bin_gap)) &&
+        (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap)))
     if Bool(_get(out_cfg, :bin_plots; default = false))
         haskey(plot_kwargs, :bin) || (plot_kwargs[:bin] = true)
-        haskey(plot_kwargs, :normal_point_gap) ||
-            (plot_kwargs[:normal_point_gap] = Float64(_get(out_cfg, :bin_gap; default = 0.01)))
         bt = _get(out_cfg, :bin_target; default = nothing)
         (bt === nothing || haskey(plot_kwargs, :bin_target)) || (plot_kwargs[:bin_target] = Int(bt))
     end
@@ -3019,6 +3155,7 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
         n_rv(data) > 0 || return nothing
         return _per_planet("rv_phasefold", "models/RV_phasefold_K*.png", out_dir,
                            params.config.max_kplanet) do k
+            has_rv(params.config.planet_modes[k]) || return nothing
             plot_rv_phasefold(chains, params, data; planet = k, output = out_dir,
                 _kw_for(plot_rv_phasefold, kw; except = (:output, :filename, :planet))...)
         end
@@ -3040,13 +3177,6 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             has_pm(params.config.planet_modes[k]) || return nothing
             plot_pm_phasefold(chains, params, data; planet = k, output = out_dir,
                 _kw_for(plot_pm_phasefold, kw; except = (:output, :filename, :planet))...)
-        end
-    elseif name == "rv_astrom_phasefold"
-        (n_rv(data) > 0 && has_astrometry(data)) || return nothing
-        return _per_planet("rv_astrom_phasefold", "models/rv_astrom_phasefold_K*.png", out_dir,
-                           params.config.max_kplanet) do k
-            plot_rv_astrom_phasefold(chains, params, data; planet_idx = k, output = out_dir,
-                _kw_for(plot_rv_astrom_phasefold, kw; except = (:output, :filename, :planet_idx))...)
         end
     elseif name == "orbit_skyplane"
         # The orbit is traced from the CHAINS -- _theta_from_chain_row ->
@@ -3096,6 +3226,7 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
         (n_rv(data) > 0 && data.iad !== nothing) || return nothing
         return _per_planet(name, "models/rv_phasefold_astrom_sky_K*.png", out_dir,
                            params.config.max_kplanet) do k
+            has_rv(params.config.planet_modes[k]) || return nothing
             plot_rv_phasefold_astrom_sky(chains, params, data; planet_idx = k,
                 output = out_dir,
                 _kw_for(plot_rv_phasefold_astrom_sky, kw; except = (:output, :filename, :planet_idx))...)
@@ -3273,6 +3404,8 @@ function _dispatch_plot(name, chains, params, data, out_dir, kw; n_walkers=nothi
             end
         end
         return produced
+    elseif name in keys(_REMOVED_PLOTS)
+        throw(ArgumentError("plot `$name` was removed: " * _REMOVED_PLOTS[name]))
     else
         @warn "Unknown plot kind: $name"
         return nothing
@@ -3326,15 +3459,39 @@ function _write_ppc_summary!(summary::Dict, out_dir::AbstractString, s::Abstract
     return
 end
 
-# χ²/N of the intermediate astrometry, over all of it and per IAD instrument:
-# χ²_min/N of `iad_log_likelihood`, through the residuals and at the draw the
-# `iad_residuals` panel uses (`_iad_oc` at the max-lp draw of the best-fit
-# cluster), so the number matches the one printed on that figure. The RV and
-# photometry χ² beside it are of the PPC's median model; an astrometric orbit
-# is read at max lp instead because its per-parameter median sits off the
-# ridge (Gaia-4: 1.45 against 1.38). An instrument is labelled by its jitter
-# name when it has one, else `IAD` (one instrument) or `IAD<index>`. `nothing`
-# without IAD.
+# Noise-model metadata and fitted values for summary.json, including models
+# with no white-jitter name. Posterior values use the residual plot's draw.
+function _dr4_transit_jitter_summary(params::Params, data::Data;
+                                     chains = nothing, theta = nothing, result = nothing)
+    if theta === nothing && chains !== nothing
+        theta = _theta_best_lp(chains, params; active_idx = _top_lp_draw_pool(chains))
+    elseif theta === nothing && result !== nothing && hasproperty(result, :x_map)
+        theta = Theta(params)
+        set_unfrozen!(theta, result.x_map)
+    end
+    datasets = Dict{String, Any}[]
+    iad = data.iad
+    slots = params.layout.systemic.dr4_transit_jitter
+    if iad !== nothing
+        groups = _iad_fov_transits(iad)
+        for (m, idx) in enumerate(slots)
+            idx == 0 && continue
+            pr = params.config.priors[params.layout.names[idx]]
+            push!(datasets, Dict{String, Any}(
+                "instrument_index" => m, "parameter" => params.layout.names[idx],
+                "unit" => "mas", "n_abscissae" => count(==(m), iad.inst),
+                "n_transits" => count(g -> iad.inst[first(g)] == m, groups),
+                "prior_scale_mas" => pr.dist isa HalfCauchy ? pr.dist.scale : nothing,
+                "sigma_transit_mas" => theta === nothing ? nothing : Float64(dr4_transit_jitter(theta, m))))
+        end
+    end
+    return Dict{String, Any}("enabled" => params.config.dr4_transit_jitter,
+                             "datasets" => datasets)
+end
+
+# χ²_min/N of the intermediate astrometry, total and per instrument, at the
+# max-lp draw used by the residual plot. RV and photometry use their PPC's
+# median model. `nothing` without IAD; names follow _iad_chi2_per_inst.
 function _iad_fit_summary(chains, params::Params, data::Data; bf_cutoff::Real = 10.0)
     data.iad === nothing && return nothing
     try
@@ -3610,8 +3767,7 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
         Bool(explicit) || return
     end
 
-    n_rv(data) > 0 || return                          # only RV makes sense here
-    "P_k1" in params.layout.unfrozen_names || return  # need an RV-planet column
+    (n_rv(data) > 0 || has_astrometry(data)) || return
 
     n_bins = Int(_get(out_cfg, :detection_limits_n_bins; default = 30))
     confidence = Float64(_get(out_cfg, :detection_limits_confidence;
@@ -3664,6 +3820,12 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
         plot_detection_limits(res; filename = fig_path, save_pdf = save_pdf)
         plots = get(summary, "plots", String[])
         push!(plots, fig_path)
+        if res.M_limit_95 !== nothing
+            mass_path = joinpath(out_dir, "detection_limits_mass.png")
+            plot_detection_limits(res; quantity = :mass, filename = mass_path,
+                                  save_pdf = save_pdf)
+            push!(plots, mass_path)
+        end
         summary["plots"] = plots
 
         # Write the per-bin arrays to a NetCDF sidecar — `summary.json`
@@ -3681,7 +3843,19 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
             "prior_P_hi"    => res.prior_P_hi,
             "n_bins"        => length(res.P_centers),
             "arrays_path"   => "detection_limits.nc",
+            "min_samples_per_bin" => res.min_samples_per_bin,
+            "K_quantity" => _detection_K_quantity(res),
+            "K_is_implied" => res.K_is_implied,
         )
+        if res.M_limit_95 !== nothing
+            dl_summary = summary["detection_limits"]
+            dl_summary["mass_units"] = "M_jup"
+            dl_summary["mass_quantity"] = "true companion mass"
+            dl_summary["mass_confidences"] = [0.95, 0.997]
+            dl_summary["mass_plot_path"] = "detection_limits_mass.png"
+            occupied = filter(>(0), res.n_mass_in_bin)
+            dl_summary["min_mass_bin_occupancy"] = isempty(occupied) ? 0 : minimum(occupied)
+        end
     catch err
         @warn "Detection limits failed (continuing)" exception = (err, catch_backtrace())
         summary["detection_limits"] = Dict("status" => "failed",
@@ -3823,55 +3997,13 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # independent.
         is_ensemble = _is_coupled_population(cfg)
 
-        # Trans-dim: a planet's or noise model's parameters are posterior draws
-        # only where that component is active; elsewhere the column holds a
-        # parked value. Every check is run on the active draws only (`active`),
-        # and a component active in under TRANSDIM_ASSESS_MIN_OCCUPANCY (5%) of
-        # draws is not assessed (src/reporting.jl says why).
-        # Measured: on the HD 18599 artifact every railed parameter belonged
-        # to a never-active noise model (one with a median of -5.09 against a
-        # lower bound of 0.1); on an easy 12.3 d RV target with max 2 planets,
-        # slot 2 (active in 0.2% of draws) failed R-hat at 1.56 on a posterior
-        # that found the planet in every draw.
-        # And assess planets, not slots: with exchangeable slots the same planet
-        # sits in slot 1 for some walkers and slot 2 for others, and a slot
-        # column then mixes components (see `_canonical_slot_columns`). Measured
-        # on the easy 12.3 d target, max 2 planets: slot 2 failed R-hat at 1.11
-        # on a posterior with the planet in >95% of draws.
-        canon = _canonical_slot_columns(chains, names(chains, :parameters), params,
-                                        size(chains, 1) * size(chains, 3))
-        if !isempty(canon)
-            arr = Array(chains.value.data)            # (iter, var, chain)
-            vars = names(chains)
-            for (j, v) in enumerate(vars)
-                haskey(canon, v) || continue
-                arr[:, j, :] .= reshape(canon[v][1], size(arr, 1), size(arr, 3))
-            end
-            chains = MCMCChains.Chains(arr, vars)
-        end
-        active = Dict{Symbol, BitVector}()
-        skip = Set{Symbol}()
-        for nm in layout.unfrozen_names
-            mask = haskey(canon, Symbol(nm)) ? canon[Symbol(nm)][2] :
-                   sci_active_mask(chains, params, nm)
-            mask === nothing && continue
-            if count(mask) < TRANSDIM_ASSESS_MIN_OCCUPANCY * length(mask)
-                push!(skip, Symbol(nm))
-            elseif !all(mask)
-                active[Symbol(nm)] = BitVector(mask)
-            end
-        end
-        pnames = isempty(skip) ? nothing :
-                 [s for s in layout.unfrozen_names if Symbol(s) ∉ skip]
-        isempty(skip) || @info "fit_health: not assessing $(length(skip)) " *
-              "parameter(s) of components active in under " *
-              "$(round(Int, 100TRANSDIM_ASSESS_MIN_OCCUPANCY))% of draws " *
-              "(their columns are parked values, not posterior draws)"
+        chains, pnames, active = _fit_health_inputs(chains, params)
+        limits = _fit_health_limits(cfg)
 
         # Full-circle angles are relabelled into that window before the rail
         # check (src/circular.jl). A jitter can be zero: its lower bound is not
         # a rail (`jitter_names`).
-        report = assess_fit(chains; prior_bounds = prior_bounds,
+        report = assess_fit(chains; limits..., prior_bounds = prior_bounds,
                              ensemble = is_ensemble,
                              param_names = pnames,
                              circular = circular_names(params),
@@ -3917,7 +4049,7 @@ end
 # Summary writer
 # =====================================================================
 
-# Bridge sampling needs a Gaussian proposal on R^n, so it is skipped whenever
+# Bridge sampling fits its proposal on R^n, so it is skipped whenever
 # `target.transform === nothing` -- and run_job builds its target with
 # `unconstrained = false`, which means EVERY run_job fit silently fell through
 # to the tempered stack for its headline evidence. That is the one estimator
@@ -3951,7 +4083,9 @@ end
 function _augment_evidence!(summary, params, data, chains;
                             show_progress::Bool = false, timings = nothing,
                             laplace_check::Bool = true,
-                            laplace_switch_tol::Real = 50.0)
+                            laplace_switch_tol::Real = 50.0,
+                            bridge_n::Int = 20_000,
+                            bridge_proposal::Symbol = :student)
     try
         ev = get(summary, "evidence", nothing)
         ev isa AbstractDict || return
@@ -3977,7 +4111,8 @@ function _augment_evidence!(summary, params, data, chains;
             chk["note"] = _LAPLACE_LABEL
         end
         b = try
-            bridge_evidence(tgt, chains; n_proposal = 20_000, seed = 42,
+            bridge_evidence(tgt, chains; n_proposal = bridge_n,
+                            proposal = bridge_proposal, seed = 42,
                             show_progress = show_progress, timings = timings)
         catch err
             @debug "post-fit bridge failed" exception = err
@@ -3986,8 +4121,10 @@ function _augment_evidence!(summary, params, data, chains;
         why_bridge = "bridge sampling did not converge"
         sampler_bridge = get(ev, "bridge", nothing) isa Real
         if b !== nothing && b.converged && isfinite(b.log_z)
-            ev["bridge"] = Dict("log_z" => Float64(b.log_z), "se" => Float64(b.se),
-                                "overlap" => Float64(b.overlap))
+            ev["bridge"] = Dict{String,Any}("log_z" => Float64(b.log_z), "se" => Float64(b.se),
+                                "overlap" => Float64(b.overlap),
+                                "n_proposal" => bridge_n,
+                                "proposal" => String(b.proposal))
             # mode-Laplace beside the bridge that comes before it: its distance
             # (in `mode_laplace_check`), and a warning past the multimodal gap.
             # The sampler already compared its own bridge with Laplace and
@@ -4051,14 +4188,18 @@ end
 
 # The engine options `_augment_evidence!` applies Jose's rule with:
 # `laplace_switch_tol` as given, and `laplace_check` false for
-# `untemper_transit` with photometry, as pt_emcee sets it.
+# `untemper_transit` with photometry, as pt_emcee sets it, and the same bridge
+# budget and proposal as the sampler.
 function _postfit_rule_kw(opts, data)
     o = opts isa AbstractDict ? opts : Dict()
     untemper = _get(o, :untemper_transit; default = false) === true
     phot = hasproperty(data, :t_phot) && !isempty(data.t_phot)
     tol = _get(o, :laplace_switch_tol; default = 50.0)
+    bridge_n = _get(o, :bridge_n; default = 20_000)
+    bridge_proposal = Symbol(_get(o, :bridge_proposal; default = :student))
     return (; laplace_check = !(untemper && phot),
-              laplace_switch_tol = tol isa Real ? Float64(tol) : 50.0)
+              laplace_switch_tol = tol isa Real ? Float64(tol) : 50.0,
+              bridge_n, bridge_proposal)
 end
 
 # =====================================================================
@@ -4196,6 +4337,8 @@ end
 function _populate_summary!(summary, result, params, chains)
     summary["log_z"] = Float64(getfield(result, :log_evidence))
     summary["n_evals"] = Int(getfield(result, :n_evals))
+    hasproperty(result, :stray_resets) &&
+        (summary["stray_resets"] = result.stray_resets)
     # How the run ended: "steps", "converged", "interrupted", "requested",
     # "max_seconds" or "max_evals", with the step and the draws kept.
     _stop_to_summary!(summary, result)
@@ -4323,13 +4466,13 @@ end
 # client listing `summary["figures"]` never found them. They run after that walk
 # (the manifest is built first), so this adds them once they exist: only those
 # THIS job wrote (they are in `summary["plots"]`, pushed by the step that wrote
-# them), keyed by their basename without extension ("ppc", "detection_limits"),
+# them), keyed by their basename without extension ("ppc", "detection_limits", …),
 # with the .pdf beside each in `figures_pdf` when one was saved. The files stay
 # where they are, so the documented layout of JOB_CONFIG.md is unchanged.
 function _add_root_figures!(summary::AbstractDict, out_dir::AbstractString)
     listed = get(summary, "plots", nothing)
     listed isa AbstractVector || return summary
-    for name in ("ppc", "detection_limits")
+    for name in ("ppc", "detection_limits", "detection_limits_mass")
         png = joinpath(out_dir, name * ".png")
         (png in listed && isfile(png)) || continue
         figs = get!(() -> Dict{String, Any}(), summary, "figures")

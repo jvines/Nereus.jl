@@ -157,8 +157,20 @@ Uses numerically stable logistic: `1 / (1 + exp(-y))`.
 """
 function transform_inverse(y::AbstractVector, type_ids::Vector{Int},
                             lowers::Vector{Float64}, uppers::Vector{Float64})
+    return transform_inverse!(similar(y), y, type_ids, lowers, uppers)
+end
+
+"""
+    transform_inverse!(x, y, pt) -> x
+
+`transform_inverse` into a reusable buffer, with the same arithmetic.
+"""
+transform_inverse!(x::AbstractVector, y::AbstractVector, pt::PackedTransforms) =
+    transform_inverse!(x, y, pt.type_ids, pt.lowers, pt.uppers)
+
+function transform_inverse!(x::AbstractVector, y::AbstractVector, type_ids::Vector{Int},
+                             lowers::Vector{Float64}, uppers::Vector{Float64})
     n = length(y)
-    x = similar(y)
     @inbounds for i in 1:n
         tid = type_ids[i]
         if tid == TRANSFORM_IDENTITY

@@ -28,13 +28,23 @@ priors, stability, instruments, sharing, ...), all of the data, the two
 process-wide informed-birth switches, and the sampler `settings` passed as
 keywords. Priors and model are hashed separately only so a refusal can say which.
 A model that samples ρ_circ (`density_chart_key`) carries one more entry.
+Astrometric orbits not already domain-checked by RV data carry
+`astrom_bound_orbits`, so checkpoints with the earlier eccentricity support
+cannot restore cached likelihoods under the bound-orbit model.
 """
 function run_fingerprint(params::Params, data::Data; settings...)
+    astrom_domain = has_astrometry(data) &&
+        any(k -> has_AS(params.layout.planet_blocks[k]) &&
+                 (!has_rv(params.config.planet_modes[k]) || n_rv(data) == 0),
+            eachindex(params.layout.planet_blocks)) ?
+        (; astrom_bound_orbits = 1) : (;)
+    dr4_noise = params.config.dr4_transit_jitter ?
+        (; dr4_transit_instruments = data.iad === nothing ? Bool[] : copy(data.iad.dr4)) : (;)
     return (; names = copy(params.layout.unfrozen_names),
               priors = content_hash(params.config.priors),
               model = content_hash(params.config), data = content_hash(data),
               informed_birth = (GP_INFORMED_BIRTH[], AD_INFORMED_BIRTH[]),
-              density_chart_key(params)..., settings...)
+              density_chart_key(params)..., astrom_domain..., dr4_noise..., settings...)
 end
 
 """
@@ -106,10 +116,15 @@ end
 # same model). Anything else is hashed as usual.
 _hash_skip(x, f::Symbol) = false
 _hash_skip(x::ParamsConfig, f::Symbol) =
+    (f === :dr4_transit_jitter && !x.dr4_transit_jitter) ||
     (f === :obliquity && is_default_obliquity(x.obliquity)) ||
     (f === :tt_jitter && isempty(x.tt_jitter)) ||
     (f === :ttv_epochs && isempty(x.ttv_epochs)) ||
-    (f === :phot_trend_orders && isempty(x.phot_trend_orders))
+    (f === :phot_trend_orders && isempty(x.phot_trend_orders)) ||
+    # Every companion dark is the model before `companion_light` existed. A
+    # single-lined astrometric slot defaults to `:ms`, which IS a different
+    # model for a stellar companion, so its old checkpoints are refused.
+    (f === :companion_light && all(c -> c.mode === :dark, x.companion_light))
 # `density` is carried by the fingerprint's own entry (`density_chart_key`),
 # present only where the reparametrization is active: a model it leaves alone
 # is the model it was, under either value.
@@ -123,6 +138,10 @@ _hash_skip(x::Data, f::Symbol) = (f === :hip_scans && x.hip_scans === nothing) |
                                  (f === :transit_times && isempty(x.transit_times)) ||
                                  (f === :ccf && isempty(x.ccf)) ||
                                  f === :t_phot_sorted
+_hash_skip(x::RelAstromData, f::Symbol) = f === :instrument && all(isempty, x.instrument)
+# Provenance changes the likelihood only with the opt-in model. In that case
+# run_fingerprint carries it explicitly; otherwise old data hashes are retained.
+_hash_skip(x::IADData, f::Symbol) = f === :dr4
 # CCF options added after 0.9.6, at the values that reproduce its model: no γ
 # trend (and then no use for its reference time), independent widths and
 # pixels.
@@ -146,13 +165,29 @@ the last complete checkpoint in place.
 """
 function write_checkpoint(path::AbstractString, sampler::AbstractString,
                           fingerprint::NamedTuple, state::NamedTuple)
-    mkpath(dirname(abspath(path)))
-    tmp = string(path, ".tmp")
-    open(tmp, "w") do io
+    dest = abspath(path)
+    mkpath(dirname(dest))
+    # Unique and on the same filesystem as the destination. In particular,
+    # never use mv(...; force=true): it removes the destination before rename,
+    # leaving a kill window in which the previous checkpoint no longer exists.
+    tmp, io = mktemp(dirname(dest); cleanup = false)
+    try
         serialize(io, (format = _CHECKPOINT_FORMAT, sampler = String(sampler),
                        fingerprint = fingerprint, state = state))
+        flush(io)
+        close(io)
+        if Sys.isunix()
+            # POSIX rename replaces an existing file atomically. No unlink or
+            # copy fallback: a failed rename must leave the old file intact.
+            Base.systemerror("checkpoint rename", ccall(:rename, Cint,
+                (Cstring, Cstring), tmp, dest) != 0)
+        else
+            Base.Filesystem.rename(tmp, dest)
+        end
+    finally
+        isopen(io) && close(io)
+        ispath(tmp) && rm(tmp)  # only this write's private temporary file
     end
-    mv(tmp, path; force = true)
     return path
 end
 
@@ -174,8 +209,14 @@ function read_checkpoint(path::AbstractString, sampler::AbstractString,
     ck.sampler == sampler || throw(ArgumentError(
         "$path was written by $(ck.sampler), not $sampler"))
     saved = ck.fingerprint
+    # Missing stray_* fields describe the sampler before resets existed.
+    # They match disabled resets regardless of their unused tuning settings;
+    # fields recorded by both runs must still match exactly.
+    resets_disabled = get(fingerprint, :stray_reset, false) === false
     diffs = String[string(k) for k in union(keys(fingerprint), keys(saved))
-                   if !isequal(get(fingerprint, k, missing), get(saved, k, missing))]
+                   if !(resets_disabled && !haskey(saved, k) &&
+                        startswith(string(k), "stray_")) &&
+                      !isequal(get(fingerprint, k, missing), get(saved, k, missing))]
     if "density" in diffs
         haskey(fingerprint, :density) && throw(ArgumentError(
             "$path was written before this model sampled the circular-equivalent " *

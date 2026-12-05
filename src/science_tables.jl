@@ -46,6 +46,8 @@ const _SCI_UNITS = Dict{String, Tuple{String, Bool}}(
     "inc" => ("deg", true),       "i" => ("deg", true),
     "plx" => ("mas", false),      # parallax, sampled directly in astrometry
     "M_sec" => ("M_sun", false),  # companion mass, sampled in astrometry
+    # light of a single-lined companion when sampled (`CompanionLight`)
+    "beta_G" => ("", false),      "dG" => ("mag", false),
     # The fitted stellar density is SAMPLED IN SOLAR UNITS, ρ★/ρ☉ = (M/M☉)/(R/R☉)³
     # (`rho_s_to_a_Rs`), and was labelled g/cm3: a 0.532 ρ☉ star (0.750 g/cm³)
     # was published as 0.532 g/cm³, 29% low. No conversion here, because the
@@ -110,7 +112,7 @@ const _SCI_SYSTEM_UNITS = Dict{String, Tuple{String, Bool}}(
 # names carry a tag after the prefix. First match wins.
 const _SCI_PREFIX_UNITS = (
     # astrometric jitters, mas
-    ("sigma_as_", "mas"), ("sigma_iad_", "mas"),
+    ("sigma_as_", "mas"), ("sigma_iad_", "mas"), ("sigma_dr4_transit", "mas"),
     # CCF line components (src/ccf_data.jl): centres, amplitudes and widths on
     # the km/s velocity grid; trend γ̇·(t − t_ref) + ½γ̈·(t − t_ref)², t in days;
     # depths, continua, per-epoch scales and jitters in units of the normalised
@@ -226,6 +228,31 @@ end
 """Whether `name` has an explicit unit rule (dimensionless counts as one)."""
 sci_unit_known(name::AbstractString, params::Params) =
     _sci_unit_lookup(name, params) !== nothing
+
+# Keep the sampled/output key K_k<n>; only its interpretation changes when
+# absolute astrometry supplies the mass scale and no RV signal is emitted.
+function is_implied_K(name::AbstractString, params::Params)
+    m = match(r"^K_k(\d+)$", name)
+    m === nothing && return false
+    k = parse(Int, m.captures[1])
+    return 1 <= k <= length(params.config.planet_modes) &&
+           params.config.planet_modes[k] == AS_ONLY
+end
+
+_param_display_name(name, params::Params) =
+    is_implied_K(String(name), params) ? "$name (implied K)" : String(name)
+
+_implied_K_label!(entry, name, params) =
+    (is_implied_K(name, params) && (entry["label"] = "implied K"); entry)
+
+function _implied_K_notes!(entries, conditioning)
+    implied = [name for (name, d) in entries if get(d, "label", nothing) == "implied K"]
+    isempty(implied) || (conditioning["implied_rv_amplitudes"] = implied;
+        conditioning["implied_rv_note"] =
+            "AS_ONLY K is implied by the astrometric orbit and mass; " *
+            "this companion contributes zero RV and no transit signal")
+    return nothing
+end
 
 """
     chain_param_unit(name, params) -> Union{String, Nothing}
@@ -368,6 +395,7 @@ function science_fitted(chains, params::Params)
         e = sci_param_entry(chains, params, name)
         e === nothing && continue
         d = sci_entry_dict(e)
+        _implied_K_label!(d, name, params)
         # Flag params whose 3σ CI rails against a prior bound. A full-circle
         # angle has no bound to rail against -- its window is a chart whose seam
         # was moved off the posterior -- so it is never flagged. Every other
@@ -417,6 +445,7 @@ function science_fitted(chains, params::Params)
     end
     _spin_sense_notes!(entries, conditioning, params,
                        name -> name == "i_star" || startswith(name, "lambda_k"))
+    _implied_K_notes!(entries, conditioning)
     return entries, conditioning
 end
 
@@ -450,13 +479,15 @@ const _DERIVED_UNITS = Dict{String, String}(
     "P_days" => "d",        "K" => "m/s",
     "a_mas" => "mas",       "alpha_star_uas" => "μas",
     "alpha_rel" => "mas",   "alpha_star" => "mas",
+    # luminous single-lined companion: light fraction and ΔG in G, photocentre orbit
+    "beta_G" => "",         "dG" => "mag",        "alpha_phot" => "mas",
     "a_star_sini" => "AU",  "alpha_star_sini" => "mas",
     # transit-geometry observables (see compute_derived)
     "T14" => "hr",          "T23" => "hr",
     "depth_ppm" => "ppm",   "rho_star_transit" => "g/cm3",
     "grazing_frac" => "",
-    # companion argument of periastron, sky separation and position angle
-    "omega_p_deg" => "deg", "sep_mas" => "mas", "pa_deg" => "deg",
+    # companion sky separation
+    "sep_mas" => "mas",
     # system rows (no planet suffix): RV-trend bounds, stellar M and log g
     "trend_P_min" => "d",   "trend_K_min" => "m/s",
     "trend_Msini_min" => "M_jup", "trend_Mc_min_torres" => "M_jup",
@@ -511,6 +542,9 @@ estimates are available, a CONSERVATIVE fractional error is assumed
 function science_derived(chains, params::Params;
                           M_s=nothing, R_s=nothing, T_eff=nothing,
                           J_mag=nothing, K_mag=nothing, Ab=0.0,
+                          gaia_id=nothing, name=nothing, hip_id=nothing,
+                          ra_deg=nothing, dec_deg=nothing, photometry_offline=_gaia_offline_default(),
+                          photometry_provenance=nothing,
                           sigma_M_s=nothing, sigma_R_s=nothing, sigma_T_eff=nothing,
                           ms_frac=0.10, rs_frac=0.05, teff_abs=150.0,
                           seed::Int=20260620, t_ref=nothing, data=nothing,
@@ -545,14 +579,28 @@ function science_derived(chains, params::Params;
 
     entries = Vector{Pair{String, Dict{String, Any}}}()
     rho_first = nothing        # first transiting planet's rho_star_transit
+    photometry = photometry_provenance
     # One planet slot at a time, in slot order: compute_derived holds some 25
     # vectors the length of the chain per slot, dropped once summarised.
     for kk in 1:cfg.max_kplanet
         kk in live || continue
         for dp in compute_derived(chains, params;
                                   M_s=ms_v, R_s=rs_v, T_eff=tf_v,
-                                  J_mag=J_mag, K_mag=K_mag, Ab=Ab, planets = kk:kk,
+                                  Ab=Ab, planets = kk:kk,
                                   t_ref = t_ref, separation_epoch = separation_epoch)
+            # Resolve once, only when a radius and the stellar quantities
+            # make spectroscopy metrics possible. Streaming planets must not
+            # repeat a failed request or its warning.
+            if rs_v !== nothing && tf_v !== nothing && haskey(dp.values, "radius_jup") &&
+               haskey(dp.values, "a_Rs")
+                if photometry === nothing
+                    p = _resolve_metric_photometry(J_mag, K_mag;
+                                                   gaia_id, name, hip_id, ra_deg, dec_deg, data,
+                                                   offline=photometry_offline)
+                    J_mag, K_mag, photometry = p.J_mag, p.K_mag, p.provenance
+                end
+                _spectroscopy_metrics!(dp.values, rs_v, tf_v, J_mag, K_mag)
+            end
             rho_first === nothing && (rho_first = _first_rho_transit([dp]))
             k = parse(Int, split(dp.name, "_")[end])     # "planet_1" → 1
             k in live || continue
@@ -573,7 +621,8 @@ function science_derived(chains, params::Params;
                 e = (stats=ParamStats!(s), unit=unit,
                      occupancy = mask === nothing ? 1.0 : mean(mask),
                      n_used = mask === nothing ? length(samp) : count(mask))
-                push!(entries, "$(key)_k$k" => sci_entry_dict(e))
+                row_name = "$(key)_k$k"
+                push!(entries, row_name => _implied_K_label!(sci_entry_dict(e), row_name, params))
             end
         end
     end
@@ -595,12 +644,14 @@ function science_derived(chains, params::Params;
                                      "stellar" => stellar,
         "note" => "derived per-draw with stellar (M★/R★/T_eff) uncertainty " *
                   "propagated; conditioned on planet active")
+    photometry === nothing || (conditioning["photometry"] = photometry)
     # ψ is folded to the axis angle by compute_derived; i★ and λ (and |λ|,
     # which the flip sends to 180° - |λ|) are the sampler's representative.
     _spin_sense_notes!(entries, conditioning, params,
                        k -> any(p -> startswith(k, p),
                                 ("psi_deg_k", "i_star_deg_k", "lambda_deg_k",
                                  "lambda_abs_deg_k")))
+    _implied_K_notes!(entries, conditioning)
     return entries, conditioning
 end
 
@@ -649,8 +700,11 @@ end
 # =====================================================================
 const _SCI_COLS = ("parameter", "value", "err_lo", "err_hi", "ci3_lo", "ci3_hi",
                    "unit", "occupancy")
-_sci_row(name, v) = (name, v["value"], v["err_lo"], v["err_hi"],
-                     v["ci3"][1], v["ci3"][2], v["unit"], v["occupancy"])
+function _sci_row(name, v; label = false)
+    row = (name, v["value"], v["err_lo"], v["err_hi"],
+           v["ci3"][1], v["ci3"][2], v["unit"], v["occupancy"])
+    return label ? (row..., get(v, "label", "")) : row
+end
 
 # Display rounding: 2 sig figs on the smaller error, value matched (human formats).
 function _fmt3(value, lo, hi)
@@ -697,8 +751,8 @@ function _texsym(name::AbstractString)
     m = match(r"^(.*)_k(\d+)$", s)
     if m !== nothing
         base, k = m.captures[1], m.captures[2]
-        sym = Dict("P"=>"P", "K"=>"K", "ecc"=>"e", "omega_deg"=>"\\omega", "omega_p_deg"=>"\\omega_p",
-                   "sep_mas"=>"\\rho", "pa_deg"=>"\\mathrm{PA}",
+        sym = Dict("P"=>"P", "K"=>"K", "ecc"=>"e", "omega_deg"=>"\\omega",
+                   "sep_mas"=>"\\rho",
                    "Mo"=>"M_0", "phic"=>"\\phi_c", "Tp"=>"T_p", "Tc"=>"T_c", "sesinw"=>"\\sqrt{e}\\sin\\omega",
                    "secosw"=>"\\sqrt{e}\\cos\\omega", "msini_earth"=>"M\\sin i",
                    "msini_jup"=>"M\\sin i", "mass_jup"=>"M_p", "mass_earth"=>"M_p",
@@ -711,9 +765,11 @@ function _texsym(name::AbstractString)
                    "K_A"=>"K_{\\rm A}", "K_B"=>"K_{\\rm B}",
                    "rr"=>"R_p/R_\\star", "radius_jup"=>"R_p", "radius_earth"=>"R_p",
                    "density_gcc"=>"\\rho_p", "Teq"=>"T_{\\rm eq}",
+                   "TSM"=>"\\mathrm{TSM}", "ESM"=>"\\mathrm{ESM}",
                    "S_earth"=>"S", "S_Wm2"=>"S", "P_yr"=>"P", "P_days"=>"P",
                    "a_mas"=>"a", "alpha_star_uas"=>"\\alpha_\\star",
                    "alpha_rel"=>"\\alpha_{\\rm rel}", "alpha_star"=>"\\alpha_\\star",
+                   "beta_G"=>"\\beta_G", "dG"=>"\\Delta G", "alpha_phot"=>"\\alpha_{\\rm phot}",
                    "a_star_sini"=>"a_\\star\\sin i", "alpha_star_sini"=>"\\alpha_\\star\\sin i",
                    "rho_circ"=>"\\rho_{\\rm circ}", "eta"=>"\\eta",
                    "Tsec"=>"T_{\\rm sec}", "g_p"=>"g_p", "mass_ratio"=>"M_p/M_\\star",
@@ -774,6 +830,7 @@ const _UNIT_FORMS = Dict{String, Tuple{String, String}}(
     "g/cm3" => ("g\\,cm\$^{-3}\$", "\\mathrm{g\\,cm^{-3}}"),
     "deg" => ("deg", "\\mathrm{deg}"), "rad" => ("rad", "\\mathrm{rad}"),
     "mas" => ("mas", "\\mathrm{mas}"), "μas" => ("\$\\mu\$as", "\\mu\\mathrm{as}"),
+    "mag" => ("mag", "\\mathrm{mag}"),
     "AU" => ("AU", "\\mathrm{AU}"), "d" => ("d", "\\mathrm{d}"),
     "hr" => ("hr", "\\mathrm{hr}"), "yr" => ("yr", "\\mathrm{yr}"), "dex" => ("dex", "\\mathrm{dex}"),
     "K" => ("K", "\\mathrm{K}"), "BJD" => ("BJD", "\\mathrm{BJD}"),
@@ -783,10 +840,12 @@ _texunit(u) = (f = get(_UNIT_FORMS, String(u), nothing);
                f === nothing ? _texesc(u) : f[1])
 
 function _write_csv(path, entries; delim=",")
+    label = any(haskey(v, "label") for (_, v) in entries)
+    cols = label ? (_SCI_COLS..., "label") : _SCI_COLS
     open(path, "w") do io
-        println(io, join(_SCI_COLS, delim))
+        println(io, join(cols, delim))
         for (k, v) in entries
-            println(io, join(_sci_row(k, v), delim))
+            println(io, join(_sci_row(k, v; label), delim))
         end
     end
 end
@@ -795,12 +854,15 @@ end
 # table meta carries the conditioning. Units live in a per-row `unit` column
 # because each parameter has its own unit (ECSV column-units can't vary by row).
 function _write_ecsv(path, entries, meta)
+    label = any(haskey(v, "label") for (_, v) in entries)
+    cols = label ? (_SCI_COLS..., "label") : _SCI_COLS
+    types = ("string","float64","float64","float64","float64","float64","string","float64")
+    label && (types = (types..., "string"))
     open(path, "w") do io
         println(io, "# %ECSV 1.0")
         println(io, "# ---")
         println(io, "# datatype:")
-        for (c, dt) in zip(_SCI_COLS,
-                ("string","float64","float64","float64","float64","float64","string","float64"))
+        for (c, dt) in zip(cols, types)
             println(io, "# - {name: $c, datatype: $dt}")
         end
         # only scalar/string/vector meta in the ECSV YAML line — nested Dicts
@@ -810,10 +872,11 @@ function _write_ecsv(path, entries, meta)
                       if !(v isa AbstractDict)], ", ")
         println(io, "# meta: {", mline, "}")
         println(io, "# schema: astropy-2.0")
-        println(io, join(_SCI_COLS, " "))
+        println(io, join(cols, " "))
         for (k, v) in entries
-            r = _sci_row(k, v)
-            cells = [i == 7 && r[i] == "" ? "\"\"" : string(r[i]) for i in 1:length(r)]
+            r = _sci_row(k, v; label)
+            cells = [types[i] == "string" && (isempty(r[i]) || occursin(' ', r[i])) ?
+                     "\"$(r[i])\"" : string(r[i]) for i in 1:length(r)]
             println(io, join(cells, " "))
         end
     end
@@ -837,7 +900,8 @@ function _write_dat(path, entries, title; note = nothing)
             vs, lo, hi = _fmt3(v["value"], v["err_lo"], v["err_hi"])
             rail = (get(v, "railed", false) ? "  railed" : "") *
                    (haskey(v, "spin_sense_note") ? "  *" : "") *
-                   (haskey(v, "epoch") ? "  epoch $(v["epoch"])" : "")
+                   (haskey(v, "epoch") ? "  epoch $(v["epoch"])" : "") *
+                   (haskey(v, "label") ? "  $(v["label"])" : "")
             @printf(io, "%-24s %16s %14s %16s %-8s %8.3f%s\n",
                     k, vs, "-"*lo, "+"*hi, v["unit"], v["occupancy"], rail)
         end
@@ -867,6 +931,7 @@ function _write_tex(path, entries, caption; note = nothing)
             any_spin && haskey(v, "spin_sense_note") &&
                 (dag *= "\\textsuperscript{\$\\ddagger\$}")
             ep = haskey(v, "epoch") ? " (epoch $(v["epoch"]))" : ""
+            haskey(v, "label") && (ep *= " ($(v["label"]))")
             println(io, _texsym(k), ep, " & ",
                     "\$$(vs)^{+$(hi)}_{-$(lo)}\$", dag, " & ", _texunit(v["unit"]), " \\\\")
         end
@@ -975,6 +1040,10 @@ function _prior_block(params::Params)
         d = Dict{String, Any}(
             "type" => string(nameof(typeof(pr))),
             "lower" => lo, "upper" => hi)
+        if pr.dist isa HalfCauchy
+            d["type"] = "HalfCauchyPrior"
+            d["scale"] = pr.dist.scale
+        end
         # ρ_circ / η: the box the sampler moves in; their prior is the one on ρ★
         # and the e-coordinates, carried through the change of variables.
         is_density_reparam_name(name) && (d["carried"] = true)
@@ -985,6 +1054,17 @@ function _prior_block(params::Params)
         out[name] = d
     end
     return out
+end
+
+function _relastrom_provenance(rel::Union{Nothing, RelAstromData})
+    (rel === nothing || all(isempty, rel.instrument)) && return nothing
+    nper = Dict{String, Int}()
+    for name in rel.instrument
+        nper[name] = get(nper, name, 0) + 1
+    end
+    return Dict("n_obs" => n_relast(rel),
+                "baseline_days" => maximum(rel.t) - minimum(rel.t),
+                "n_per_instrument" => nper)
 end
 
 function _provenance(data::Data, params::Params)
@@ -1001,6 +1081,8 @@ function _provenance(data::Data, params::Params)
         prov["phot"] = Dict("n_obs" => length(data.t_phot),
             "baseline_days" => maximum(data.t_phot) - minimum(data.t_phot))
     end
+    relastrom = _relastrom_provenance(data.relastrom)
+    relastrom === nothing || (prov["relastrom"] = relastrom)
     return prov
 end
 
@@ -1022,12 +1104,17 @@ function science_summary(out_dir::AbstractString, chains, params::Params, data::
                           result=nothing, formats=(:json, :csv, :ecsv, :dat, :tex),
                           M_s=nothing, R_s=nothing, T_eff=nothing,
                           J_mag=nothing, K_mag=nothing, Ab=0.0,
+                          gaia_id=nothing, name=nothing, hip_id=nothing,
+                          ra_deg=nothing, dec_deg=nothing, photometry_offline=_gaia_offline_default(),
+                          photometry_provenance=nothing,
                           sigma_M_s=nothing, sigma_R_s=nothing, sigma_T_eff=nothing,
                           distance_pc=nothing, trend_sep_arcsec=nothing,
                           separation_epoch=nothing)
     fit_e, fit_c = science_fitted(chains, params)
     der_e, der_c = science_derived(chains, params; M_s=M_s, R_s=R_s, T_eff=T_eff,
                                     J_mag=J_mag, K_mag=K_mag, Ab=Ab,
+                                    gaia_id, name, hip_id, ra_deg, dec_deg,
+                                    photometry_offline, photometry_provenance,
                                     sigma_M_s=sigma_M_s, sigma_R_s=sigma_R_s,
                                     sigma_T_eff=sigma_T_eff, t_ref=data.t_ref, data=data,
                                     distance_pc=distance_pc,
@@ -1060,6 +1147,7 @@ function science_summary(out_dir::AbstractString, chains, params::Params, data::
         "priors" => _prior_block(params),
         "data_provenance" => _provenance(data, params),
         "stellar" => der_c["stellar"])
+    haskey(der_c, "photometry") && (run_info["photometry"] = der_c["photometry"])
     if result !== nothing
         run_info["log_evidence"] = hasfield(typeof(result), :log_evidence) ?
             Float64(getfield(result, :log_evidence)) : nothing

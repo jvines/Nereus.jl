@@ -7,19 +7,22 @@ using PairPlots: pairplot       # pull the entry-point into local scope
 
 """
     plot_trace(chains, params;
-                output=nothing, fmt=:png, figsize=FIG_TRACE, max_points=1500)
+                output=nothing, fmt=:png, save_pdf=false,
+                figsize=FIG_TRACE, max_points=1500)
 
 MCMC trace plots for all unfrozen parameters.
 One figure per parameter with chain value vs iteration; returns them by name.
+In a batch render (`run_job`), saved figures are released immediately and the
+returned dictionary is empty; direct calls keep usable figures.
 
 Every line is thinned to at most `max_points` points: every k-th iteration,
 plotted at its true iteration number. 1500 is about one per pixel across the
-1200-pixel figure, as in `plot_traces_grouped`. A figure of several walkers is
-rasterized, so a `save_pdf` copy does not carry every walker as vector paths.
-Unthinned, a pt_emcee run of 100 walkers x 30000 steps drew 3M vertices per
-figure: the NGTS-33 global fit died partway through its trace set, and a
-7-parameter synthetic chain of that shape took 23.9 s and 2.2 GB (4.4 s and
-0.9 GB thinned).
+1200-pixel figure, as in `plot_traces_grouped`. Every walker is kept, in one
+line object with NaN separators and the same opacity and width per walker.
+Multi-walker lines are rasterized together at 2 pixels per unit for vector
+exports: one axis-sized bitmap per figure, rather than one per walker. PNG
+output draws the same lines directly. The plotted data are bounded by
+`max_points` per walker, independent of the chain's iteration count.
 """
 function plot_trace(chains, params;
                      output::Union{Nothing, String}=nothing,
@@ -38,20 +41,27 @@ function plot_trace(chains, params;
             samp_arr = _iter_chain_view(chains, sym)   # (n_iter, n_chain), in place
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1];
-                        xlabel="Iteration", ylabel=name)
-            # Multi-chain: plot each chain as a separate thin line so the
-            # eye can spot stuck walkers / mode-hopping; every walker is kept,
-            # each thinned, and the lines are drawn as one bitmap. Single-chain
-            # (or flat) case: one solid line, thinned the same way, so the trace
-            # shows the macro trajectory rather than a black blob.
+                        xlabel="Iteration", ylabel=_param_display_name(name, params))
+            # Multi-chain: separate thin lines so the eye can spot stuck
+            # walkers / mode-hopping, in ONE plot object. CairoMakie's vector
+            # exporter allocates an axis-sized raster per rasterized object;
+            # separate lines! calls would allocate one bitmap per walker.
+            # NaNs keep walkers disconnected (and separately stroked).
+            # Single-chain (or flat) case: one solid line, thinned the same way,
+            # so the trace shows the macro trajectory rather than a black blob.
             if ndims(samp_arr) == 2 && size(samp_arr, 2) > 1
                 n_iter, n_chain = size(samp_arr)
                 xs = 1:cld(n_iter, max_points):n_iter
                 α = clamp(0.9 / sqrt(n_chain), 0.15, 0.85)
+                points = Makie.Point2d[]
+                sizehint!(points, n_chain * (length(xs) + 1) - 1)
                 for c in 1:n_chain
-                    lines!(ax, xs, samp_arr[xs, c];
-                            color=(:black, α), linewidth=0.6, rasterize=2)
+                    c > 1 && push!(points, Makie.Point2d(NaN, NaN))
+                    for i in xs
+                        push!(points, Makie.Point2d(i, samp_arr[i, c]))
+                    end
                 end
+                lines!(ax, points; color=(:black, α), linewidth=0.6, rasterize=2)
             else
                 samp = vec(samp_arr)
                 xs = 1:cld(length(samp), max_points):length(samp)
@@ -105,7 +115,7 @@ function plot_histograms(chains, params;
                 continue
             end
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=name, ylabel="Density")
+            ax = Axis(fig[1, 1]; xlabel=_param_display_name(name, params), ylabel="Density")
 
             hist!(ax, samp; bins=n_bins, normalization=:pdf,
                    color=(NEREUS_COLORS.hist_face, HIST_ALPHA),
@@ -148,7 +158,16 @@ end
 # vanished: a dim core over what looked like empty space. Non-finite
 # log-posteriors are left out; a parameter whose draws do not vary has no width
 # to bin, so it stays a column of points.
-function _lnp_density!(ax, x::AbstractVector, y::AbstractVector)
+function _lnp_density!(ax, x::AbstractVector, y::AbstractVector; cbar = nothing)
+    p = _lnp_density_plot!(ax, x, y)
+    # The hexbin's colour scale, on the right: draws per hexagon, log10, `cool`.
+    # A scatter (one value on an axis) has none.
+    (cbar !== nothing && p isa Hexbin) &&
+        Colorbar(cbar, p; label = "Draws per bin")   # log10, from the hexbin
+    return p
+end
+
+function _lnp_density_plot!(ax, x::AbstractVector, y::AbstractVector)
     ok = isfinite.(x) .& isfinite.(y)
     x, y = x[ok], y[ok]
     isempty(x) && return nothing
@@ -210,8 +229,8 @@ function plot_posteriors(chains, params;
 
             # Full posterior
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=name, ylabel="Posterior")
-            _lnp_density!(ax, samp, lp)
+            ax = Axis(fig[1, 1]; xlabel=_param_display_name(name, params), ylabel="Posterior")
+            _lnp_density!(ax, samp, lp; cbar = fig[1, 2])
             _keep_fig!(figs, name, fig)
             if output !== nothing
                 mkpath(joinpath(output, "posteriors"))
@@ -223,8 +242,8 @@ function plot_posteriors(chains, params;
             cherry_mask = (lp_max .- lp) .< 2 * log(150)
             if count(cherry_mask) > 10
                 fig2 = Figure(; size=figsize)
-                ax2 = Axis(fig2[1, 1]; xlabel=name, ylabel="Posterior")
-                _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask])
+                ax2 = Axis(fig2[1, 1]; xlabel=_param_display_name(name, params), ylabel="Posterior")
+                _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask]; cbar = fig2[1, 2])
                 if output !== nothing
                     _save_plot(joinpath(output, "posteriors",
                                 "inference_$name.$fmt"), fig2;

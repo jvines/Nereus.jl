@@ -256,7 +256,9 @@ end
         pr = p.config.priors
         @test bounds(pr["matern_rho_tomo_A"]) == (0.05 / 24, 12.0 / 24)
         @test bounds(pr["matern_sigma_tomo_A"])[2] == 1.0
-        @test bounds(pr["tomo_jit_A"]) == (1e-6, 1.0)
+        @test bounds(pr["tomo_jit_A"]) == (0.0, 1.0)
+        @test pr["tomo_jit_A"].dist isa Nereus.HalfCauchy
+        @test pr["tomo_jit_A"].dist.scale == 1e-3
         @test bounds(pr["tomo_ell_v_A"]) == (1.0, 60.0)
         # a :tomo model naming a map that does not exist is an error, not white
         @test_throws ArgumentError obliquity_params(d, String[]; P = OS_P, Tc = OS_TC0,
@@ -320,15 +322,18 @@ end
                                 rv_err = ones(3)), stability = :none)
         @test _hash_skip(p0.config, :obliquity)
         @test _hash_skip(p0.config.parametrization, :sample_a_Rs)
+        @test _hash_skip(p0.config, :companion_light)
+        @test _hash_skip(p0.config, :dr4_transit_jitter)
         # ... so the hash of a default model is the one computed before they
         # existed: the same fold over every OTHER field. The fields added since
         # (transit-time jitter, listed TTV epochs, per-instrument photometric
-        # trend orders) are left out at their
-        # defaults the same way.
+        # trend orders, the dark-companion light model, and DR4 transit jitter)
+        # are left out at their defaults the same way.
         legacy = let x = p0.config, seen = IdDict{Any,Nothing}()
             h = hash(string(nameof(typeof(x))), zero(UInt))
             for f in fieldnames(typeof(x))
-                f in (:obliquity, :tt_jitter, :ttv_epochs, :phot_trend_orders) && continue
+                f in (:obliquity, :tt_jitter, :ttv_epochs, :phot_trend_orders,
+                      :companion_light, :dr4_transit_jitter) && continue
                 h = Nereus._content_hash(getfield(x, f), hash(f, h), seen)
             end
             h

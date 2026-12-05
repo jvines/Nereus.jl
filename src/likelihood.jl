@@ -189,7 +189,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data) where {T}
     p_idx = planet_indices(theta)
     n_rv_planets = 0
     for k in p_idx
-        if has_K(theta.params.layout.planet_blocks[k])
+        if has_rv(theta.params.config.planet_modes[k])
             n_rv_planets += 1
         end
     end
@@ -205,7 +205,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data) where {T}
     j = 0
     for k in p_idx
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         j += 1
         Ps[j]  = planet_P(theta, k)
         if block isa SB2Block
@@ -324,7 +324,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data, ws) where {T}
     p_idx = planet_indices(theta)
     n_rv_planets = 0
     for k in p_idx
-        if has_K(theta.params.layout.planet_blocks[k])
+        if has_rv(theta.params.config.planet_modes[k])
             n_rv_planets += 1
         end
     end
@@ -340,7 +340,7 @@ function _rv_ll_no_noise(theta::Theta{T}, data::Data, ws) where {T}
     j = 0
     for k in p_idx
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         j += 1
         Ps[j]  = planet_P(theta, k)
         if block isa SB2Block
@@ -478,7 +478,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
     p_idx = planet_indices(theta)
     n_rv_planets = 0
     for k in p_idx
-        has_K(theta.params.layout.planet_blocks[k]) && (n_rv_planets += 1)
+        has_rv(theta.params.config.planet_modes[k]) && (n_rv_planets += 1)
     end
 
     Ps  = ws.planet_Ps
@@ -492,7 +492,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
     j = 0
     for k in p_idx
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         j += 1
         Ps[j] = planet_P(theta, k)
         if block isa SB2Block
@@ -611,11 +611,11 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
     # short-period planet born after longer ones (WASP-47 e after b+d:
     # every birth was -Inf regardless of fit; Np=4 pinned at 0.00).
     p_idx = planet_indices(theta)
-    # `n_rv_buf` counts every has_K block — it matches the length of the
+    # `n_rv_buf` counts every RV-emitting block — it matches the length of the
     # decode buffers filled by the core (SB2 binary INCLUDED). `n_planet_gate`
     # counts real planets only (SB2 excluded) and drives the planet-only
     # hard priors below.
-    n_rv_buf = count(k -> has_K(theta.params.layout.planet_blocks[k]), p_idx)
+    n_rv_buf = count(k -> has_rv(theta.params.config.planet_modes[k]), p_idx)
     n_planet_gate = count(k -> _is_ordered_planet(theta.params.layout.planet_blocks[k]), p_idx)
     if theta.td === nothing
         if n_planet_gate >= 2
@@ -644,8 +644,10 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
     # --- Stability hard prior (workspace-aware) ----------------------
     stab = theta.params.config.stability
     if n_planet_gate >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
-        if n_planet_gate == n_rv_buf
-            # Fast path (no SB2): the pre-filled buffers are all planets.
+        if n_planet_gate == n_rv_buf &&
+           all(k -> has_rv(theta.params.config.planet_modes[k]), p_idx)
+            # Fast path: the pre-filled buffers are all planets, with no
+            # AS_ONLY companion omitted from the RV decode.
             Ps_v  = @view ws.planet_Ps[1:n_rv_buf]
             Ks_v  = @view ws.planet_Ks[1:n_rv_buf]
             es_v  = @view ws.planet_es[1:n_rv_buf]
@@ -657,9 +659,8 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
                 return convert(T, -Inf)
             end
         else
-            # SB2 present: the buffers interleave the binary (with K_A in
-            # the K slot) among the planets — filter it out into fresh
-            # arrays. Rare path (stability + SB2), small alloc is fine.
+            # SB2 or AS_ONLY present: the RV buffers are not the planet-only
+            # stability inputs. Decode all real planets, including AS_ONLY.
             Ps_s = [planet_P(theta, k) for k in p_idx if _is_ordered_planet(theta.params.layout.planet_blocks[k])]
             Ks_s = [planet_K(theta, k) for k in p_idx if _is_ordered_planet(theta.params.layout.planet_blocks[k])]
             es_s = T[]
@@ -728,7 +729,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
     p_idx = planet_indices(theta)
     n_rv_planets = 0
     for k in p_idx
-        has_K(theta.params.layout.planet_blocks[k]) && (n_rv_planets += 1)
+        has_rv(theta.params.config.planet_modes[k]) && (n_rv_planets += 1)
     end
 
     Ps  = Vector{T}(undef, n_rv_planets)
@@ -742,7 +743,7 @@ function _rv_ll_with_noise(theta::Theta{T}, data::Data,
     j = 0
     for k in p_idx
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         j += 1
         Ps[j] = planet_P(theta, k)
         if block isa SB2Block
@@ -1838,7 +1839,7 @@ function rv_predictions(theta::Theta{T}, data::Data) where {T}
     p_idx = planet_indices(theta)
     n_rv_planets = 0
     for k in p_idx
-        if has_K(theta.params.layout.planet_blocks[k])
+        if has_rv(theta.params.config.planet_modes[k])
             n_rv_planets += 1
         end
     end
@@ -1854,7 +1855,7 @@ function rv_predictions(theta::Theta{T}, data::Data) where {T}
     j = 0
     for k in p_idx
         block = theta.params.layout.planet_blocks[k]
-        has_K(block) || continue
+        has_rv(theta.params.config.planet_modes[k]) || continue
         j += 1
         Ps[j]  = planet_P(theta, k)
         if block isa SB2Block

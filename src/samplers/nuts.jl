@@ -51,7 +51,8 @@ Draw a random initial position (in bounded space) that gives a finite
 log-posterior. Uses rejection sampling to avoid unphysical regions.
 """
 function _draw_from_prior(target::NereusTarget, rng::AbstractRNG;
-                           max_attempts::Int=1000, allow_nonfinite::Bool=false)
+                           max_attempts::Int=1000, allow_nonfinite::Bool=false,
+                           transit_jitter_start::Bool=false)
     params = target.params
     layout = params.layout
     n = length(layout.unfrozen_idx)
@@ -89,6 +90,13 @@ function _draw_from_prior(target::NereusTarget, rng::AbstractRNG;
             ps = layout.unfrozen_priors[i]
             u = rand(rng)
             val = quantile(ps, u)
+            # Seed a new transit-noise axis near its half-Cauchy scale. A
+            # small spread keeps an ensemble's affine span full-dimensional.
+            # Use the existing uniform draw so disabled models retain their RNG stream.
+            if transit_jitter_start && startswith(layout.unfrozen_names[i], "sigma_dr4_transit") && ps.dist isa HalfCauchy
+                lo, hi = bounds(ps)
+                val = clamp(ps.dist.scale * exp(0.1 * (2u - 1)), lo, hi)
+            end
             if !isfinite(val)
                 lo, hi = bounds(ps)
                 val = if isfinite(lo) && isfinite(hi)
@@ -413,7 +421,7 @@ size / tree depth are attached to `chains.info` (see
   or passed generator; the unseeded default stream is not part of it, so an
   unseeded run can still be continued.
 """
-function sample_nuts(
+@checkpoint_signals function sample_nuts(
     target::NereusTarget;
     n_samples::Int = 1000,
     n_warmup::Int = 1000,
@@ -583,7 +591,7 @@ function sample_nuts(
             show_progress = progress && (c == 1)
             tasks[c] = Threads.@spawn run_chain(c, chain_rng, show_progress)
         end
-        res = [fetch(t) for t in tasks]
+        res = _checkpoint_fetch(tasks)
     end
     any(isnothing, res) && throw(_NutsStopped())
     n_chains == 1 && return res[1]
@@ -1204,11 +1212,14 @@ function _nuts_loop!(rng::AbstractRNG, h, κ, adaptor, z,
 
         # ---- Checkpoint: every `checkpoint_interval` s, on the last
         # iteration, and before the test hook's stop (src/checkpoint.jl) ---
-        if ckw !== nothing && (i == n_total || i == stop ||
+        signal_stop = _checkpoint_stop_requested(ckw, i, nothing, c; hook_context = cs)
+        if ckw !== nothing && (signal_stop || i == n_total || i == stop ||
                                time() - last_ck >= ckw.interval)
             _nuts_snapshot!(ckw, c, i, z, h.metric, κ, adaptor, rng, draws, stats, cs)
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, i, pb)
         i == stop && return false
     end
     return true

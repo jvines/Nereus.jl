@@ -489,30 +489,35 @@ end
 
 """
     _tight_ylims!(ax, vals; pad_frac=0.10, symmetric=false,
-                   q_lo=0.02, q_hi=0.98)
+                   q_lo=0.02, q_hi=0.98,
+                   errs=zeros(length(vals)), extra=Float64[])
 
 Tight y-limits using percentile-based clipping. We use 2-98% by
 default rather than 0.5-99.5% so single-instrument outliers (FEROS at
 the right edge of HD 18599 was the motivating case) don't blow up the
 panel. `symmetric=true` produces ±m*(1+pad) limits — for residual
-panels.
+panels. Data panels include `errs` in their quantile bounds and the full
+range of reference curves in `extra` before padding.
 """
 function _tight_ylims!(ax, vals::AbstractVector{<:Real};
                          pad_frac::Float64 = 0.10,
                          symmetric::Bool = false,
                          q_lo::Float64 = 0.02,
-                         q_hi::Float64 = 0.98)
+                         q_hi::Float64 = 0.98,
+                         errs::AbstractVector{<:Real} = zeros(length(vals)),
+                         extra::AbstractVector{<:Real} = Float64[])
     finite = filter(isfinite, vals)
-    isempty(finite) && return
-    lo = quantile(finite, q_lo)
-    hi = quantile(finite, q_hi)
+    isempty(finite) && return _data_model_ylims!(ax, Float64[]; extra, pad_frac)
     if symmetric
+        lo = quantile(finite, q_lo)
+        hi = quantile(finite, q_hi)
         m = max(abs(lo), abs(hi))
         m > 0 || return
         ylims!(ax, -m * (1 + pad_frac), m * (1 + pad_frac))
     else
-        span = hi - lo
-        span > 0 || return
-        ylims!(ax, lo - pad_frac * span, hi + pad_frac * span)
+        e = [isfinite(x) ? abs(Float64(x)) : 0.0 for x in errs]
+        lo = quantile(filter(isfinite, vals .- e), q_lo)
+        hi = quantile(filter(isfinite, vals .+ e), q_hi)
+        _data_model_ylims!(ax, [lo, hi]; extra, pad_frac)
     end
 end

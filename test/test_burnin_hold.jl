@@ -181,11 +181,12 @@ _col(r, nm) = vec(r.chains[Symbol(nm)].data)
         h = Nereus._burnin_hold(p, nothing, 0.5, 100)
         j = only(h.dims)
         ps = p.layout.unfrozen_priors[j]
-        knee = Nereus.log_scale_shift(ps)
+        @test ps.dist isa Nereus.HalfCauchy
+        @test Nereus.log_scale_shift(ps) === nothing
         @test Nereus._burnin_hold_logπ(h, p) == logpdf(ps, 0.0)
         @test Nereus._burnin_hold_logπ(h, p; flat_shift = [Nereus.log_scale_shift(q)
                                        for q in p.layout.unfrozen_priors]) ==
-              logpdf(ps, 0.0) + log(knee)
+              logpdf(ps, 0.0)
     end
 
     @testset "the hold ends once the held fit stops climbing" begin
@@ -212,15 +213,15 @@ _col(r, nm) = vec(r.chains[Symbol(nm)].data)
         p = tg.params
         names = p.layout.unfrozen_names
         j = findfirst(==("sigma_iad_G"), names)
-        knee = Nereus.log_scale_shift(p.layout.unfrozen_priors[j])
+        @test Nereus.log_scale_shift(p.layout.unfrozen_priors[j]) === nothing
 
         full = run(120)
         path = joinpath(mktempdir(), "pt_emcee_state.jls")
         run(20; checkpoint = path)                    # inside the hold (30 steps)
         ck = _ckstate(path)
-        @test all(==(log(knee)), ck.state[:, :, j])  # the walkers' flat-scale value
+        @test all(==(0.0), ck.state[:, :, j])  # the walkers' flat-scale value
         # Each walker's cached log L is the likelihood with the jitter at 0
-        # exactly, not at exp(log(knee)) - knee: evaluated as the sampler does.
+        # exactly, evaluated as the sampler does.
         th = Theta{Float64}(p)
         ws = Nereus.PTWorkspace(p, p.config.max_kplanet, length(p.config.noise_models);
                                 n_obs = length(tg.data.t_rv), n_phot = length(tg.data.t_phot))
@@ -253,7 +254,7 @@ _col(r, nm) = vec(r.chains[Symbol(nm)].data)
         full = run2(260)
         run2(99; checkpoint = path)
         ck = open(deserialize, path).state
-        @test ck.hold_on && all(==(log(knee)), ck.state[:, :, j])
+        @test ck.hold_on && all(==(0.0), ck.state[:, :, j])
         run2(100; checkpoint = path)
         ck = open(deserialize, path).state
         @test !ck.hold_on && length(unique(ck.state[:, :, j])) > 1

@@ -109,6 +109,8 @@ _asvec(x) = [x]
 # assess_fit
 # =====================================================================
 
+const _FIT_HEALTH_LIMITS = (; rhat_max = 1.05, ess_min = 200)
+
 """
     assess_fit(chains::MCMCChains.Chains; prior_bounds=nothing,
                ess_min::Int=200, rhat_max::Float64=1.05,
@@ -189,8 +191,8 @@ See also [`FitHealthReport`](@ref), [`FitHealthCheck`](@ref).
 function assess_fit(
     chains::MCMCChains.Chains;
     prior_bounds = nothing,
-    ess_min::Int = 200,
-    rhat_max::Float64 = 1.05,
+    ess_min::Real = _FIT_HEALTH_LIMITS.ess_min,
+    rhat_max::Float64 = _FIT_HEALTH_LIMITS.rhat_max,
     ensemble::Bool = false,
     param_names = nothing,
     mode_ratio_max::Float64 = 3.0,
@@ -315,7 +317,7 @@ end
 # =====================================================================
 
 function _check_convergence(chains, names_to_check;
-                            ess_min::Int, rhat_max::Float64,
+                            ess_min::Real, rhat_max::Float64,
                             ensemble::Bool,
                             active::Dict{Symbol, BitVector} = Dict{Symbol, BitVector}())
     if isempty(names_to_check)
@@ -597,6 +599,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
     jit = _sym_set(jitter)
     seam_msgs = String[]
     at_zero = String[]                    # jitters consistent with zero
+    jit_hi = String[]                     # jitters piled at their upper bound
     # Angles whose prior covers only part of their range (`angle_range`:
     # name => the full range, "[0, 2π)" or "[0, π]"). A rail there is the
     # user's own restriction, and the message says so.
@@ -640,6 +643,9 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
             frac_lo = 0.0
         end
 
+        (p in jit && !is_circ && (med_rail_hi || frac_hi > edge_mass_frac)) &&
+            push!(jit_hi, string(p))
+
         if is_circ && (med_rail_lo || med_rail_hi ||
                        frac_lo > edge_mass_frac || frac_hi > edge_mass_frac)
             f = max(frac_lo, frac_hi)
@@ -668,6 +674,11 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
             haskey(arange, p) && push!(restricted, "$(p) (full range $(arange[p]))")
         end
     end
+
+    isempty(jit_hi) || @warn "jitter posterior piled against its prior's upper bound: " *
+        join(jit_hi, ", ") * ". The prior cap is truncating the noise this instrument " *
+        "needs, and the other parameters (the orbit, the other jitters) absorb the " *
+        "excess. Widen the prior (e.g. sigma_<inst> ~ LogUniform(0.1, 2e4) m/s)."
 
     if isempty(offenders)
         return FitHealthCheck(:prior_rail, :ok,
@@ -843,12 +854,12 @@ k1quad_v3, k2_v3, k1_ast_v5 of the same star):
 - `evidence_se_max = 1.0` nat — the largest error of a quotable evidence
   estimate (bridge, nested, the tempered stack). Trapped: bridge ±4.3, ±4.7,
   ±23; healthy ≤ ±0.7.
-- `evidence_disagree_min = 3.0` nats and `evidence_disagree_nsigma = 3.0` — two
+- `evidence_disagree_min = 3.0` (Δln Z) and `evidence_disagree_nsigma = 3.0` — two
   independent estimators (bridge, nested, any tempered one; the four tempered
   variants share one ⟨ln L⟩(β) and are not compared with each other) disagree
   when they differ by more than the larger of the two.
-- `laplace_bridge_max = 20.0` nats — |mode-Laplace − bridge|. Mode-Laplace is a
-  Gaussian at the mode, so some offset is normal (healthy 3-11.5 nats);
+- `laplace_bridge_max = 20.0` (Δln Z) — |mode-Laplace − bridge|. Mode-Laplace is a
+  Gaussian at the mode, so some offset is normal (healthy Δln Z = 3-11.5);
   trapped: 30, 72, 160.
 - `jitter_err_ratio_max = 30.0` — an instrument's median added jitter over its
   median formal error. Trapped: HIRES 109/1.1 ≈ 100, 279/1.1 ≈ 250; right
@@ -1011,7 +1022,7 @@ function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
     details = Pair{String, Float64}[]
     for (k, (_, se)) in est
         if isfinite(se) && se > evidence_se_max
-            push!(problems, "$k ln Z error ±$(_r3(se)) nats (> $(evidence_se_max))")
+            push!(problems, "$k ln Z error ±$(_r3(se)) (> $(evidence_se_max))")
             push!(details, "$(k)_se" => se)
         end
     end
@@ -1022,7 +1033,7 @@ function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
         tol = max(evidence_disagree_min, evidence_disagree_nsigma * s)
         d = za - zb
         if abs(d) > tol
-            push!(problems, "$ka and $kb disagree by $(_r3(abs(d))) nats " *
+            push!(problems, "$ka and $kb disagree by Δln Z = $(_r3(abs(d))) " *
                   "(tolerance $(_r3(tol)))")
             push!(details, "$(ka)_minus_$(kb)" => d)
         end
@@ -1032,7 +1043,7 @@ function _check_evidence_precision(ev; evidence_se_max, evidence_disagree_min,
     if ml isa Real && isfinite(ml) && br !== nothing
         d = Float64(ml) - br[1]
         if abs(d) > laplace_bridge_max
-            push!(problems, "mode-Laplace sits $(_r3(d)) nats from bridge " *
+            push!(problems, "mode-Laplace sits Δln Z = $(_r3(d)) from bridge " *
                   "(|Δ| > $(laplace_bridge_max))")
             push!(details, "laplace_minus_bridge" => d)
         end
@@ -1129,3 +1140,132 @@ end
 Base.show(io::IO, r::FitHealthReport) =
     print(io, "FitHealthReport($(_status_icon(r.overall)) ",
           uppercase(string(r.overall)), ", ", length(r.checks), " checks)")
+
+# The post-run screen and the stop gate must select the same columns and masks.
+# Keep this preparation independent of the other fit-health checks (rails, etc.).
+function _fit_health_inputs(chains, params::Params; quiet::Bool = false)
+    # Trans-dim: a planet's or noise model's parameters are posterior draws
+    # only where that component is active; elsewhere the column holds a
+    # parked value. Every check is run on the active draws only (`active`),
+    # and a component active in under TRANSDIM_ASSESS_MIN_OCCUPANCY (5%) of
+    # draws is not assessed (src/reporting.jl says why).
+    # Measured: on the HD 18599 artifact every railed parameter belonged
+    # to a never-active noise model (one with a median of -5.09 against a
+    # lower bound of 0.1); on an easy 12.3 d RV target with max 2 planets,
+    # slot 2 (active in 0.2% of draws) failed R-hat at 1.56 on a posterior
+    # that found the planet in every draw.
+    # And assess planets, not slots: with exchangeable slots the same planet
+    # sits in slot 1 for some walkers and slot 2 for others, and a slot
+    # column then mixes components (see `_canonical_slot_columns`). Measured
+    # on the easy 12.3 d target, max 2 planets: slot 2 failed R-hat at 1.11
+    # on a posterior with the planet in >95% of draws.
+    canon = _canonical_slot_columns(chains, names(chains, :parameters), params,
+                                    size(chains, 1) * size(chains, 3))
+    if !isempty(canon)
+        arr = Array(chains.value.data)            # (iter, var, chain)
+        vars = names(chains)
+        for (j, v) in enumerate(vars)
+            haskey(canon, v) || continue
+            arr[:, j, :] .= reshape(canon[v][1], size(arr, 1), size(arr, 3))
+        end
+        chains = MCMCChains.Chains(arr, vars)
+    end
+    active = Dict{Symbol, BitVector}()
+    skip = Set{Symbol}()
+    for nm in params.layout.unfrozen_names
+        mask = haskey(canon, Symbol(nm)) ? canon[Symbol(nm)][2] :
+               sci_active_mask(chains, params, nm)
+        mask === nothing && continue
+        if count(mask) < TRANSDIM_ASSESS_MIN_OCCUPANCY * length(mask)
+            push!(skip, Symbol(nm))
+        elseif !all(mask)
+            active[Symbol(nm)] = BitVector(mask)
+        end
+    end
+    pnames = isempty(skip) ? nothing :
+             [s for s in params.layout.unfrozen_names if Symbol(s) ∉ skip]
+    quiet || isempty(skip) || @info "fit_health: not assessing $(length(skip)) " *
+          "parameter(s) of components active in under " *
+          "$(round(Int, 100TRANSDIM_ASSESS_MIN_OCCUPANCY))% of draws " *
+          "(their columns are parked values, not posterior draws)"
+
+    return chains, pnames, active
+end
+
+# A requested stop may be stricter than the standard health screen, but cannot
+# weaken it. `tail_ess_threshold` is retained as a keyword for compatibility;
+# the shared verdict measures bulk ESS, exactly as assess_fit does.
+function _stop_fit_limits(rhat_threshold, tail_ess_threshold)
+    (isnan(rhat_threshold) || isnan(tail_ess_threshold)) &&
+        throw(ArgumentError("convergence thresholds must not be NaN"))
+    return (; rhat_max = min(_FIT_HEALTH_LIMITS.rhat_max, Float64(rhat_threshold)),
+             ess_min = max(_FIT_HEALTH_LIMITS.ess_min, tail_ess_threshold))
+end
+
+# Only current-policy passes with identical limits can count across a resume.
+# Omit the marker entirely when disabled, preserving the old checkpoint shape.
+function _stop_fit_checkpoint(enabled, conv_run, rhat_threshold, tail_ess_threshold)
+    enabled || return (;)
+    return (; fit_health_gate = (; policy = :fit_health_v1, conv_run,
+                limits = _stop_fit_limits(rhat_threshold, tail_ess_threshold)))
+end
+
+function _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold)
+    hasproperty(ck, :fit_health_gate) || return 0
+    gate = ck.fit_health_gate
+    return gate.policy === :fit_health_v1 &&
+           gate.limits == _stop_fit_limits(rhat_threshold, tail_ess_threshold) ?
+           gate.conv_run::Int : 0
+end
+
+function _fit_health_limits(cfg)
+    sampler = _get(cfg, :sampler; default = Dict())
+    sampler isa AbstractDict || return _FIT_HEALTH_LIMITS
+    kw = _get(sampler, :kwargs; default = Dict())
+    Bool(_get(kw, :convergence_stop; default = false)) ||
+        return _FIT_HEALTH_LIMITS
+    return _stop_fit_limits(_get(kw, :rhat_threshold; default = 1.01),
+                            _get(kw, :tail_ess_threshold; default = 1000))
+end
+
+# Assess the chain finalization would return NOW. No diagnostic cap or further
+# thinning: samples already contains the production window, including restored
+# checkpoint draws. The caller supplies the same trim cut as finalization.
+function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
+                               trim_rows::Int = 0, flat::Bool = false,
+                               check_reporting::Bool = false,
+                               rhat_threshold::Real = 1.01,
+                               tail_ess_threshold::Real = 1000,
+                               col_names = Symbol.(params.layout.unfrozen_names))
+    keep_idx - trim_rows >= 4n_walkers || return nothing
+    chains = MCMCChains.Chains(
+        _draws_finalize_cube(samples, lp, keep_idx, trim_rows, n_walkers; flat),
+        [col_names; :lp])
+    flat || (chains = with_density_columns(chains, params))
+    # Reporting chooses circular windows and the spin axis from these draws.
+    # Never change the live sampler's windows, transforms or symmetry axis.
+    reporting_params = deepcopy(params)
+    recenter_circular!(chains, reporting_params)
+    health_chains, pnames, active = _fit_health_inputs(chains, reporting_params; quiet = true)
+    health = _check_convergence(health_chains, _resolve_param_names(health_chains, pnames);
+        _stop_fit_limits(rhat_threshold, tail_ess_threshold)...,
+        ensemble = true, active)
+    health.status === :ok && check_reporting || return health
+    # Final reporting also folds these two independent checks into fit-health
+    # convergence (_apply_convergence_verdict!). A successful stop must survive
+    # that aggregation too. Use those exact reporters, with their own defaults.
+    rep = convergence_report(chains, n_walkers; model_params = reporting_params, io = devnull)
+    ri = Dict{String,Any}("convergence" => Dict("assessed" => true, "pass" => rep.pass))
+    if :n_planets in names(chains, :parameters)
+        np = round.(Int, _draws(chains, :n_planets))
+        K = max(reporting_params.config.max_kplanet, maximum(np))
+        ri["transdim"] = transdim_k_report(np, K; nchains = size(chains, 3), n_walkers)
+    end
+    verdict = _convergence_verdict(Dict("run_info" => ri,
+        "fit_health" => Dict("checks" => Dict("convergence" =>
+            Dict("status" => String(health.status), "message" => health.message)))))
+    verdict.converged === true || return FitHealthCheck(:convergence, :fail,
+        "NOT converged by the run verdict: " * join(verdict.failed, " | "))
+
+    return health
+end

@@ -12,6 +12,19 @@
 #     M is the *total* mass (M_pri + M_sec) and `a` is the *relative*
 #     semi-major axis between the two bodies.
 #
+# Angle convention. The ω handed to PlanetOrbits is the STAR's ω★, the one the
+# RV equation uses (v★ = K[cos(ν + ω★) + e cos ω★], likelihood.jl), although
+# PlanetOrbits reads it as the companion's (its own radvel is the secondary's,
+# K[cos(ν + ω) + e cos ω] with z away from the observer). The sky positions are
+# unchanged by (ω, Ω) -> (ω + π, Ω + π), so the pair (ω★, Ω) places the
+# companion correctly, and Ω is the node where the companion moves TOWARD the
+# observer: orvara's convention (orbit.pyx calc_offsets/calc_RV put the same ω★
+# into the same Thiele-Innes constants). In the receding-node convention of
+# orbitize!, Octofitter, PlanetOrbits and Exo-Striker's default
+# (`legacy_stellar`), the same orbit is ω★ with Ω + π (ω_companion = ω★ + π).
+# test/astrometry/test_angle_convention.jl pins this against an orbit built from
+# the definitions.
+#
 # So the projection step does:
 #   1. Derive M_sec from RV semi-amplitude K via the standard mass
 #      function: K = (2πG/P)^(1/3) · M_sec sin i / (M_pri+M_sec)^(2/3) /
@@ -154,8 +167,11 @@ parameters.
 # Arguments
 - `P::Real`     : orbital period (days)
 - `e::Real`     : eccentricity
-- `ω::Real`     : argument of periastron (rad)
-- `Ω::Real`     : longitude of ascending node (rad)
+- `ω::Real`     : the STAR's argument of periastron ω★ (rad), as in the RV model
+- `Ω::Real`     : longitude of the node (rad), orvara's convention: the position
+                  angle of the node where the companion moves toward the
+                  observer. Receding-node convention (orbitize!, Octofitter,
+                  Exo-Striker default): Ω + π with the same ω★.
 - `i::Real`     : inclination (rad)
 - `M_pri::Real` : primary (host) mass (M_sun)
 - `M_sec::Real` : companion mass (M_sun)
@@ -717,6 +733,10 @@ default `:K_driven` mass parametrization), and build a
 Returns the orbit and the derived companion mass `M_sec` (M_sun) so
 the caller can pass `M_sec` into `raoff(sol, M_sec)` /
 `pmra(sol, M_sec)` for absolute-astrometry queries.
+For a luminous single-lined companion (`CompanionLight`) the returned mass is
+the PHOTOCENTRE's reflex mass, `M_sec − β (M_pri+M_sec)`, not the companion
+mass: absolute astrometry is the only reader of it. The orbit carries the true
+masses.
 
 Inclination is read via `planet_inc(theta, k)` (radians) and Ω via
 `planet_Omega(theta, k)`. The time anchor is decoded by `anchor_to_tp`
@@ -785,5 +805,13 @@ function _planet_orbit(theta::Theta, k::Int, M_pri::Real, plx::Real,
 
     M_sec = planet_M_sec(theta, k)
     orb = build_orbit(P, e_safe, ω, Ω, inc, M_pri, M_sec, Tp, plx)
-    return orb, M_sec
+    # Luminous single-lined companion (`CompanionLight`, src/astrometry/
+    # companion_light.jl): absolute astrometry sees the photocentre, on
+    # a_rel (B − β) instead of the primary's a_rel B. The orbit keeps the true
+    # masses (relative astrometry and the RV read it); the returned reflex mass
+    # is the photocentre's, M_sec − β M_tot, for every reflex routine (IAD, Gaia
+    # DR4 epochs, HGCA, G23H). β == 0 (dark, or a planet / brown dwarf under
+    # `:ms`) returns M_sec unchanged.
+    β = companion_beta(theta, k, M_pri, M_sec)
+    return orb, photocentre_mass(M_sec, M_pri, β)
 end

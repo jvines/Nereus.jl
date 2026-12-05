@@ -37,7 +37,8 @@ output_dir/
 ├── progress.jsonl             # pt_emcee: one JSON line per convergence check, during the run
 ├── ppc.png / ppc.json         # posterior predictive check (default on)
 ├── detection_limits.png       # K_lim(P) curve (PT samplers, when P explored its prior)
-├── detection_limits.nc        # per-bin arrays sidecar
+├── detection_limits_mass.png  # true-mass 95%/99.7% limits for an astrometric slot (M_J)
+├── detection_limits.nc        # per-bin K/mass arrays sidecar
 ├── tables/                    # science tables (fitted/derived, multi-format)
 │   ├── fitted.{json,csv,ecsv,dat,tex}
 │   └── derived.{json,csv,ecsv,dat,tex}
@@ -157,7 +158,10 @@ rather than a single number trusted.
                                            //   astrometry, RM modes, and derived masses
     "R_s": null,                           // R_sun. Needed for transit fits + RM modes
     "T_eff": null,                         // K. Drives T_eq / insolation / TSM / ESM in `derived`
-    "J_mag": null, "K_mag": null,          // mags; J for TSM, K for ESM
+    "J_mag": null, "K_mag": null,          // 2MASS J / Ks; explicit values override catalogue lookup
+    "photometry_offline": false,           // cached 2MASS only when true; default inherits NEREUS_OFFLINE
+    "hip_id": null,                        // optional target identity for 2MASS lookup
+    "ra_deg": null, "dec_deg": null,       // Gaia DR3-epoch ICRS degrees; unique match within 1 arcsec
     "Ab": 0.3,                             // Bond albedo (default 0.3), for T_eq
     // 1σ uncertainties of M_s, R_s, T_eff. The derived table draws the star
     // per posterior sample from these, so they are IN the derived error bars
@@ -171,7 +175,7 @@ rather than a single number trusted.
     // Optional inputs to derived rows (see "derived" below). `distance_pc` (pc) and
     // `trend_sep_arcsec` (imaging separation, arcsec) give the Torres (1999) RV-trend
     // bound `trend_Mc_min_torres`. `separation_epoch` is the epoch (same time system as
-    // the data) at which `sep_mas_k<n>` / `pa_deg_k<n>` are evaluated; default is the
+    // the data) at which `sep_mas_k<n>` is evaluated; default is the
     // data's reference epoch (`data.t_ref`, the median RV epoch).
     "distance_pc": null, "trend_sep_arcsec": null, "separation_epoch": null,
     // Gaia DR3 parallax at runtime, for the default `plx` prior of an
@@ -183,7 +187,7 @@ rather than a single number trusted.
     // correction), +-10 sigma truncated, ahead of the HGCA/G23H value.
     // Recorded in summary.star.gaia. Cached under $NEREUS_DATA_CACHE/gaia.
     "gaia_id": null,
-    "name": null
+    "name": null                          // also used to resolve missing J / Ks
   },
 
   // ---- Time base -----------------------------------------------------
@@ -271,6 +275,7 @@ rather than a single number trusted.
     //   PM_ONLY        — transit photometry only
     //   RVPM           — RV + photometry
     //   RVAS           — RV + astrometry
+    //   AS_ONLY        — astrometry only; implied K sets mass, zero RV/transit contribution
     //   RVPMAS         — RV + photometry + astrometry
     //   RVPM_RM        — RVPM + Rossiter-McLaughlin (Hirano+ 2011)   [adds v_sin_i_star, lambda_k<k>]
     //   RVPMAS_RM      — RVPMAS + RM (Hirano)
@@ -331,6 +336,13 @@ rather than a single number trusted.
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
     "stability": "none",                   // none | amd | gladman (src/runner.jl:293,1169)
+    // companion_light: light of a single-lined astrometric companion in the photocentre
+    //   (absolute astrometry only; see "Luminous single-lined companions" below).
+    //   "ms" (default) | "dark" | one entry per planet | {"k1": entry}; entry =
+    //   "ms" | "dark" | {"beta": 0.02} | {"dG": 4.3} | {"beta": "free"} | {"dG": "free"}
+    //   | {"mode": "ms", "min_mass": 0.08}
+    "companion_light": "ms",
+    "dr4_transit_jitter": false,           // opt-in shared along-scan offset per DR4 FoV transit (mas)
     // sharing: instruments (series) that share ONE parameter. See "Shared parameters" below.
     "sharing": { "sigma": [["FEROS_EXPRESS", "FEROS_EXPRESS_2022"]] },
 
@@ -377,9 +389,10 @@ rather than a single number trusted.
   //   Systemic:    plx, M_pri, trend_1, trend_2
   //   Per-instrument: gamma_<inst>, jitter_<inst>, offset_<inst>, … (suffix = instrument name)
   // VALID prior types (src/priors.jl:458-474, src/runner.jl:1230-1240): the constructor
-  //   names UniformPrior, LogUniformPrior, ModJeffreysPrior, NormalPrior, FixedPrior,
+  //   names UniformPrior, LogUniformPrior, ModJeffreysPrior, HalfCauchyPrior, NormalPrior, FixedPrior,
   //   SinePrior, BetaPrior, WrappedUniformPrior, or any alias, case- and separator-
   //   insensitive: "normal" | "gaussian" | "norm", "uniform" | "flat", "log_uniform" |
+  //   "halfcauchy" / "half_cauchy" (args [scale] or [scale, upper]),
   //   "jeffreys", "truncnorm" (args [mu, sigma, lo, hi]), "fixed" | "dirac", ...
   //   Full table: docs/src/priors.md, "Prior names".
   "priors": {
@@ -487,10 +500,13 @@ rather than a single number trusted.
   //      moms, daedalus}; src/runner.jl:1608-1668) ---------------------
   "transdim": {
     "max_kplanet": 2,                      // REQUIRED
-    // birth_strategies (src/runner.jl:318-320,1608-1614):
+    // Without birth_strategies: PriorBirth + RV-only InformedBirth.
+    "informed_weight": 0.5,                // number in [0,1]; only used without birth_strategies
+    "offset_shift": true,                  // bool; preserve weighted RV means on planet birth/death (transdim_pt_emcee)
+    // Explicit birth_strategies override that default mixture:
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
-    "birth_strategies": ["PriorBirth"],
-    "birth_weights":    [1.0],             // must match birth_strategies length
+    "birth_strategies": ["PriorBirth", "InformedBirth"],
+    "birth_weights":    [0.5, 0.5],        // must match birth_strategies length; sum to 1
     "transdim_fraction": 0.3,              // fraction of steps that jump dimension (default 0.3)
     "planets": true,                       // toggle planet-count dimension (default true)
     "noise":   false,                      // toggle noise-model dimension (default false)
@@ -499,6 +515,12 @@ rather than a single number trusted.
     "noise_exclusion_groups": []           // arrays of toggleable entries (index or label);
                                            //   at most one of each group is active at a time
   },
+  // InformedBirth uses RV residual Lomb–Scargle peaks, including in joint
+  // RV + photometry fits. Only an explicit JointInformedBirth uses BLS too.
+  // transdim_pt_emcee runs informed moves only at beta > 0.3; the blind
+  // strategies (or native MoMS when none are listed) serve hotter rungs.
+  // sampler.kwargs.informed_birth_fraction overrides the informed share,
+  // preserving relative weights if both informed types are listed.
   // `noise` defaults to true when `toggleable` is non-empty. An index out of
   // range, an unknown label, a group member that is not toggleable or a group
   // of fewer than 2 is a validation error. Two models the likelihood cannot
@@ -523,10 +545,11 @@ rather than a single number trusted.
     "save_chains":  true,                  // chains.nc
     "save_summary": true,                  // summary.json
     "save_pdf":     false,                 // emit a .pdf next to every .png (global toggle)
-    "bin_plots":    false,                 // display binning for every figure that can bin (RV/transit phase folds, astrometry sky plots); default OFF = every point drawn
+    "bin_plots":    false,                 // display binning of the RV/transit phase folds; default OFF = every point drawn
     "bin_target":   15,                    // points per phase bin when bin_plots is true (default 15; RV fold 12)
-    "bin_gap":      0.01,                  // astrometry normal-point gap (days) when bin_plots is true
-    "instrument_names": {},                // legend name per RV instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key
+    "bin_gap":      0.01,                  // epoch-astrometry normal-point gap (days): one line per Gaia FoV transit / Hipparcos orbit (default 0.01); 0 = every abscissa
+    "instrument_names": {},                // legend name per RV or relative-astrometry instrument key, e.g. {"FEROS_EXPRESS": "FEROS"}; default: the key (the Gaia RVS epoch RVs: "Gaia")
+    "gaia_rv_alpha": null,                 // opacity of the Gaia RVS markers in the RV plots (error bars at half), e.g. 0.5; unset: opaque like every instrument
     "astrometry_names": {},                // legend name per astrometry mission, e.g. {"Gaia": "Gaia epoch astrometry"}; default: "Hipparcos IAD", "Gaia epoch astrometry"
 
     // VALID plot names (src/runner.jl:321-336, _KNOWN_PLOTS). Each no-ops when
@@ -547,7 +570,7 @@ rather than a single number trusted.
       // Astrometry
       "orbit_skyplane", "relastrom_timeseries", "relastrom_residuals",
       "hgca_pm_residuals", "g23h_residuals", "iad_residuals",
-      "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly", "rv_astrom_phasefold",
+      "epoch_astrometry_orbit", "astrometry_model", "pm_anomaly",
       "rv_phasefold_astrom_sky",
       // ActivityGP
       "activity_gp_latent", "activity_gp_decomposition",   // only when an ActivityGP is configured
@@ -575,9 +598,12 @@ rather than a single number trusted.
     // Bayesian K upper-limit curve K_lim(P). Default ON for PT samplers
     // (pt_emcee/transdim_pt_emcee/pt) when the central 98% of the planet's
     // period draws spans at least 10% of its prior's log range, OFF otherwise:
-    // a fit that detected the planet is recorded as "skipped" in summary.json.
+    // a narrow-period posterior is recorded as "skipped" in summary.json.
     // Set true/false to
-    // force. Needs RV + a P_k1 column. Per-bin arrays go to detection_limits.nc.
+    // force. Select the companion slot with detection_limits_planet. Astrometric
+    // slots also emit detection_limits_mass.png: true mass (M_J), 95% and 99.7%.
+    // AS_ONLY needs no RV data. Per-bin K/mass arrays go to detection_limits.nc.
+    // save_pdf=true emits matching K/mass PDFs.
     "detection_limits":            true,
     "detection_limits_n_bins":     30,
     "detection_limits_confidence": 0.95,
@@ -662,7 +688,7 @@ fit (a linear or TTV ephemeris from published mid-times).
   Two keys per block. `"jitter"` (default `true`) gives each IAD instrument
   its own `sigma_iad_<name>` along-scan jitter (mas, added in
   quadrature to that instrument's abscissa errors; default prior
-  ModJeffreys with the knee at the median reported error, capped at 10×);
+  half-Cauchy with scale equal to the median reported error, capped at 1000×);
   `"jitter": false` opts that instrument out. `"clip_outliers"` (opt-in,
   off by default): `true` (or a number of σ, default 5) drops the CCD abscissae
   that disagree with the other CCDs of their own field-of-view transit
@@ -706,7 +732,32 @@ fit (a linear or TTV ephemeris from published mid-times).
   Hipparcos epoch is the instantaneous reflex (warned). `{hip_id}` or `values`
   (`t`, `psi`, `parallax_factor`, `abscissa_err`).
 - **`relastrom`** — `{csv}` or `values` (`t`, `ra_off`, `dec_off`, `ra_err`,
-  `dec_err`, `planet_idx?`).
+  `dec_err`, `corr?`, `planet_idx?`, `instrument?`). `instrument` is
+  an optional string **per row**, for example `["SPHERE", "NACO", "SPHERE"]`.
+  It identifies separate series in every relative-astrometry plot. Display
+  names use `output.instrument_names`, just as RV instruments do:
+  `{"SPHERE":"VLT/SPHERE", "NACO":"VLT/NACO"}`. An omitted column or an
+  empty string is labelled "Relative astrometry". Keys are retained in
+  checkpoint fingerprints, summary provenance and saved-chain inputs.
+  A headered tangent-plane CSV accepts the same columns (offsets/errors in
+  mas); legacy whitespace orvara files remain supported. To name instruments
+  in an orvara file, add `instrument` as the eighth column of its commented
+  header (`# Date Sep Err_sep PA Err_PA Corr_Sep_PA PlanetID instrument`)
+  and give one whitespace-delimited key per row; an omitted key is unnamed.
+  Example:
+
+  ```json
+  "relastrom": {"values": {
+    "t": [58000, 58500], "ra_off": [100, 98], "dec_off": [-40, -42],
+    "ra_err": [0.5, 0.7], "dec_err": [0.5, 0.7],
+    "instrument": ["SPHERE", "NACO"]
+  }}
+  ```
+
+  Row-level names are metadata: they do not change the likelihood, priors or
+  numeric `inst` jitter groups. The existing **block-level** `instrument` key
+  still names an astrometric jitter group; it is distinct from
+  `values.instrument`. Existing unnamed inputs retain their numeric behavior.
 - **`gaia_dr3`** — `{params:[α,δ,ϖ,μα*,μδ], cov:5×5, t_ref}`.
 - **`gaia_dr4`** — Gaia DR4 epoch astrometry and/or epoch RVs of one star,
   fetched from the ESA archive at run time (TAP + DataLink) and cached
@@ -787,11 +838,9 @@ out of the likelihood. Excluded points are still reported in `summary.json`,
 with their model time and residual.
 
 **Jitter.** `"jitter": true` adds `sigma_tt_k<planet>` (days) in quadrature to
-`tc_err`. Off by default. Default prior LogUniform from 10⁻³ × the median
-`tc_err` up to 10 × the larger of the median `tc_err` and the RMS of the points
-about their least-squares ephemeris: the lower edge is negligible next to every
-error bar, so a jitter of zero is reachable, and the upper edge covers any
-scatter the data show. Override it in `priors` like any parameter.
+`tc_err`. Off by default. The default is a half-Cauchy with scale equal to
+the median used `tc_err`, from zero up to 10 × the larger of that median and
+the RMS about the least-squares ephemeris. Override it in `priors` like any parameter.
 
 **Defaults it informs.** With transit times, the default period prior of that
 planet is LogUniform over the least-squares period ± max(P/span, 10 σ_P)
@@ -885,6 +934,164 @@ astrometry). A **circumprimary planet** is a SEPARATE slot (e.g. `RV_ONLY` /
   the classic double-lined fold (primary +K_A vs secondary −K_B), and on a
   planet slot is primary-only. `M_pri` is vestigial for a pure SB2 (M_A is
   derived from the two amplitudes).
+
+### Astrometry-only companions (`AS_ONLY`)
+
+`model.planet_modes = ["RVPMAS", "AS_ONLY"]` fits a transiting RV planet and an
+astrometric companion whose contribution to the RV and transit models is exactly
+zero. `AS_ONLY` has the same orbital slots, default priors, mass parametrizations,
+derived masses/separations and astrometric plots as `RVAS`. Under `K_driven`,
+`K_k<k>` remains the mass scale and is reported as **implied K**; the RVs do not
+constrain that companion's K. It uses every applicable absolute-astrometry term
+(Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H / DR2–DR3 proper motions and the joint IAD/Gaia
+catalogue constraint), plus relative astrometry when supplied. Its RV phase-fold
+plots are skipped.
+
+An `AS_ONLY` slot requires measured absolute astrometry: a nonempty `iad`, `hgca` or
+`g23h` payload. A `gaia_dr4` fetch supplies the `iad` channel.
+Relative astrometry, `gost`, `hip_scans` and a standalone `gaia_dr3` constraint
+are insufficient; scan geometry is not a measurement and the Gaia catalogue
+constraint is scored only together with IAD and GOST. `companion_light` applies to `AS_ONLY` exactly as below.
+
+### Companion sensitivity limits (`output.detection_limits`)
+
+For a transiting inner planet and an outer-companion sensitivity calculation,
+select the outer slot explicitly:
+
+```json
+"output": {
+  "detection_limits": true,
+  "detection_limits_planet": 2,
+  "detection_limits_n_bins": 30,
+  "detection_limits_confidence": 0.95,
+  "save_pdf": true
+}
+```
+
+The selected astrometric slot (`RVAS`, `AS_ONLY`, or another single-lined AS
+mode) gets a true-mass limit in Jupiter masses alongside the retained K limit.
+`detection_limits_mass.png` and `.pdf` show the 95% and 99.7% posterior mass
+quantiles per log-period bin, posterior samples in pastel cool colours, and
+shading above the 99.7% curve. Empty or undersampled bins remain gaps.
+`detection_limits.png` / `.pdf` retain K; `detection_limits_confidence` controls
+that curve. `detection_limits.nc` stores the K/mass curves and bin counts.
+
+These are conditional posterior credible upper limits under the chosen priors
+and photocentre model. A sensitivity curve does not establish an outer-companion
+detection or injection-recovery completeness. Check posterior coverage across
+the period range and the sample count in each bin. For the LTT 9779 paper's
+long-period comparison, use the same broad outer priors in the `AS_ONLY` and
+`RVAS` fits: `P_k2 ~ LogUniformPrior(2, 1e6)` days and
+`K_k2 ~ LogUniformPrior(0.1, 3e4)` m/s, with the inner planet unchanged.
+
+### Luminous single-lined companions (`model.companion_light`)
+
+Absolute astrometry (Gaia DR4 epoch astrometry, Hipparcos IAD, HGCA, G23H and
+the DR2/DR3 proper motions) measures the **photocentre**. For a companion of
+mass fraction `B = M_sec/(M_pri+M_sec)` and light fraction
+`β = L_sec/(L_pri+L_sec)` in the astrometric band, the photocentre orbits on
+`a_rel (B − β)`; the primary, which the RVs follow, on `a_rel B`. A stellar
+companion treated as dark therefore has too large an astrometric orbit for its
+RV, and a joint fit pulls K low (HIP 54104, G5V + 0.45 M☉, ΔG ≈ 4.3: 9σ).
+
+Every single-lined astrometric slot (`RVAS`, `AS_ONLY`, `RVPMAS`, …) scales its
+absolute-astrometry reflex by `(B − β)/B`. The RV is the primary's and the
+**relative** astrometry of the companion (which measures `a_rel`) is not scaled.
+
+- `"ms"` (default): β from the Pecaut & Mamajek (2013; Mamajek 2022.04.16)
+  mean dwarf sequence in Gaia G, both stars on it,
+  `β = 1/(1 + 10^(0.4 ΔG))`, `ΔG = M_G(M_sec) − M_G(M_pri)`, derived from the
+  sampled masses at every step. Below `min_mass` (default 0.08 M☉) β = 0, so
+  planets and brown dwarfs are unchanged to the last bit.
+- `"dark"`: β = 0, the behaviour before this option.
+- `{"beta": x}` / `{"dG": x}`: β, or ΔG (companion − primary, mag), fixed.
+- `{"beta": "free"}` / `{"dG": "free"}`: sampled as `beta_G_k<k>`
+  (`Uniform 0..0.5`) or `dG_k<k>` (`Uniform 0..15`); override in `priors`.
+- Hipparcos Hp is taken equal to G: one β serves every absolute-astrometry
+  likelihood (both are broad optical bands; for FGK + M, ΔG and ΔHp differ by a
+  few tenths of a magnitude).
+- SB2 binaries (`BINARY`) use their own `f_light` and ignore this.
+- **Derived:** when β > 0, the derived table carries `beta_G_k<k>` (light
+  fraction), `dG_k<k>` (mag) and `alpha_phot_k<k>` (mas), the photocentre
+  semi-major axis `a ϖ (B − β)`, the one comparable with Gaia's a0.
+  `alpha_star_k<k>` stays the primary's orbit.
+- A checkpoint written before this option resumes only if every slot is
+  `"dark"` or has no single-lined astrometry: `"ms"` changes the model.
+
+### Correlated Gaia DR4 transit jitter (`model.dr4_transit_jitter`)
+
+Set `"dr4_transit_jitter": true` in `model` to fit a shared along-scan
+calibration offset for each Gaia field-of-view transit. The offset is
+integrated out exactly; one additional standard deviation is sampled per
+DR4 data set, in mas. For one IAD instrument its parameter is
+`sigma_dr4_transit`; with merged instruments it is
+`sigma_dr4_transit_<instrument>` (or `sigma_dr4_transit_IAD<index>` when
+that instrument has no white-jitter name). Each transit has covariance
+
+```text
+C = diag(abscissa_err² + sigma_iad_<instrument>²) + sigma_dr4_transit² · 1 1ᵀ
+```
+
+The existing `sigma_iad_<instrument>` remains independent per-CCD noise;
+`jitter: false` disables that white term while allowing the shared term.
+The block likelihood and catalogue-solution marginalization use
+Sherman–Morrison and the matrix determinant lemma, without dense CCD
+covariance matrices. Transits are exactly the groups used by `bin_transits`:
+contiguous epoch groups within one instrument, with agreeing scan angles.
+Singletons work as one-measurement blocks. Hipparcos receives no new parameter.
+
+The default prior is `HalfCauchyPrior(knee, 1000*knee)`, where `knee` is the
+DR4 data set's median formal abscissa error. A `priors` entry with the
+parameter's name overrides it. Prior-initialized ensemble walkers start
+within `exp(±0.1)` of the half-Cauchy scale, keeping a small spread across
+walkers. Other prior families and explicit starts retain their usual behavior.
+
+Gaia epoch loaders mark DR4 provenance automatically. For manually constructed
+epoch data use `IADData(..., dr4 = true)` (a per-instrument boolean vector
+for merged data), or `data.iad.values.dr4: true` for inline job data.
+Merging, clipping, selecting an instrument and `bin_transits` preserve it.
+Use unbinned CCDs to distinguish white CCD noise from shared transit noise;
+on already binned singletons only their combined variance is identifiable.
+
+Residual error bars include the marginal CCD variance; displayed normal
+points and residual/PPC χ² use the block covariance. `summary.json` includes
+a `dr4_transit_jitter` block with the enabled flag, parameter names, counts,
+prior scales and values at the plotted posterior draw. Fitted posterior
+summaries also carry these parameters in mas. Checkpoints fingerprint the
+enabled model and DR4 instrument mask. The default is `false`: parameter
+layout, likelihood arithmetic and checkpoint fingerprints are unchanged.
+At exactly zero shared jitter the enabled likelihood takes the original path.
+
+### Default jitter priors
+
+Every additive jitter uses `HalfCauchyPrior(scale, upper)`, with its mode at
+zero and a heavy `1/x²` tail. `scale` is the data set's median formal error;
+shared parameters pool the errors of their instruments. Explicit `priors`
+entries override defaults. RV and astrometric caps allow large excess scatter
+while the half-Cauchy shape concentrates walker starts near zero:
+
+| Jitter | Scale | Upper |
+|---|---|---|
+| RV `sigma_<inst>` | median `rv_err` (m/s) | `2e4` for every series, including Gaia RVS |
+| Relative astrometry `sigma_as_<inst>` | median RA/Dec error (mas) | `1000·scale` |
+| Hipparcos / Gaia DR4 `sigma_iad_<inst>` | median abscissa error (mas) | `1000·scale` |
+| Gaia DR4 shared `sigma_dr4_transit[_<inst>]` (opt-in) | median abscissa error (mas) | `1000·scale` |
+| Photometry `jitter_<inst>` | median `flux_err` | `0.1` |
+| Transit timing `sigma_tt_k<k>` | median used `tc_err` (days) | `10·max(scale, ephemeris RMS)` |
+| CCF `ccf_jit_<tag>[_<epoch>]` | median normalized pixel error, per epoch or pooled when shared | existing cap: max(1, 10·scatter) when normalized, else 10·scatter |
+| Tomography `tomo_jit_<tag>` | upper / 1000 (no formal-error field) | 1 for map scatter below 1, otherwise 10·scatter |
+| Activity jitter `jit_base_<ind>_<inst>` | median `rv_err` (m/s) | `2e4` |
+| Activity GP `gp_act_jit_<ch>` | median indicator error | `30·scale` |
+| Indicator floor `ind_floor_<ch>` / `ind_floor_<ch>_jit` | median indicator error | `20·spread` / `5·spread` |
+
+CCF without formal errors uses upper / 1000. The obliquity wrapper uses
+the same RV cap of `2e4` m/s and the median formal error as its scale.
+Without formal errors, nominal scales are 5 m/s (RV), 1 mas (astrometry),
+`1e-4` (flux), `1e-3` d (transit timing, capped at 1 d), or one tenth of the
+indicator's robust spread. A half-Cauchy configured with only `[scale]`
+is unbounded. Prior-drawn walkers use the same normalised quantile transform,
+with median near `scale` for a wide cap; informed initialization preserves
+these jitter draws. The IAD burn-in hold described above still applies.
 
 ### `model.sharing` — shared jitter, offset, limb darkening
 
@@ -1034,6 +1241,13 @@ prior when that degeneracy is present.
   peak's least-squares sinusoid. Needs no `init` and `init_strategy` `"prior"`.
   Use it with `period_jump_prob`: walkers spread over several peaks leave the
   ensemble multimodal, where its local moves stall.
+- **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default `false`) — `true` starts every walker's
+  transiting planets (transit geometry slots, a sampled period, time anchor `phic` or `Tc`) at the box
+  least-squares solution of the photometry within their period prior: P, the time anchor and Rp/R★ = √depth
+  (`geom = "b_rr"`), scattered by the search's resolution; the rest from the prior. Use it when the period prior is
+  wide against what the light curve measures (a joint fit that widens a published ephemeris so the transits in the
+  fit set it): prior draws then start outside the transit basin and settle in local modes. Only where the walkers
+  start changes. A planet whose best peak has BLS SNR < 7 keeps its prior draws, with a warning.
 - **`period_jump_prob`** (same samplers; default `0.0`) — per walker, step and
   planet, the probability of a period jump: an independence draw of the
   planet's (P, K, time anchor) from that mixture, or its period times a harmonic
@@ -1117,6 +1331,26 @@ prior when that degeneracy is present.
 numbers live under `fitted` / `derived`
 (from `science_summary`, `src/science_tables.jl:680-749`).
 
+`TSM_k<n>` and `ESM_k<n>` are dimensionless standard derived rows whenever
+the required planet and stellar quantities are known. Missing `star.J_mag` /
+`star.K_mag` are filled from 2MASS J / Ks, matched by Gaia DR3 ID, name, HIP,
+or a unique source within 1 arcsec of the supplied coordinates. Explicit
+magnitudes take precedence per band. Existing HGCA/G23H or IAD HIP references,
+Gaia DR4 blocks' explicit `dr3_source_id`, and GOST coordinates supply fallback
+identities. No DR4 ID is treated as a DR3 ID; supply an ID for high proper-motion
+targets because coordinate matching does not propagate positions between epochs.
+Catalogue magnitudes and target
+resolutions share the existing Gaia JSON cache. `star.photometry_offline=true`
+uses cached data only. An unavailable or ambiguous lookup warns once, records
+`lookup_error` in the photometry provenance and skips the affected metric.
+
+The metrics follow [Kempton et al. (2018)](https://arxiv.org/abs/1805.03671):
+zero-albedo equilibrium temperature with full redistribution, independent of
+the displayed `Teq`'s `star.Ab`; ESM uses `T_day = 1.10 Teq`. TSM uses factors
+0.190, 1.26, 1.28 and 1.15 across the 1.5, 2.75 and 4 Earth-radius boundaries,
+extending 1.15 above 10 Earth radii. Stellar uncertainties propagate per draw;
+magnitude uncertainties are not sampled.
+
 ```jsonc
 {
   "status":         "ok",                  // "ok" | "failed"  (failed adds error+traceback)
@@ -1185,9 +1419,11 @@ numbers live under `fitted` / `derived`
       "msini_earth_k1": { /*…*/ }, "a_au_k1": { /*…*/ }, "Teq_k1": { /*…*/ },
       // not-sampled quantities: P_days_k1 / P_yr_k1 (:a_driven), K_k1 (m/s; :a_driven and
       // :M_sec_driven), and for astrometric planets a_mas_k1 (mas) and alpha_star_uas_k1 (μas)
-      // omega_p_deg_k1 (deg): the companion's argument of periastron, omega_star + 180, in [0, 360).
-      // sep_mas_k1 (mas) / pa_deg_k1 (deg, east of north): companion sky separation and position
-      //   angle at star.separation_epoch (default data.t_ref), astrometric planets only.
+      // luminous single-lined companions (companion_light, β > 0): beta_G_k1, dG_k1 (mag),
+      //   alpha_phot_k1 (mas, photocentre semi-major axis a ϖ (B − β))
+      // omega_deg_k1 (deg) is the star's argument of periastron; the companion's is omega + 180 (not reported).
+      // sep_mas_k1 (mas): companion sky separation at star.separation_epoch
+      //   (default data.t_ref), astrometric planets only.
       // System and stellar rows carry no _k suffix:
       //   RV trend (trend_order >= 1): trend_P_min (d) = T, the RV baseline; trend_K_min (m/s) =
       //     |dv/dt| T / 2pi; trend_Msini_min (M_jup), the minimum M sin i of an unseen companion at
@@ -1212,6 +1448,12 @@ numbers live under `fitted` / `derived`
     "priors":          { /* prior block per param */ },
     "data_provenance": { /* per-instrument provenance */ },
     "stellar":         { /* M_s, R_s, T_eff, … */ },
+    "photometry":      {                    // present when spectroscopy metrics are applicable
+      "J_mag": { "value": 8.2, "source": "2MASS", "band": "J",
+                 "source_id": 123456789, "designation": "01234567+0123456" },
+      "K_mag": { "value": 7.7, "source": "user" }
+      // lookup_error: reason when an unavailable band prevents a metric
+    },
     "log_evidence":    12345.67,
     "n_evals":         4501500
   },

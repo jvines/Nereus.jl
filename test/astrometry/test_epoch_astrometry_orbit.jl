@@ -229,12 +229,23 @@ end
         @test maximum(spans(loose)) > 2.0 * extent          # what it used to do
         @test all(inside(tight, x, y) for (x, y) in zip(S.x_t, S.y_t))
         @test inside(tight, 0.0, 0.0)
-        # Abscissae that already sit on the orbit are not pushed out: the
-        # frame is the tighter of the two.
+        # Gaia abscissae on the orbit: the frame follows the orbit, the tighter
+        # of the orbit square and the Gaia centres, and the whole model orbit
+        # stays in view with margin whatever the allowance.
         target, _, chains = _epoch_orbit_target()
-        @test spans(plot_epoch_astrometry_orbit(chains, target.params, target.data)) ==
-              spans(plot_epoch_astrometry_orbit(chains, target.params, target.data;
-                                                orbit_frame = 1e6))
+        S2 = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
+        @test S2.names == ["Gaia"] && Nereus._am_gaia_frame_mission(S2) == 1
+        ext2 = max(maximum(S2.x_t) - minimum(S2.x_t), maximum(S2.y_t) - minimum(S2.y_t))
+        m = Nereus._AM_ORBIT_MARGIN * ext2 * (1 - 1e-6)
+        orbit_in(fig) = let l = sky(fig).limits[]
+            all(minimum(l[1]) + m <= x <= maximum(l[1]) - m &&
+                minimum(l[2]) + m <= y <= maximum(l[2]) - m
+                for (x, y) in zip([S2.x_t; 0.0], [S2.y_t; 0.0]))
+        end
+        dflt = plot_epoch_astrometry_orbit(chains, target.params, target.data)
+        huge = plot_epoch_astrometry_orbit(chains, target.params, target.data; orbit_frame = 1e6)
+        @test orbit_in(dflt) && orbit_in(huge)
+        @test maximum(spans(dflt)) <= maximum(spans(huge)) * (1 + 1e-9)
         @test_throws ArgumentError plot_epoch_astrometry_orbit(chains, target.params,
             target.data; orbit_frame = 0.9)
     end

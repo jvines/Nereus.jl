@@ -301,8 +301,10 @@ end
 # (step, parameter, walker); `Array(chains)` would stack the walkers.
 _bt_cube(r) = r.chains.value.data
 
+# Disable burn-in-only walker resets so the longer burn-in follows the same trajectory.
 const _BT_PT = (n_temps = 6, n_walkers = 32, seed = 7, de_move = 0.5,
-                show_progress = false, bridge_headline = false, prune_stranded = false)
+                show_progress = false, bridge_headline = false, prune_stranded = false,
+                stray_reset = false)
 
 # pt_emcee's checkpoint at step 1, rewritten: positions on the flat scale the
 # walkers move on, their log π with its Jacobian, and log L.

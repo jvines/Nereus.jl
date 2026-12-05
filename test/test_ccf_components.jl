@@ -150,7 +150,8 @@ end
         ps = p.config.priors
         @test ps["ccf_K_SIM_B"].lo < 0 < ps["ccf_K_SIM_B"].hi
         @test ps["ccf_gamma_SIM_A"].lo ≈ -40 && ps["ccf_gamma_SIM_A"].hi ≈ 60
-        @test ps["ccf_jit_SIM_1"].lo > 0
+        @test ps["ccf_jit_SIM_1"].lo == 0
+        @test ps["ccf_jit_SIM_1"].dist isa Nereus.HalfCauchy
     end
 
     @testset "likelihood equals the hand computation (static + tied)" begin

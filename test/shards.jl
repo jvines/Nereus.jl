@@ -35,6 +35,7 @@ end
 _in_tier(name) = !(_FAST_TIER && name in SLOW_UNITS)
 
 const TEST_UNITS = [
+    (name = "test_halfcauchy.jl", seconds = 3, files = ["test_halfcauchy.jl"]),
     (name = "inline: foundation + trans-dim state/config/likelihood", seconds = 141, files = String[]),
     (name = "inline: photometry detrending", seconds = 159, files = String[]),
     (name = "inline: polynomial Stein discrepancy", seconds = 2, files = String[]),
@@ -44,6 +45,7 @@ const TEST_UNITS = [
     (name = "astrometry/test_data.jl", seconds = 2, files = ["astrometry/test_data.jl"]),
     (name = "astrometry/test_projection.jl", seconds = 2, files = ["astrometry/test_projection.jl"]),
     (name = "astrometry/test_reflex_kernel.jl", seconds = 3, files = ["astrometry/test_reflex_kernel.jl"]),
+    (name = "astrometry/test_angle_convention.jl", seconds = 1, files = ["astrometry/test_angle_convention.jl"]),
     (name = "astrometry/test_likelihood.jl", seconds = 1, files = ["astrometry/test_likelihood.jl"]),
     (name = "astrometry/test_sine_prior.jl", seconds = 1, files = ["astrometry/test_sine_prior.jl"]),
     (name = "astrometry/test_param_modes.jl", seconds = 3, files = ["astrometry/test_param_modes.jl"]),
@@ -60,16 +62,21 @@ const TEST_UNITS = [
     (name = "astrometry/test_hip_epoch_models.jl", seconds = 43, files = ["astrometry/test_hip_epoch_models.jl"]),
     (name = "astrometry/test_iad_marginalised_residuals.jl", seconds = 2, files = ["astrometry/test_iad_marginalised_residuals.jl"]),
     (name = "astrometry/test_iad_jitter.jl", seconds = 29, files = ["astrometry/test_iad_jitter.jl"]),
+    # Runtime estimated; includes a small deterministic synthetic MAP fit.
+    (name = "astrometry/test_dr4_transit_jitter.jl", seconds = 15, files = ["astrometry/test_dr4_transit_jitter.jl"]),
     (name = "astrometry/test_iad_transit_binning.jl", seconds = 5, files = ["astrometry/test_iad_transit_binning.jl"]),
     (name = "epoch astrometry orbit + trans-dim plot draws (shares a fixture)", seconds = 157, files = ["astrometry/test_epoch_astrometry_orbit.jl", "test_transdim_plot_draws.jl"]),
     (name = "astrometry/test_angle_axis_units.jl", seconds = 104, files = ["astrometry/test_angle_axis_units.jl"]),
     # reflex vs relative sky orbit and its unit. Estimated (2026-12-02).
     (name = "astrometry/test_skyplane_reflex_units.jl", seconds = 40, files = ["astrometry/test_skyplane_reflex_units.jl"]),
+    (name = "astrometry/test_companion_light.jl", seconds = 40, files = ["astrometry/test_companion_light.jl"]),
+    # Exact mode parity plus a small epoch-only MAP recovery; estimated.
+    (name = "astrometry/test_as_only.jl", seconds = 40, files = ["astrometry/test_as_only.jl"]),
     (name = "astrometry/test_hgca_residual_plot.jl", seconds = 52, files = ["astrometry/test_hgca_residual_plot.jl"]),
     (name = "astrometry/test_pm_anomaly_gaia_releases.jl", seconds = 48, files = ["astrometry/test_pm_anomaly_gaia_releases.jl"]),
     (name = "astrometry/test_astrometry_model_plot.jl", seconds = 51, files = ["astrometry/test_astrometry_model_plot.jl"]),
-    # RV fold over the astrometry_model sky panel, both colourings. Estimated (2026-12-02).
-    (name = "astrometry/test_rv_phasefold_astrom_sky.jl", seconds = 40, files = ["astrometry/test_rv_phasefold_astrom_sky.jl"]),
+    # RV/sky panels and named-imager legends across all six astrometry plotters.
+    (name = "astrometry/test_rv_phasefold_astrom_sky.jl", seconds = 80, files = ["astrometry/test_rv_phasefold_astrom_sky.jl"]),
     (name = "astrometry/test_iad_multi_instrument_e2e.jl", seconds = 22, files = ["astrometry/test_iad_multi_instrument_e2e.jl"]),
     (name = "astrometry/test_gaia_epoch_guards.jl", seconds = 2, files = ["astrometry/test_gaia_epoch_guards.jl"]),
     (name = "astrometry/test_gaia_dr4_archive.jl", seconds = 90, files = ["astrometry/test_gaia_dr4_archive.jl"]),
@@ -104,6 +111,8 @@ const TEST_UNITS = [
     (name = "test_gravity_darkening.jl", seconds = 22, files = ["test_gravity_darkening.jl"]),
     (name = "test_gd_workspace_likelihood.jl", seconds = 4, files = ["test_gd_workspace_likelihood.jl"]),
     (name = "test_informed_noise_birth.jl", seconds = 4, files = ["test_informed_noise_birth.jl"]),
+    # Direct-reference comparisons on long-baseline RV grids; runtime estimated.
+    (name = "test_fast_lomb_scargle.jl", seconds = 15, files = ["test_fast_lomb_scargle.jl"]),
     (name = "test_annealed_noise_birth.jl", seconds = 4, files = ["test_annealed_noise_birth.jl"]),
     (name = "test_solution_ladder.jl", seconds = 3, files = ["test_solution_ladder.jl"]),
     (name = "test_noise_swap_samplers.jl", seconds = 41, files = ["test_noise_swap_samplers.jl"]),
@@ -113,30 +122,46 @@ const TEST_UNITS = [
     (name = "test_orbit_derivatives.jl", seconds = 26, files = ["test_orbit_derivatives.jl"]),
     (name = "test_ppc.jl", seconds = 17, files = ["test_ppc.jl"]),
     (name = "test_detection_limits.jl", seconds = 86, files = ["test_detection_limits.jl"]),
+    # Posterior true-mass quantiles and plot serialization; estimated.
+    (name = "test_detection_limits_mass.jl", seconds = 30, files = ["test_detection_limits_mass.jl"]),
     (name = "test_loo.jl", seconds = 12, files = ["test_loo.jl"]),
     (name = "test_model_average.jl", seconds = 120, files = ["test_model_average.jl"]),
     (name = "test_model_stats.jl", seconds = 30, files = ["test_model_stats.jl"]),
+    (name = "test_convergence_stop_fit_health.jl", seconds = 15, files = ["test_convergence_stop_fit_health.jl"]),
     (name = "test_fit_health.jl", seconds = 7, files = ["test_fit_health.jl"]),
     (name = "test_fit_health_run.jl", seconds = 5, files = ["test_fit_health_run.jl"]),
     (name = "test_prior_dicts.jl", seconds = 2, files = ["test_prior_dicts.jl"]),
     (name = "test_fit_binary_sb2.jl", seconds = 100, files = ["test_fit_binary_sb2.jl"]),
     (name = "test_relast_channel.jl", seconds = 6, files = ["test_relast_channel.jl"]),
+    (name = "test_relast_instruments.jl", seconds = 8, files = ["test_relast_instruments.jl"]),
     (name = "test_hgca_gost_channel.jl", seconds = 8, files = ["test_hgca_gost_channel.jl"]),
     (name = "test_gaia_parallax.jl", seconds = 3, files = ["test_gaia_parallax.jl"]),
     (name = "test_gaia_plx_prior.jl", seconds = 2, files = ["test_gaia_plx_prior.jl"]),
+    (name = "test_rv_jitter_default.jl", seconds = 8, files = ["test_rv_jitter_default.jl"]),
     (name = "test_gaia_plx_wiring.jl", seconds = 4, files = ["test_gaia_plx_wiring.jl"]),
     (name = "test_fetch_resume.jl", seconds = 14, files = ["test_fetch_resume.jl"]),
     (name = "test_fit_summary_transdim.jl", seconds = 138, files = ["test_fit_summary_transdim.jl"]),
     # Two short fits (run_job, fit_rv); not yet measured on the CI runner.
     (name = "test_derived_stellar.jl", seconds = 176, files = ["test_derived_stellar.jl"]),
+    (name = "test_tsm_esm.jl", seconds = 60, files = ["test_tsm_esm.jl"]),
     (name = "test_fit_transit_keywords.jl", seconds = 3, files = ["test_fit_transit_keywords.jl"]),
     (name = "test_fit_joint_rho_s.jl", seconds = 74, files = ["test_fit_joint_rho_s.jl"]),
     # The two full default-settings fits, split so they run in different
     # shards. The trans-dim one is the single heaviest unit of the suite: LPT
     # gives it shard 1 to itself, and ci/run_tests.sh gives shard 1 more threads.
     (name = "test_pt_emcee_stranded.jl", seconds = 186, files = ["test_pt_emcee_stranded.jl"]),
+    (name = "test_pt_emcee_map_init.jl", seconds = 3, files = ["test_pt_emcee_map_init.jl"]),
+    (name = "test_pt_emcee_stray_reset.jl", seconds = 3, files = ["test_pt_emcee_stray_reset.jl"]),
+    # Fresh subprocesses compile their selected sampler before readiness. Use
+    # conservative estimates from focused Linux arm64 runs (2026-12-05).
+    (name = "test_signal_checkpoint.jl", seconds = 1800, files = ["test_signal_checkpoint.jl"]),
+    (name = "test_signal_lifecycle.jl", seconds = 900, files = ["test_signal_lifecycle.jl"]),
     (name = "test_pt_emcee_resume.jl", seconds = 39, files = ["test_pt_emcee_resume.jl"]),
+    # Draw layout parity and one-cube allocation bound; runtime estimated.
+    (name = "test_draws_finalize.jl", seconds = 2, files = ["test_draws_finalize.jl"]),
     (name = "test_period_jump.jl", seconds = 90, files = ["test_period_jump.jl"]),
+    # Prior invariance, seeded mode recovery and checkpoint/runner checks; estimated.
+    (name = "test_transdim_period_jump.jl", seconds = 180, files = ["test_transdim_period_jump.jl"]),
     (name = "test_burnin_guard.jl", seconds = 20, files = ["test_burnin_guard.jl"]),
     (name = "test_pt_emcee_progress.jl", seconds = 30, files = ["test_pt_emcee_progress.jl"]),
     (name = "test_burnin_hold.jl", seconds = 88, files = ["test_burnin_hold.jl"]),
@@ -158,8 +183,11 @@ const TEST_UNITS = [
     (name = "test_ess_resume.jl", seconds = 145, files = ["test_ess_resume.jl"]),
     (name = "test_moms_resume.jl", seconds = 95, files = ["test_moms_resume.jl"]),
     (name = "test_transdim_pt_emcee_defaults.jl", seconds = 666, files = ["test_transdim_pt_emcee_defaults.jl"]),
+    # Seeded modest-SNR RV recovery plus mixture/cache checks; runtime estimated.
+    (name = "test_transdim_informed_mix.jl", seconds = 180, files = ["test_transdim_informed_mix.jl"]),
     (name = "test_circular.jl", seconds = 69, files = ["test_circular.jl"]),
     (name = "test_node_flip.jl", seconds = 27, files = ["test_node_flip.jl"]),
+    (name = "test_circular_wrap.jl", seconds = 60, files = ["test_circular_wrap.jl"]),
     (name = "test_de_move.jl", seconds = 4, files = ["test_de_move.jl"]),
     (name = "test_cyclic_inclination.jl", seconds = 9, files = ["test_cyclic_inclination.jl"]),
     # measured: 49 s, one process, 8 threads (2026-11-11)
@@ -226,14 +254,19 @@ const TEST_UNITS = [
     # The bridge-sampling evaluator through the workspace likelihoods.
     (name = "test_bridge_workspace.jl", seconds = 11, files = ["test_bridge_workspace.jl"]),
     (name = "test_bridge_threading.jl", seconds = 2, files = ["test_bridge_threading.jl"]),
+    # Small offset-only fits; runtime estimate, pending a Julia run.
+    (name = "test_bridge_config.jl", seconds = 45, files = ["test_bridge_config.jl"]),
     # The bridge solver and parallel bootstrap against the serial ones they
     # replaced, and the chain's :lp standing in for evaluations.
     (name = "test_bridge_bootstrap.jl", seconds = 19, files = ["test_bridge_bootstrap.jl"]),
     # ESS, R-hat and quantiles on long chains, per parameter on threads.
     (name = "test_postfit_diagnostics.jl", seconds = 5, files = ["test_postfit_diagnostics.jl"]),
     # Prior-only occupancy follows the documented prior on k (1/k!, slab fraction).
+    (name = "test_transdim_balance.jl", seconds = 40, files = ["test_transdim_balance.jl"]),
+    (name = "test_transdim_balance_moms.jl", seconds = 2, files = ["test_transdim_balance_moms.jl"]),
     (name = "test_transdim_prior_only.jl", seconds = 60, files = ["test_transdim_prior_only.jl"]),
     (name = "test_transdim_likelihood_off.jl", seconds = 300, files = ["test_transdim_likelihood_off.jl"]),
+    (name = "test_transdim_offset_shift.jl", seconds = 90, files = ["test_transdim_offset_shift.jl"]),
     (name = "test_ladder_adapt.jl", seconds = 30, files = ["test_ladder_adapt.jl"]),
     # Planet-count report, one convergence verdict, evidence reliability flag.
     (name = "test_transdim_k_report.jl", seconds = 120, files = ["test_transdim_k_report.jl"]),
@@ -252,24 +285,33 @@ const TEST_UNITS = [
     # kernel gradient check: all three carried assertions but were not run
     # until they were listed.
     (name = "test_bridge_evidence.jl", seconds = 1, files = ["test_bridge_evidence.jl"]),
+    (name = "test_bridge_mixture.jl", seconds = 30, files = ["test_bridge_mixture.jl"]),
+    (name = "test_recompute_bridge.jl", seconds = 2, files = ["test_recompute_bridge.jl"]),
     (name = "test_reference_path_evidence.jl", seconds = 4, files = ["test_reference_path_evidence.jl"]),
     (name = "test_phot_determinism.jl", seconds = 0, files = ["test_phot_determinism.jl"]),
     (name = "test_phot_supersampling.jl", seconds = 0, files = ["test_phot_supersampling.jl"]),
     (name = "test_sampler_determinism.jl", seconds = 92, files = ["test_sampler_determinism.jl"]),
     (name = "test_bls_informed_phot.jl", seconds = 4, files = ["test_bls_informed_phot.jl"]),
+    (name = "test_transit_init.jl", seconds = 30, files = ["test_transit_init.jl"]),
     (name = "test_evidence_curved.jl", seconds = 4, files = ["test_evidence_curved.jl"]),
     (name = "test_evidence_gaussian.jl", seconds = 0, files = ["test_evidence_gaussian.jl"]),
     (name = "test_evidence_settling.jl", seconds = 20, files = ["test_evidence_settling.jl"]),
     (name = "test_evidence_settling_samplers.jl", seconds = 60, files = ["test_evidence_settling_samplers.jl"]),
     (name = "test_evidence_headline.jl", seconds = 14, files = ["test_evidence_headline.jl"]),
     (name = "test_mode_laplace.jl", seconds = 8, files = ["test_mode_laplace.jl"]),
+    # Streaming equivalence and allocation budget; estimate pending a Julia run.
+    (name = "test_laplace_streaming.jl", seconds = 10, files = ["test_laplace_streaming.jl"]),
     (name = "verify_rajpaul_kernel_fd.jl", seconds = 0, files = ["verify_rajpaul_kernel_fd.jl"]),
     (name = "test_plot_corner_thinning.jl", seconds = 5, files = ["test_plot_corner_thinning.jl"]),
     (name = "test_plot_corners_split.jl", seconds = 33, files = ["test_plot_corners_split.jl"]),
     (name = "test_font_probe.jl", seconds = 0, files = ["test_font_probe.jl"]),
     (name = "test_rv_fold_ylims.jl", seconds = 14, files = ["test_rv_fold_ylims.jl"]),
+    (name = "test_rv_fold_band.jl", seconds = 40, files = ["test_rv_fold_band.jl"]),
+    # Adaptive eccentric RV fold grid; estimate pending a Julia run.
+    (name = "test_rv_fold_grid.jl", seconds = 10, files = ["test_rv_fold_grid.jl"]),
     (name = "test_periodogram_plot_limits.jl", seconds = 1, files = ["test_periodogram_plot_limits.jl"]),
     (name = "test_rv_timeseries_plot.jl", seconds = 7, files = ["test_rv_timeseries_plot.jl"]),
+    (name = "test_rv_model_ylims.jl", seconds = 20, files = ["test_rv_model_ylims.jl"]),
     (name = "test_rv_ylim_exclude.jl", seconds = 20, files = ["test_rv_ylim_exclude.jl"]),
     (name = "test_progress_time_fmt.jl", seconds = 0, files = ["test_progress_time_fmt.jl"]),
     (name = "test_nested_progress.jl", seconds = 35, files = ["test_nested_progress.jl"]),
@@ -288,9 +330,10 @@ const TEST_UNITS = [
     (name = "test_activity_phase.jl", seconds = 40, files = ["test_activity_phase.jl"]),
     (name = "test_plot_trace_thinning.jl", seconds = 2, files = ["test_plot_trace_thinning.jl"]),
     (name = "test_plot_posteriors_thinning.jl", seconds = 3, files = ["test_plot_posteriors_thinning.jl"]),
-    # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws.
-    # Measured locally (arm64), on its own in a fresh process.
-    (name = "test_plot_memory.jl", seconds = 111, files = ["test_plot_memory.jl"]),
+    # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws,
+    # plus 200-walker PNG + PDF traces at 2.1M draws. The original 111 s was
+    # measured locally (arm64); allow 30 s for the added trace regression.
+    (name = "test_plot_memory.jl", seconds = 141, files = ["test_plot_memory.jl"]),
     (name = "test_plot_precompile_workload.jl", seconds = 26, files = ["test_plot_precompile_workload.jl"]),
     (name = "test_fit_precompile_workload.jl", seconds = 15, files = ["test_fit_precompile_workload.jl"]),
     (name = "test_nonfinite_draws.jl", seconds = 25, files = ["test_nonfinite_draws.jl"]),

@@ -220,10 +220,12 @@ orientation, equivalently uniform in cos(i). The code samples `i`, not `cos i`; 
 lives in the prior. Without it a sampler escapes into face-on configurations with huge `M_sec`
 and tiny `sin i`.
 
-> **There is no astrometry-only mode**, and that is deliberate rather than an oversight. A fit
-> with `iad` and no `rv` is still built as `RVAS`; the block keeps a velocity slot it never
-> uses and the RV likelihood runs over zero observations. It costs nothing and it means one
-> code path.
+> **Use explicit `AS_ONLY` to fit a companion from absolute astrometry alone.** It
+> shares `RVAS`'s orbital/mass slots, priors and photocentre model; `K` is an
+> implied RV amplitude used as a mass scale. Its RV and transit contributions
+> are exactly zero even if the fit contains RV data for another planet.
+> `build_target` still infers `RVAS` when only astrometry is supplied; select
+> `planet_modes = ["AS_ONLY"]` explicitly to use the astrometry-only mode.
 
 ## 2.3 The fit
 
@@ -521,7 +523,7 @@ Hipparcos IAD comes through `fetch_hgca` / the van Leeuwen parser and lands in t
 | phot | `PM_ONLY` | from `b` |
 | rv + phot | `RVPM` | from `b` |
 | **rv + astrom** | **`RVAS`** | **sampled** |
-| **astrom only** | **`RVAS`** | **sampled** |
+| **astrom only** | **`RVAS`** (inferred), `AS_ONLY` (explicit) | **sampled** |
 | rv + phot + astrom | `RVPMAS` | **derived from `b`**, not sampled |
 
 `RVPMAS` deriving `cos i = b(1 + e sin w)/((a/R*)(1 - e^2))` is what stops transit and
@@ -534,7 +536,13 @@ constructor:
 Params(; max_kplanet = 2, planet_modes = [RVAS, RV_ONLY], ...)
 ```
 
-That is the right model for HD 114762 with its wide outer M dwarf. **Note the consequence:** an
+For a transiting RV planet plus an outer companion fitted from absolute
+astrometry alone, use `planet_modes = [RVPMAS, AS_ONLY]`. Measured absolute
+astrometry is required; `gost`, `hip_scans` or relative astrometry alone is not
+enough. `AS_ONLY` still participates in relative astrometry when supplied.
+
+The `[RVAS, RV_ONLY]` example is the right model for HD 114762 with its wide outer
+M dwarf. **Note the consequence:** an
 `RV_ONLY` companion contributes **zero** reflex to the abscissae. That is a modelling
 assumption, not a physical statement, and it should be a deliberate one.
 

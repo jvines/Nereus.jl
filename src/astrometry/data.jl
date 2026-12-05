@@ -68,6 +68,8 @@ disambiguates them in the likelihood.
                                    budgets are not the same and a shared one
                                    lets the better instrument absorb the
                                    other's systematics.
+- `instrument::Vector{String}`  : instrument key per epoch for plots and
+                                   provenance. An empty string is unnamed.
 
 # Invariants
 - All vectors have matching length.
@@ -85,14 +87,33 @@ struct RelAstromData
     corr::Vector{Float64}
     planet_idx::Vector{Int}
     inst::Vector{Int}
+    instrument::Vector{String}
+
+    function RelAstromData(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst, instrument)
+        if instrument === nothing
+            names = fill("", length(t))
+        else
+            instrument isa AbstractVector || throw(ArgumentError("instrument must be a vector of strings"))
+            length(instrument) == length(t) || throw(ArgumentError("instrument length mismatch"))
+            all(x -> x isa AbstractString, instrument) ||
+                throw(ArgumentError("instrument entries must be strings"))
+            names = convert(Vector{String}, instrument)
+        end
+        return new(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst, names)
+    end
 end
+
+RelAstromData(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst) =
+    RelAstromData(t, ra_off, dec_off, ra_err, dec_err, corr, planet_idx, inst, nothing)
 
 """
     RelAstromData(; t, ra_off, dec_off, ra_err, dec_err, corr=nothing,
-                    planet_idx=nothing, inst=nothing)
+                    planet_idx=nothing, inst=nothing, instrument=nothing)
 
 Keyword constructor. Defaults `corr` to all zeros, and `planet_idx` and
 `inst` to all ones (the single-companion, single-imager case).
+`instrument` defaults to empty strings and is independent of the numeric
+jitter groups in `inst`.
 """
 function RelAstromData(;
     t::AbstractVector{<:Real},
@@ -103,6 +124,7 @@ function RelAstromData(;
     corr::Union{Nothing, AbstractVector{<:Real}} = nothing,
     planet_idx::Union{Nothing, AbstractVector{<:Integer}} = nothing,
     inst::Union{Nothing, AbstractVector{<:Integer}} = nothing,
+    instrument = nothing,
 )
     n = length(t)
     n > 0 || throw(ArgumentError("RelAstromData requires at least one epoch"))
@@ -144,6 +166,7 @@ function RelAstromData(;
         corr_vec,
         pidx_vec,
         inst_vec,
+        instrument,
     )
 end
 
@@ -183,18 +206,19 @@ function merge_relast(sources::AbstractVector{RelAstromData})
     length(sources) == 1 && return only(sources)
     t = Float64[]; ra = Float64[]; dec = Float64[]
     ra_e = Float64[]; dec_e = Float64[]; corr = Float64[]
-    pidx = Int[]; inst = Int[]
+    pidx = Int[]; inst = Int[]; instrument = String[]
     offset = 0
     for src in sources
         append!(t, src.t); append!(ra, src.ra_off); append!(dec, src.dec_off)
         append!(ra_e, src.ra_err); append!(dec_e, src.dec_err)
         append!(corr, src.corr); append!(pidx, src.planet_idx)
         append!(inst, src.inst .+ offset)
+        append!(instrument, src.instrument)
         offset += n_relast_inst(src)
     end
     return RelAstromData(; t = t, ra_off = ra, dec_off = dec, ra_err = ra_e,
                          dec_err = dec_e, corr = corr, planet_idx = pidx,
-                         inst = inst)
+                         inst = inst, instrument = instrument)
 end
 
 merge_relast(sources::RelAstromData...) = merge_relast(collect(RelAstromData, sources))
@@ -471,7 +495,17 @@ struct IADData
     # of its head, so nothing is assumed about global ordering: unsorted or
     # unclustered input simply yields singleton groups and the old behaviour.
     grp_head::Vector{Int}
+    # Per-instrument provenance. Gaia epoch loaders set this; generic IAD and
+    # Hipparcos default to false. Used only by the opt-in DR4 noise model.
+    dr4::Vector{Bool}
 end
+
+# Full positional form predating DR4 provenance; generic IAD remains unmarked.
+IADData(t, abscissa, abscissa_err, psi, parallax_factor, pm_factor, inst,
+        ref_params, abscissa_kind, sinpsi, cospsi, weight, log_sigma_sum, grp_head) =
+    IADData(t, abscissa, abscissa_err, psi, parallax_factor, pm_factor, inst,
+            ref_params, abscissa_kind, sinpsi, cospsi, weight, log_sigma_sum,
+            grp_head, fill(false, length(abscissa_kind)))
 
 """
 Epoch-group window, in days. 0.01 d = 14.4 min, comfortably wider than a Gaia
@@ -482,7 +516,7 @@ const _IAD_GROUP_TOL = 0.01
 """
     IADData(; t, abscissa, abscissa_err, psi, parallax_factor=nothing,
               pm_factor=nothing, inst=nothing, ref_params=nothing,
-              abscissa_kind=nothing)
+              abscissa_kind=nothing, dr4=false)
 
 Keyword constructor. `parallax_factor` and `pm_factor` default to
 zeros when not supplied (forward-modeling-only use case).
@@ -507,6 +541,7 @@ function IADData(;
     inst::Union{Nothing, AbstractVector{<:Integer}} = nothing,
     ref_params::Union{Nothing, AbstractVector} = nothing,
     abscissa_kind::Union{Nothing, Symbol, AbstractVector{Symbol}} = nothing,
+    dr4::Union{Bool, AbstractVector{Bool}} = false,
 )
     n = length(t)
     n > 0 || throw(ArgumentError("IADData requires at least one transit"))
@@ -669,6 +704,8 @@ function IADData(;
         end
     end
 
+    dr4_vec = dr4 isa Bool ? fill(dr4, n_inst) : Vector{Bool}(dr4)
+    length(dr4_vec) == n_inst || throw(ArgumentError("dr4 must have one entry per IAD instrument"))
     return IADData(
         t_vec,
         Vector{Float64}(abscissa),
@@ -684,6 +721,7 @@ function IADData(;
         w_vec,
         log_sigma_sum,
         grp_vec,
+        dr4_vec,
     )
 end
 
@@ -749,6 +787,7 @@ function merge_iad(sources::AbstractVector{IADData})
     inst     = Int[]
     refs     = NTuple{5, Float64}[]
     kinds    = Symbol[]
+    dr4      = Bool[]
 
     offset = 0
     for src in sources
@@ -761,12 +800,13 @@ function merge_iad(sources::AbstractVector{IADData})
         append!(inst,     src.inst .+ offset)
         append!(refs,     src.ref_params)
         append!(kinds,    src.abscissa_kind)
+        append!(dr4,      src.dr4)
         offset += n_iad_inst(src)
     end
 
     return IADData(; t = t, abscissa = abscissa, abscissa_err = abs_err,
                    psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac,
-                   inst = inst, ref_params = refs, abscissa_kind = kinds)
+                   inst = inst, ref_params = refs, abscissa_kind = kinds, dr4 = dr4)
 end
 
 merge_iad(sources::IADData...) = merge_iad(collect(IADData, sources))
@@ -792,7 +832,7 @@ function iad_for_inst(d::IADData, m::Integer)
                    parallax_factor = d.parallax_factor[keep],
                    pm_factor = d.pm_factor[keep],
                    ref_params = [d.ref_params[m]],
-                   abscissa_kind = [d.abscissa_kind[m]])
+                   abscissa_kind = [d.abscissa_kind[m]], dr4 = [d.dr4[m]])
 end
 
 """
@@ -952,7 +992,7 @@ function clip_transit_outliers(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
     return clean, report
 end
 
@@ -1006,7 +1046,7 @@ function _iad_bin_groups(iad::IADData, groups)
     end
     return IADData(; t = t, abscissa = a, abscissa_err = e, psi = ψ,
                    parallax_factor = plx, pm_factor = pmf, inst = inst,
-                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
 end
 
 """
@@ -1158,7 +1198,7 @@ function clip_outlier_transits(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
     return clean, report
 end
 
@@ -1204,7 +1244,7 @@ function exclude_transits(iad::IADData, transit_id::AbstractVector{<:Integer},
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
     return clean, report
 end
 

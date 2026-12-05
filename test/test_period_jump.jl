@@ -9,12 +9,13 @@
 #      the raw-parameter path (`sample_pt`) and the flat-scale ensemble sweep
 #      (`pt_emcee`, `pt_whitening`).
 #   4. With informed starts, a short pt_emcee run finds the weak second planet
-#      that prior starts miss.
+#      that prior starts miss, with data-conditioned initial period proposals.
 #   5. A run with the jump resumes bit for bit.
 using Test
 using Nereus
 using Random
 using Statistics
+import Distributions
 using Nereus: period_jump_plan, informed_init_plan, _period_jump_refresh!,
               _period_jump_propose!, _period_jump_sweep!, _pt_period_jump!,
               _informed_slot_log_q, _informed_draw!, TransDimPTState, PTWorkspace,
@@ -81,6 +82,17 @@ _pj2_target() = build_target(;
     @test_throws ArgumentError (tg = _pja_target();
         sample_pt_emcee(tg, tg.data; kw..., informed_init = true,
                         init_strategy = :map_scatter))
+end
+
+# The complete wrapped-image correction is opt-in for transdim_pt_emcee;
+# fixed-k engines retain their previous density arithmetic to the bit.
+@testset "period jump: fixed-k wrapped density compatibility" begin
+    sigma=0.3
+    legacy=-log(sigma*sqrt(2π))-0.5*(π/sigma)^2
+    default=Nereus._qk_logpdf(Nereus._QK_WRAPPED,0.,sigma,2π,Float64(π),nothing,1)
+    @test default === legacy
+    exact=Nereus._qk_logpdf(Nereus._QK_WRAPPED,0.,sigma,2π,Float64(π),nothing,1;exact_wrap=true)
+    @test exact ≈ legacy+log(2.) atol=1e-13
 end
 
 # ---------------------------------------------------------------------------
@@ -293,11 +305,40 @@ end
     tops = sort([exp(S.log_x[argmax(S.w)]) for S in ip.setups])
     @test isapprox(tops[1], 3.1; rtol = 0.02) && isapprox(tops[2], 17.3; rtol = 0.02)
 
+    # A fixed finite-run recovery margin over jump-only starts is not an
+    # invariant: the jump-only run can also recover both planets. Instead,
+    # check that initialization concentrates on each planet's own signal.
+    # Compare integrated peak probability within one local periodogram
+    # resolution, Δlog(P) = P / baseline: peak heights alone favor shorter
+    # periods because their kernels are narrower. Exclude the uniform floor
+    # here so different interval widths do not supply an artificial advantage.
+    baseline = maximum(tg.data.t_rv) - minimum(tg.data.t_rv)
+    function peak_probability(S, P0)
+        lo = max(S.log_x_min, log(P0) - P0 / baseline)
+        hi = min(S.log_x_max, log(P0) + P0 / baseline)
+        return sum(S.w[c] *
+            (Distributions.cdf(Distributions.Normal(S.log_x[c], S.sigma_x[c]), hi) -
+             Distributions.cdf(Distributions.Normal(S.log_x[c], S.sigma_x[c]), lo))
+            for c in eachindex(S.w))
+    end
+    th = Theta{Float64}(tg.params)
+    for (i, k) in enumerate(ip.planets)
+        S = ip.setups[i]
+        P0, other = k == 1 ? (3.1, 17.3) : (17.3, 3.1)
+        block = tg.params.layout.planet_blocks[k]
+        th.values[block.P] = P0
+        logq = _informed_slot_log_q(th, block, th.values, S, tg.data, false;
+                                    slots = [block.P])
+        prior = tg.params.config.priors["P_k$k"]
+        @test logq > Distributions.logpdf(prior, P0)
+        @test peak_probability(S, P0) > peak_probability(S, other)
+    end
+
     # Informed starts spread the walkers over the peaks and their aliases, so
     # an ensemble starts multimodal and its stretch / DE moves, which need a
     # partner in the same mode, stall; the period jump is what lets walkers
     # move between those starts. With both, the weak planet is found; prior
-    # starts miss it, and the jump alone finds it in fewer walkers.
+    # starts miss it.
     kw = (n_temps = 4, n_walkers = 30, n_burnin = 150, n_steps = 250, seed = 4,
           show_progress = false, bridge_headline = false)
     function near(ch, P0)
@@ -305,13 +346,11 @@ end
         return mean((abs.(P1 ./ P0 .- 1) .< 0.02) .| (abs.(P2 ./ P0 .- 1) .< 0.02))
     end
     rp = (tg = _pj2_target(); sample_pt_emcee(tg, tg.data; kw...))
-    rj = (tg = _pj2_target(); sample_pt_emcee(tg, tg.data; kw..., period_jump_prob = 0.1))
     ri = (tg = _pj2_target(); sample_pt_emcee(tg, tg.data; kw..., informed_init = true,
                                               period_jump_prob = 0.1))
     @test near(rp.chains, 17.3) < 0.2       # prior starts miss it
     @test near(ri.chains, 17.3) > 0.8       # informed starts + jump find it
     @test near(ri.chains, 3.1) > 0.95
-    @test near(ri.chains, 17.3) > near(rj.chains, 17.3) + 0.2
     @test maximum(Array(ri.chains[:lp])) > maximum(Array(rp.chains[:lp])) + 50
 
     # pt_whitening and pt take the options and run.

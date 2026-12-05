@@ -107,6 +107,7 @@ end
 # Single-line axis label `$symbol$ (unit)` — for x-axes.
 function _sci_label(name, params)
     sym = _sci_sym(name)
+    is_implied_K(String(name), params) && (sym *= "\\;[\\mathrm{implied}]")
     # A free TTV offset says which transit it holds (src/ttv.jl).
     ep = ttv_name_epoch(params.config, String(name))
     ep === nothing || (sym *= "\\;[\\mathrm{epoch}\\;$ep]")
@@ -187,6 +188,7 @@ end
 
 function _sci_ylabel(name, params)
     sym = _sci_sym_u(name)
+    is_implied_K(String(name), params) && (sym *= " [implied]")
     ep = ttv_name_epoch(params.config, String(name))
     ep === nothing || (sym *= " [epoch $ep]")
     u = first(sci_param_unit(name, params))

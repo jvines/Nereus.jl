@@ -175,14 +175,14 @@ end
         set_param!(th, "sigma_iad_G", 0.3)
         @test iad_jitter(th, 1) == 0.3
         @test iad_jitter(th, 2) == 0.0              # no such instrument: zero
-        # Default prior: ModJeffreys from 0, knee at the median reported error,
-        # cap at ten times it -- the same shape as `sigma_as_*`.
+        # Default prior: half-Cauchy from 0, knee at the median reported error,
+        # cap at 1000 times it -- the same shape as `sigma_as_*`.
         k = findfirst(==("sigma_iad_G"), p.layout.unfrozen_names)
         pr = p.layout.unfrozen_priors[k]
-        @test pr.dist isa Nereus.ModJeffreys
+        @test pr.dist isa Nereus.HalfCauchy
         @test pr.lo == 0.0
-        @test pr.dist.knee ≈ median(iad1.abscissa_err)
-        @test pr.hi ≈ 10 * median(iad1.abscissa_err)
+        @test pr.dist.scale ≈ median(iad1.abscissa_err)
+        @test pr.hi ≈ 1000 * median(iad1.abscissa_err)
         # A jitter railing at zero is a value, not a pathology: it is in the
         # set fit_health / the science tables / the MAP exempt at the lower bound.
         @test "sigma_iad_G" in Nereus.jitter_names(p)

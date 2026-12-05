@@ -32,9 +32,10 @@ function _plotmem_fixture()
     return params, data, vals
 end
 
-function _plotmem_chain(params, vals, n, n_walk; seed = 5)
+function _plotmem_chain(params, vals, n, n_walk;
+                        seed = 5, param_names = params.layout.unfrozen_names)
     rng = MersenneTwister(seed)
-    nm = params.layout.unfrozen_names
+    nm = param_names
     n_iter = n ÷ n_walk
     arr = zeros(n_iter, length(nm) + 1, n_walk)
     for w in 1:n_walk, i in 1:n_iter
@@ -230,6 +231,48 @@ _plotmem_stage(chains, params, data) = Nereus._make_plots(
         @test !haskey(figs, "b")
     end
 
+    @testset "PDF traces of 2.1M draws allocate one raster per figure" begin
+        # Keep the failing run's walker/iteration shape, but only two reported
+        # parameters so the PNG + PDF exports stay a small part of this suite.
+        # Both chains draw 1500 points per walker at the default max_points.
+        nm = params.layout.unfrozen_names[1:2]
+        small = _plotmem_chain(params, vals, 300_000, 200; param_names = nm)
+        large = _plotmem_chain(params, vals, 2_100_000, 200; param_names = nm)
+        @test size(large) == (10_500, length(nm) + 1, 200)
+        prev_scenes = Nereus._RELEASE_SCENES[]
+        prev_memory = Nereus._RELEASE_MEMORY[]
+        prev_at = Nereus._RELEASED_AT[]
+        # The batch runner sets these for the original ~50-column chain. Set
+        # them explicitly here: reducing the column count also reduces its size
+        # below _large_chain's 128 MiB threshold.
+        Nereus._RELEASE_SCENES[] = true
+        Nereus._RELEASE_MEMORY[] = true
+        Nereus._RELEASED_AT[] = Base.gc_bytes()
+        try
+            mktempdir() do d
+                render(ch) = plot_trace(ch, params; output = d, save_pdf = true)
+                @test isempty(render(small))         # compile PNG and PDF paths
+                a1 = @allocated render(small)
+                a2 = @allocated render(large)
+                # At the default 1200 x 700 size, 200 separate rasterized Lines
+                # allocate gigabytes of full-axis images per PDF. A single
+                # raster plus the thinned geometry fits well within 256 MiB per
+                # parameter, including the PNG export and scene construction.
+                @test a2 < length(nm) * 256 * 2^20
+                @test a2 - a1 < 16 * 2^20            # no whole-column copies
+                for name in nm, ext in ("png", "pdf")
+                    path = joinpath(d, "traces", "$name.$ext")
+                    @test isfile(path)
+                    @test filesize(path) > 0
+                end
+            end
+        finally
+            Nereus._RELEASE_SCENES[] = prev_scenes
+            Nereus._RELEASE_MEMORY[] = prev_memory
+            Nereus._RELEASED_AT[] = prev_at
+        end
+    end
+
     @testset "a large chain's figures collect once enough is allocated" begin
         # `_save_plot` collects (when `_make_plots` turns it on) only once
         # `_RELEASE_EVERY` bytes have been allocated since the last collection.
@@ -254,7 +297,9 @@ _plotmem_stage(chains, params, data) = Nereus._make_plots(
     end
 
     @testset "the plotting stage allocates little per draw" begin
-        n1, n2 = 100_000, 300_000                    # both above the 60,000-draw band
+        # both above the 60,000-draw band and the RV fold's 100,000 draws (taken
+        # from the 85 % credible pool: 150,000 draws give 127,500)
+        n1, n2 = 150_000, 350_000
         c1 = _plotmem_chain(params, vals, n1, 8)
         c2 = _plotmem_chain(params, vals, n2, 8)
         # Compile on the larger chain: above `max_draws` the corners are thinned

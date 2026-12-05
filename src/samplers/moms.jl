@@ -111,7 +111,7 @@ carrying the MoMS off-values along with the window, so the stored draws live in
 one chart. With `n_chains > 1` it does not (see the note in the body); the
 output-side re-cut in `run_job` / `fit_*` covers those draws.
 """
-function sample_moms(
+@checkpoint_signals (informed_birth_fraction == 0 ? checkpoint : nothing) function sample_moms(
     target::NereusTarget,
     data::Data;
     td::TransDimConfig,
@@ -218,6 +218,9 @@ function sample_moms(
         rv = _multichain_recut_setup!(target, Any[ck.state for ck in cks],
                                       n_chains, n_warmup, td.planets)
         per_chain_samples = n_per_chain
+        signal_group = ck_file === nothing ? nothing :
+            _CheckpointStopGroup([ck.state === nothing ? 0 : ck.state.iter for ck in cks],
+                                 n_warmup + n_per_chain)
         tasks = Vector{Task}(undef, n_chains)
         for c in 1:n_chains
             chain_seed = seed + 1000 * (c - 1)
@@ -233,6 +236,7 @@ function sample_moms(
                 within_model = within_model,
                 informed_birth_fraction = informed_birth_fraction,
                 recut_circular = rv !== nothing, rendezvous = rv,
+                signal_group, signal_chain = c,
                 shared_windows = true,
                 ck_path = ck_c.path, ck_fp = ck_c.fp, ck = ck_c.state,
                 checkpoint_interval = checkpoint_interval,
@@ -242,7 +246,7 @@ function sample_moms(
                 rv === nothing || _rendezvous_leave!(rv)
             end
         end
-        results = [fetch(t) for t in tasks]
+        results = _checkpoint_fetch(tasks)
         chains = MCMCChains.chainscat((r[1] for r in results)...)
         total_evals = sum(r[2] for r in results)
         return chains, total_evals, results[1][3]   # strategy from chain 1
@@ -310,6 +314,8 @@ function _sample_moms_one(
     ck_fp::NamedTuple = NamedTuple(),
     ck::Union{Nothing,NamedTuple} = nothing,
     checkpoint_interval::Float64 = 900.0,
+    signal_group::Union{Nothing,_CheckpointStopGroup} = nothing,
+    signal_chain::Int = 1,
     stop_after::Int = 0,
     n_scouts::Int = 16,
 )
@@ -660,7 +666,8 @@ function _sample_moms_one(
 
         # ---- Checkpoint: every `checkpoint_interval` s, on the last
         # iteration, and where the testing hook stops (src/checkpoint.jl) ----
-        if ck_path !== nothing && (iter == n_total_iter || iter == stop_after ||
+        signal_stop = _checkpoint_stop_requested(ck_path, iter, signal_group, signal_chain)
+        if ck_path !== nothing && (signal_stop || iter == n_total_iter || iter == stop_after ||
                                    time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "moms", ck_fp, (; iter, rng,
                 values = theta.values,
@@ -685,8 +692,10 @@ function _sample_moms_one(
                 circ = circ === nothing ? nothing : (draws = circ.draws, tick = circ.tick),
                 windows = circular_windows(params),
                 sample_idx, samples = samples[1:sample_idx, :]))
+            signal_stop |= _checkpoint_signal_at_boundary(signal_group, signal_chain, iter)
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, iter, pb)
         iter == stop_after && break
     end
     finish!(pb)

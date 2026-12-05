@@ -37,6 +37,7 @@ end
         ("Uniform",                        UniformPrior(-3.0, 4.0)),
         ("LogUniform",                     LogUniformPrior(0.1, 100.0)),
         ("ModJeffreys",                    ModJeffreysPrior(1.0, 50.0)),
+        ("HalfCauchy",                     HalfCauchyPrior(1.0, 50.0)),
         ("Sine",                           SinePrior()),
         ("WrappedSine",                    WrappedSinePrior()),
         ("polar truncated Normal",         Nereus.polar_lift(NormalPrior(1.2, 0.4, 0.0, 1.0π))),

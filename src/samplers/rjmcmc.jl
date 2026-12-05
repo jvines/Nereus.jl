@@ -105,7 +105,7 @@ in one chart. With `n_chains > 1` it does not -- see the note in the body -- and
 the output-side re-cut in `run_job` / `fit_*` is what makes those draws
 contiguous.
 """
-function sample_rjmcmc(
+@checkpoint_signals function sample_rjmcmc(
     target::NereusTarget,
     data::Data;
     td::TransDimConfig,
@@ -214,6 +214,9 @@ function sample_rjmcmc(
     # relabelled into them on restore.
     rv = _multichain_recut_setup!(target, ck === nothing ? nothing : ck.chains,
                                   n_chains, n_warmup, td.planets)
+    signal_group = ck === nothing ? nothing :
+        _CheckpointStopGroup([st === nothing ? 0 : st.iter for st in ck.chains],
+                             n_warmup + per_chain_samples)
     tasks = Vector{Task}(undef, n_chains)
     for c in 1:n_chains
         chain_seed = seed + 1000 * (c - 1)
@@ -233,6 +236,7 @@ function sample_rjmcmc(
             show_progress = chain_show_progress,
             progress_every = progress_every,
             recut_circular = rv !== nothing, rendezvous = rv,
+            signal_group,
             shared_windows = true,
             ck = ck, chain = c,
             checkpoint_interval = checkpoint_interval,
@@ -243,7 +247,7 @@ function sample_rjmcmc(
             rv === nothing || _rendezvous_leave!(rv)
         end
     end
-    results = [fetch(t) for t in tasks]
+    results = _checkpoint_fetch(tasks)
     # `MCMCChains.chainscat` concatenates along the chain axis so Rhat/
     # ESS work correctly. Inner chain has shape (n_samples, n_params, 1);
     # output has (n_samples, n_params, n_chains).
@@ -271,6 +275,7 @@ function _sample_rjmcmc_one(
     ck::Union{Nothing,_RJCheckpoint} = nothing,   # shared checkpoint file
     chain::Int = 1,                               # this chain's slot in it
     checkpoint_interval::Float64 = 900.0,
+    signal_group::Union{Nothing,_CheckpointStopGroup} = nothing,
     stop_at::Int = 0,                             # _RJMCMC_STOP_AT
     n_scouts::Int = 16,                           # scouted start (src/samplers/scouts.jl)
 )
@@ -550,7 +555,8 @@ function _sample_rjmcmc_one(
 
         # ---- Checkpoint: every `checkpoint_interval` s and on the last
         # iteration (src/checkpoint.jl) ------------------------------------
-        if ck !== nothing && (iter == n_total_iter || iter == stop_at ||
+        signal_stop = _checkpoint_stop_requested(ck, iter, signal_group, chain)
+        if ck !== nothing && (signal_stop || iter == n_total_iter || iter == stop_at ||
                               time() - last_ck >= checkpoint_interval)
             _rj_save!(ck, chain, (; iter, values = copy(theta.values),
                 td = copy(theta.td), log_pi, log_L, rng = copy(rng),
@@ -561,8 +567,10 @@ function _sample_rjmcmc_one(
                        (draws = deepcopy(circ.draws), tick = circ.tick),
                 windows = circular_windows(params),
                 informed = _informed_snapshot(informed)))
+            signal_stop |= _checkpoint_signal_at_boundary(signal_group, chain, iter)
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, iter, pb)
         iter == stop_at && throw(InterruptException())
     end
     finish!(pb)
@@ -612,7 +620,10 @@ function _prior_widths(layout::ParamsLayout)
         hi = packed.uppers[i]
         tid = packed.type_ids[i]
         w = hi - lo
-        if !isfinite(w) || w ≤ 0
+        if tid == PACKED_HALFCAUCHY
+            # The central mass sets proposal scales even with a very wide cap.
+            widths[i] = min(w, packed.params[i, 1])
+        elseif !isfinite(w) || w ≤ 0
             widths[i] = 1.0
         elseif tid == PACKED_LOGUNIFORM || tid == PACKED_MODJEFFREYS
             s = something(log_scale_shift(layout.unfrozen_priors[i]), 0.0)
