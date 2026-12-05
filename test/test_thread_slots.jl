@@ -104,9 +104,10 @@ using Nereus: _chunk_ranges, _nthread_slots, _nthread_chunks, _interleaved_task
         end
         # Everything else is chunk-keyed (`_chunk_ranges`), so it has no reason
         # to name a thread id at all. A new entry here needs a reason and
-        # `_nthread_slots()` sizing.
+        # `_nthread_slots()` sizing if it indexes scratch storage.
         allowed = Set([
             "src/threading.jl",                       # the helper, documenting the rule
+            "src/checkpoint_signals.jl",              # POSIX signal masks require native thread 1
             "src/samplers/nested.jl",                 # NestedSamplers owns the scheduling
             "src/samplers/nuts.jl",                   # diagnostic message, not an index
             "vendor/NestedSamplers/src/parallel.jl",  # upstream fork, thread-keyed walks
