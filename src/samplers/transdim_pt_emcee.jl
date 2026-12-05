@@ -95,6 +95,9 @@ struct TransDimPTemceeResult
     # noise model -> planet). Counted in the sampling loop since the move existed;
     # reported here so a run's k transitions are all in the result.
     planet_noise_swap::Dict{String, Int}
+    # Period jumps: raw counts by (temperature, planet slot), including burn-in.
+    period_jump_proposed::Matrix{Int}
+    period_jump_accepted::Matrix{Int}
 end
 
 # ------------------------------------------------------------------
@@ -245,6 +248,91 @@ function _td_shift_rv_offsets!(proposal::Theta, source::Theta, k::Int,
         wsum > 0 && (proposal.values[j] += sign * (wvsum / wsum))
     end
     return proposal
+end
+
+# Each slot has its own fixed-k proposal. Its reference is the highest
+# logπ + logL COLD walker in which that slot is active, including that walker's
+# entire active set when subtracting the OTHER planets. No active cold walker
+# means no refresh for that slot (retain its previous setup, possibly nothing).
+# Called only on `_period_jump_refresh_due`: adaptation ends at the first
+# recorded step, so every recorded transition uses one fixed proposal object.
+function _td_period_jump_refresh!(plan::PeriodJumpPlan, theta::Theta,
+                                  state, td_states, logπ_arr, logL_arr,
+                                  unfrozen_idx, data::Data)
+    for (i, k) in enumerate(plan.planets)
+        best = 0; bv = -Inf
+        for w in axes(state, 2)
+            tds = td_states[1, w]
+            k <= length(tds.planet_active) && tds.planet_active[k] || continue
+            v = logπ_arr[1, w] + logL_arr[1, w]
+            (isfinite(v) && v > bv) && (bv = v; best = w)
+        end
+        best == 0 && continue
+        _pj_load!(theta, state, 1, best, unfrozen_idx, nothing)
+        copy_into!(theta.td, td_states[1, best])
+        plan.setups[i] = _period_jump_setup(theta, k, data)
+    end
+    return plan
+end
+
+# The joint map (u, γ) -> (u', γ + Δ(u) - Δ(u')) has unit Jacobian.
+# The proposal density on u and its Hastings correction are unchanged.
+function _td_period_jump_propose!(theta::Theta, i::Int, plan::PeriodJumpPlan,
+                                  data::Data, rng::AbstractRNG, offset_shift::Bool)
+    k = plan.planets[i]
+    offset_shift && _td_shift_rv_offsets!(theta, theta, k, data, 1.0)
+    lq = _period_jump_propose!(theta, i, plan, data, rng)
+    isfinite(lq) || return lq
+    offset_shift && _td_shift_rv_offsets!(theta, theta, k, data, -1.0)
+    return lq
+end
+
+# Unlike pt_emcee, transdim_pt_emcee stores RAW x and RAW logπ, not flat y
+# and logπ + Σy. Thus Δlogπ here already is the raw-prior difference; there
+# is no flat-scale Jacobian to subtract. The active set is unchanged, so all
+# inclusion/spike terms cancel. `eval!` is the same reference/likelihood split
+# used by the within-model stretch and DE moves (also for untemper_transit).
+function _td_period_jump_sweep!(eval!::F, state::Array{Float64,3}, td_states,
+                                logπ_arr, logL_arr, βs, plan::PeriodJumpPlan,
+                                data::Data, prob::Float64, rngs, bufs, thetas,
+                                unfrozen_idx, offset_shift::Bool,
+                                proposed, accepted) where {F}
+    n_t, n_w, n_dim = size(state)
+    n_evals = Threads.Atomic{Int}(0)
+    chunks = _chunk_ranges(n_t * n_w, length(bufs))
+    Threads.@threads :static for slot in eachindex(chunks)
+        for task_idx in chunks[slot]
+            t = (task_idx - 1) ÷ n_w + 1
+            w = (task_idx - 1) % n_w + 1
+            rng = rngs[task_idx]; buf = bufs[slot]; theta = thetas[slot]
+            tds = td_states[t, w]
+            for (i, k) in enumerate(plan.planets)
+                k <= length(tds.planet_active) && tds.planet_active[k] || continue
+                rand(rng) < prob || continue
+                _pj_load!(theta, state, t, w, unfrozen_idx, nothing)
+                copy_into!(theta.td, tds)
+                Threads.atomic_add!(proposed[t, k], 1)
+                lq = _td_period_jump_propose!(theta, i, plan, data, rng, offset_shift)
+                isfinite(lq) || continue
+                @inbounds for d in 1:n_dim
+                    buf[d] = theta.values[unfrozen_idx[d]]
+                end
+                lp, ll = eval!(buf, t, w, slot)
+                Threads.atomic_add!(n_evals, 1)
+                log_ratio = βs[t] * (ll - logL_arr[t, w]) +
+                            (lp - logπ_arr[t, w]) + lq
+                if log(rand(rng)) < log_ratio
+                    @inbounds for d in 1:n_dim
+                        state[t, w, d] = buf[d]
+                    end
+                    logπ_arr[t, w] = lp
+                    logL_arr[t, w] = ll
+                    Threads.atomic_add!(accepted[t, k], 1)
+                end
+            end
+        end
+    end
+    return n_evals[]
 end
 
 # Per-parameter RWM step size for post-birth refinement, in NATURAL units.
@@ -674,7 +762,8 @@ With `offset_shift::Bool = true`, each planet birth subtracts the newborn's
 RV signal averaged with weights `1/rv_err^2` from every sampled RV offset;
 death adds the killed planet's mean back. Shared offsets use all epochs in
 their group, and frozen or marginalised offsets are untouched. This preserves
-each offset group's weighted mean RV. The shift depends only on the planet
+each offset group's weighted mean RV. Period jumps add the old planet's mean
+and subtract the new one's. The shift depends only on the planet
 and data and has unit Jacobian, so the Hastings ratio is unchanged; acceptance
 scores the shifted posterior, including the offset priors. Set
 `transdim.offset_shift` to `false` in a runner job to disable it.
@@ -802,6 +891,17 @@ scores the shifted posterior, including the offset priors. Set
   moves -- the walker's active ones, on the same scales, with the same
   Jacobian -- and leaves parked and held ones where they are. `0` is the
   stretch-only kernel, and draws exactly what it did.
+- `period_jump_prob::Real = 0.1`: probability per walker, step and eligible
+  active planet slot of a within-model period jump; 0 disables it. Uses the
+  informed residual-periodogram and harmonic kernels of `sample_pt_emcee`,
+  over each slot's own period prior, with tempered Metropolis-Hastings
+  acceptance. Inactive slots never jump. Each slot's setup is refreshed from
+  the best cold walker with that slot active (highest log prior plus log
+  likelihood), on the fixed-k burn-in schedule, then held fixed for sampling.
+  A slot with no active cold walker skips that refresh. With `offset_shift`,
+  sampled RV offsets shift by the old planet's weighted mean signal minus
+  the new one's. Counts by temperature and slot are in `period_jump_proposed`
+  and `period_jump_accepted`, and in the progress and final report.
 - `noise_state_swap::Bool = true`, `noise_state_min_draws::Int = 200`,
   `noise_state_inflate::Real = 1.0`, `noise_state_share::Real = 0.8`,
   `noise_state_tries::Int = 4`, `noise_state_seed_steps::Int = 2000` — state
@@ -850,7 +950,7 @@ scores the shifted posterior, including the offset priors. Set
   at least the first half of burn-in, until the β = 1 rung stops climbing, then
   drawn from its prior walker by walker. Only a
   parameter every model has can be held; not a planet or noise-model slot, or
-  one the node flip or the λ slide moves.
+  one the node flip, λ slide or period jump moves (including shifted RV offsets).
 - `checkpoint=nothing` — path of a state file. The sampler writes its whole
   state there (every rung's walkers and their models, the ladder, every RNG
   stream, the MoMS proposal scales and off-values, the counters, the ladder
@@ -870,7 +970,7 @@ scores the shifted posterior, including the offset priors. Set
   extension continues it, as in `sample_pt_emcee`.
 
 # Notes
-- Within-step ordering: stretch on continuous params → MoMS planet
+- Within-step ordering: stretch/DE on continuous params → period jump → MoMS planet
   move per (walker, temp) → swap between temperatures. The MoMS move
   fires with probability `td.transdim_fraction` per (walker, temp)
   per step.
@@ -966,6 +1066,7 @@ function sample_transdim_pt_emcee(
     swap_min::Real = 0.05,
     stretch_a::Real = 2.0,
     de_move::Real = DE_MOVE_DEFAULT,
+    period_jump_prob::Real = 0.1,
     seed::Int = 1,
     thin::Int = 1,
     show_progress::Bool = true,
@@ -1033,6 +1134,7 @@ function sample_transdim_pt_emcee(
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
     p_de                    = _de_check(de_move)
+    p_pj                    = _period_jump_check(period_jump_prob)
     ladder_adapt_ν0         = Float64(ladder_adapt_ν0)
     ladder_adapt_K          = Float64(ladder_adapt_K)
     ladder_adapt_method in _LADDER_ADAPT_METHODS || throw(ArgumentError(
@@ -1073,6 +1175,14 @@ function sample_transdim_pt_emcee(
     n_dim   = length(layout.unfrozen_idx)
     unfrozen_idx = layout.unfrozen_idx
     max_k   = td.max_kplanet
+    pj_plan = if p_pj > 0
+        all_pj = period_jump_plan(params, data)
+        keep = findall(k -> k <= max_k, all_pj.planets)
+        isempty(keep) ? nothing : PeriodJumpPlan(all_pj.planets[keep],
+            all_pj.slots[keep], all_pj.dims[keep], all_pj.setups[keep])
+    else
+        nothing
+    end
     td_debug = get(ENV, "TD_DEBUG_BIRTHS", "0") == "1"
     td_debug && empty!(_TD_DEBUG_EVENTS)
 
@@ -1139,7 +1249,7 @@ function sample_transdim_pt_emcee(
                noise_state_inflate = Float64(noise_state_inflate),
                noise_state_share = Float64(noise_state_share), noise_state_tries,
                noise_state_seed_steps) : (;))...,
-        _burnin_hold_fp(hold, params)..., _de_fp(p_de)...,
+        _burnin_hold_fp(hold, params)..., _de_fp(p_de)..., _period_jump_fp(p_pj)...,
         (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
@@ -1206,8 +1316,11 @@ function sample_transdim_pt_emcee(
     # held coordinate (`is_held`, cleared at the release). Only an always-on
     # coordinate no other move writes can be held.
     # (`hold` itself is resolved before the checkpoint fingerprint, above.)
+    pj_offset_dims = pj_plan !== nothing && offset_shift &&
+                     !params.config.parametrization.marginalize_gamma ?
+        findall(j -> j in layout.systemic.rv_gamma, unfrozen_idx) : Int[]
     _burnin_hold_forbid(hold, params,
-        vcat(findall(!=(0), dim_owner), jitter_refine_idx,
+        vcat(findall(!=(0), dim_owner), jitter_refine_idx, pj_offset_dims,
              reduce(vcat, (vcat(f.shift, f.negate) for f in flips); init = Int[]),
              reduce(vcat, (Int[sl.mo, sl.se, sl.sc] for sl in slides); init = Int[]));
         sampler = "transdim_pt_emcee")
@@ -1981,6 +2094,19 @@ function sample_transdim_pt_emcee(
     slide_proposed  = zeros(Int, n_temps)
     slide_accepted  = zeros(Int, n_temps)
     flip_eval(buf, t, w, slot) = eval_bounded!(buf, td_states[t, w], slot)
+    # Stream 7 is independent of the stretch, trans-dim, flip and slide RNGs.
+    # Separate scratch Thetas: eval_bounded! writes thread_theta itself.
+    rngs_pj = pj_plan === nothing ? MersenneTwister[] :
+        [MersenneTwister(_walker_seed(seed, 7, i)) for i in 1:(n_temps * n_walkers_eff)]
+    pj_thetas = pj_plan === nothing ? Theta{Float64}[] :
+        [Theta{Float64}(params; td = TransDimState(max_planets = max_k,
+             n_noise = n_noise_slots)) for _ in 1:n_slots]
+    pj_ref = Theta{Float64}(params; td = TransDimState(max_planets = max_k,
+                                                     n_noise = n_noise_slots))
+    pj_prop_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps, _ in 1:max_k]
+    pj_acc_temp = [Threads.Atomic{Int}(0) for _ in 1:n_temps, _ in 1:max_k]
+    pj_proposed = zeros(Int, n_temps, max_k)
+    pj_accepted = zeros(Int, n_temps, max_k)
     # The pruning's own evaluations (`_td_prune_stranded!`), counted, and the
     # full-circle angles it measures on the circle.
     prune_eval(x, tds) = (Threads.atomic_add!(n_evals_atomic, 1);
@@ -2923,6 +3049,11 @@ function sample_transdim_pt_emcee(
         foreach(copy!, rngs_h1, ck.rngs_h1); foreach(copy!, rngs_h2, ck.rngs_h2)
         foreach(copy!, rngs_td, ck.rngs_td); foreach(copy!, rngs_flip, ck.rngs_flip)
         foreach(copy!, rngs_slide, ck.rngs_slide)
+        if pj_plan !== nothing
+            foreach(copy!, rngs_pj, ck.rngs_pj)
+            pj_plan.setups .= ck.pj_setups
+            pj_proposed .= ck.pj_proposed; pj_accepted .= ck.pj_accepted
+        end
         foreach((a, b) -> a .= b, strategy.off_values, ck.moms_off_values)
         foreach((a, b) -> a .= b, strategy.scales, ck.moms_scales)
         adapt_n_attempts .= ck.adapt_n_attempts; adapt_n_accepts .= ck.adapt_n_accepts
@@ -2996,6 +3127,10 @@ function sample_transdim_pt_emcee(
     try
     for step in (step0 + 1):n_steps
         cur_step = step; step_keep0 = keep_idx
+        if pj_plan !== nothing && _period_jump_refresh_due(step, b_end)
+            _td_period_jump_refresh!(pj_plan, pj_ref, state, td_states, logπ_arr,
+                                     logL_arr, unfrozen_idx, data)
+        end
         do_half_step!(tasks_h1, :h1); _np_chk("h1", step)
         do_half_step!(tasks_h2, :h2); _np_chk("h2", step)
         if !isempty(flips)
@@ -3022,6 +3157,17 @@ function sample_transdim_pt_emcee(
                 slide_accepted[t] += Threads.atomic_xchg!(slide_acc_temp[t],  0)
             end
             _np_chk("lambda_slide", step)
+        end
+        if pj_plan !== nothing
+            Threads.atomic_add!(n_evals_atomic,
+                _td_period_jump_sweep!(flip_eval, state, td_states, logπ_arr, logL_arr,
+                    βs, pj_plan, data, p_pj, rngs_pj, thread_proposal, pj_thetas,
+                    unfrozen_idx, offset_shift, pj_prop_temp, pj_acc_temp))
+            for j in eachindex(pj_proposed)
+                pj_proposed[j] += Threads.atomic_xchg!(pj_prop_temp[j], 0)
+                pj_accepted[j] += Threads.atomic_xchg!(pj_acc_temp[j], 0)
+            end
+            _np_chk("period_jump", step)
         end
         do_transdim_step!(step); _np_chk("transdim", step)
         if sp_on && step <= n_burnin
@@ -3296,6 +3442,9 @@ function sample_transdim_pt_emcee(
                               # the DE move's at β = 1, when it is on
                               (p_de > 0 ? (:β1_de => round(de_accepted[1] /
                                   max(de_proposed[1], 1), digits = 3),) : ())...,
+                              (pj_plan === nothing ? () : (:pj_β1 => join(
+                                  ("k$k=$(pj_accepted[1, k])/$(pj_proposed[1, k])"
+                                   for k in pj_plan.planets), ","),))...,
                               _td_progress_fields(td.planets, td.noise, td_rate, td_acc,
                                                   accept_noise_transdim,
                                                   propose_noise_transdim)...,
@@ -3345,6 +3494,7 @@ function sample_transdim_pt_emcee(
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
                 informed = _informed_cache_snapshot(rngs_td, informed_keys),
                 evidence_blocks = ev_blocks,
+                _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 noise_state = (; props = sp_props, kprops = sp_kprops, buf = sp_buf, n = sp_n,
                                ens = sp_ens, ens_calls = sp_ens_calls[])))
             last_ck = time()
@@ -3382,6 +3532,11 @@ function sample_transdim_pt_emcee(
                                      flip_accepted)
     show_progress && _lambda_slide_info("td-pt_emcee", slides, params,
                                         slide_proposed, slide_accepted)
+    if show_progress && pj_plan !== nothing
+        counts = (; slots = pj_plan.planets, proposed = pj_proposed[:, pj_plan.planets],
+                    accepted = pj_accepted[:, pj_plan.planets])
+        @info "td-pt_emcee: period jumps accepted/proposed by slot (rungs cold first)" counts...
+    end
     show_progress && sum(pruned) > 0 && @info "td-pt_emcee: burn-in moved " *
         "$(sum(pruned)) stranded walker state(s), model included, onto their " *
         "rung's mode ($(pruned[1]) at β = 1), each from a region whose total " *
@@ -3519,6 +3674,7 @@ function sample_transdim_pt_emcee(
         Dict{String, Int}("proposed" => pswap_prop[], "accepted" => pswap_acc[],
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
+        copy(pj_proposed), copy(pj_accepted),
     )
 end
 

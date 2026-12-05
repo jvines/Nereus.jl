@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- `transdim_pt_emcee` jumps active planets between residual-periodogram and harmonic period modes within a fixed model (default `period_jump_prob = 0.1`; 0 disables), with reversible RV offset shifts and setups frozen after burn-in.
+
 - Relative astrometry accepts optional per-row instrument names in values and CSV inputs. Sky, time-series and residual plots show separate cool-palette series with `output.instrument_names` display labels; names survive saved inputs and provenance without changing the likelihood or jitter groups.
 
 - RV phase-folded model curves and credible bands resolve eccentric periastron passages with a shared phase grid sampled uniformly in phase and true anomaly; SB2 binary folds use the same grid, and folds with eccentricity below 0.1 keep their original sampling.
