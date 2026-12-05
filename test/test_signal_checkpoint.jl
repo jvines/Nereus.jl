@@ -16,7 +16,7 @@ function _signal_child(script, dir)
     return p, log
 end
 
-function _signal_wait(p, predicate; seconds = 180)
+function _signal_wait(p, predicate; seconds = _SIGNAL_STARTUP_TIMEOUT)
     timedwait(() -> predicate() || process_exited(p), seconds; pollint = 0.01)
     return predicate()
 end

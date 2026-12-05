@@ -1,6 +1,10 @@
 # Shared by the parent test and its signal-receiving subprocesses.
 using Nereus, Random, Serialization
 
+# Cold package precompilation belongs to startup, before the ready marker and
+# signal delivery. Keep this budget separate from the ten-second shutdown check.
+const _SIGNAL_STARTUP_TIMEOUT = 900
+
 function _signal_action_fields(buf)
     Sys.islinux() || return (buf[1], buf[2])
     flags = reinterpret(UInt32, buf)[35]

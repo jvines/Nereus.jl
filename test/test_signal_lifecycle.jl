@@ -18,7 +18,7 @@ function _signal_lifecycle_child(script, dir; handle_signals = !Sys.isapple())
     return p, log
 end
 
-function _signal_lifecycle_wait(p, predicate; seconds = 180)
+function _signal_lifecycle_wait(p, predicate; seconds = _SIGNAL_STARTUP_TIMEOUT)
     timedwait(() -> predicate() || process_exited(p), seconds; pollint = 0.01)
     return predicate()
 end
