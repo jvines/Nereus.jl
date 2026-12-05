@@ -242,6 +242,8 @@ git history (`git log --first-parent develop`).
   Per-run/per-matrix logs retain host, architecture and commit metadata plus
   build, precompile and full-suite output outside the temporary checkout,
   preserving failure status and allowing diagnosis after cleanup.
+- Precompilation and test suites share the depot lock, preventing concurrent
+  cache writes and overlapping suites on the same CI host.
 
 ## 0.9.18
 
