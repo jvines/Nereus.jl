@@ -1204,7 +1204,7 @@ function _nuts_loop!(rng::AbstractRNG, h, κ, adaptor, z,
 
         # ---- Checkpoint: every `checkpoint_interval` s, on the last
         # iteration, and before the test hook's stop (src/checkpoint.jl) ---
-        signal_stop = _checkpoint_stop_requested(ckw, i)
+        signal_stop = _checkpoint_stop_requested(ckw, i, nothing, c; hook_context = cs)
         if ckw !== nothing && (signal_stop || i == n_total || i == stop ||
                                time() - last_ck >= ckw.interval)
             _nuts_snapshot!(ckw, c, i, z, h.metric, κ, adaptor, rng, draws, stats, cs)

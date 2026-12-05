@@ -21,6 +21,42 @@ function _signal_wait(p, predicate; seconds = 180)
     return predicate()
 end
 
+@testset "checkpoint trajectory comparisons retain sampler state" begin
+    a = (step = 5, rng = [1, 2], conv_run = 3, burn_rhat_str = "1.0", burn_ess_str = "80")
+    display = merge(a, (burn_rhat_str = "1.1", burn_ess_str = "70"))
+    @test _signal_resume_state("pt_emcee", a) == _signal_resume_state("pt_emcee", display)
+    @test _signal_resume_state("ensemble", a) != _signal_resume_state("ensemble", display)
+    for changed in ((step = 6,), (rng = [1, 3],), (conv_run = 4,))
+        @test _signal_resume_state("pt_emcee", a) != _signal_resume_state("pt_emcee", merge(a, changed))
+    end
+    metric = Nereus.AdvancedHMC.DiagEuclideanMetric([1.0, 2.0])
+    metric._temp .= 3.0
+    scratch = deepcopy(metric)
+    scratch._temp .= 9.0
+    @test _signal_without_timing(metric) == _signal_without_timing(scratch)
+    mass = deepcopy(metric)
+    mass.M⁻¹[1] += 0.25
+    @test _signal_without_timing(metric) != _signal_without_timing(mass)
+    root_mass = deepcopy(metric)
+    root_mass.sqrtM⁻¹[1] += 0.25
+    @test _signal_without_timing(metric) != _signal_without_timing(root_mass)
+
+    ws = (transit_Ps = [1.0], stab_sma = [2.0], rwm_sigmas = [3.0],
+          rwm_attempts = [4], rwm_accepts = [2], rv_vel_cache = [5.0;;])
+    chain = (step = 8, rng = [1, 2], n_evals = 9, ws = ws)
+    state(c) = _signal_resume_state("rjmcmc", (; chains = [c]))
+    scratch_ws = merge(ws, (transit_Ps = [9.0], stab_sma = [8.0]))
+    @test state(chain) == state(merge(chain, (; ws = scratch_ws)))
+    for change in ((rwm_sigmas = [4.0],), (rwm_attempts = [5],),
+                   (rwm_accepts = [3],), (rv_vel_cache = [6.0;;],))
+        @test state(chain) != state(merge(chain, (; ws = merge(ws, change))))
+    end
+    for change in ((step = 9,), (rng = [1, 3],), (n_evals = 10,))
+        @test state(chain) != state(merge(chain, change))
+    end
+
+end
+
 @testset "signal checkpoints" begin
     if Sys.isunix()
         engines = ("pt_emcee", "transdim_pt_emcee", "pt_whitening", "ensemble",
@@ -175,9 +211,8 @@ end
             buf = zeros(UInt64, 32)
             @test ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), sig, C_NULL, buf) == 0
             # Linux's sigset_t has padding the kernel does not write. Compare
-            # handler, effective mask, flags and restorer, not padding bytes.
-            Sys.islinux() ? (buf[1], buf[2], reinterpret(UInt32, buf)[35], buf[19]) :
-                            (buf[1], buf[2])
+            # handler, effective mask, flags and active restorer, not padding.
+            _signal_action_fields(buf)
         end
         mask() = begin
             buf = zeros(UInt64, 16)

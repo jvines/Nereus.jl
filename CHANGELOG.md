@@ -8,9 +8,11 @@ git history (`git log --first-parent develop`).
 - Checkpointing samplers save their normal resume state on SIGTERM / SIGINT at
   a complete step boundary, flush progress, log `STOPPED_BY_SIGNAL checkpoint
   written at step N`, and exit with code 143 / 130. All live parallel chains
-  save before exit; `pt_hmc` finishes its current warm-up first. Linux main-task
-  runs support default Julia startup; macOS and embedded/worker-task runs need
-  `--handle-signals=no`. Checkpoints are published by atomic replacement from
+  save before exit, including partial `pt_hmc` warm-up with exact continuation.
+  Linux runs support default Julia startup in each sampler's supported calling
+  contexts; macOS and embedded runtimes use `--handle-signals=no`. Concurrent independent
+  checkpointing calls are rejected before changing signal state. Checkpoints
+  are published by atomic replacement from
   unique adjacent temporary files, preserving the previous state on a killed
   or failed write.
 

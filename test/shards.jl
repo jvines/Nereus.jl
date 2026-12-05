@@ -148,7 +148,10 @@ const TEST_UNITS = [
     (name = "test_pt_emcee_stranded.jl", seconds = 186, files = ["test_pt_emcee_stranded.jl"]),
     (name = "test_pt_emcee_map_init.jl", seconds = 3, files = ["test_pt_emcee_map_init.jl"]),
     (name = "test_pt_emcee_stray_reset.jl", seconds = 3, files = ["test_pt_emcee_stray_reset.jl"]),
-    (name = "test_signal_checkpoint.jl", seconds = 180, files = ["test_signal_checkpoint.jl"]),
+    # Fresh subprocesses compile their selected sampler before readiness. Use
+    # conservative estimates from focused Linux arm64 runs (2026-12-05).
+    (name = "test_signal_checkpoint.jl", seconds = 1800, files = ["test_signal_checkpoint.jl"]),
+    (name = "test_signal_lifecycle.jl", seconds = 900, files = ["test_signal_lifecycle.jl"]),
     (name = "test_pt_emcee_resume.jl", seconds = 39, files = ["test_pt_emcee_resume.jl"]),
     # Draw layout parity and one-cube allocation bound; runtime estimated.
     (name = "test_draws_finalize.jl", seconds = 2, files = ["test_draws_finalize.jl"]),

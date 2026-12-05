@@ -90,11 +90,13 @@ A signal does not interrupt initialization, a likelihood evaluation or a
 partially completed step. Initialization finishes before the first resumable
 state can be saved. Allow the current step and checkpoint serialization to finish in the
 container's stop grace period, for example `docker stop --time 120 <container>`.
-`pt_hmc` first finishes its current warm-up, because its resume format stores
-warm-up-complete states; it then checkpoints between sweeps. Parallel chains
-finish their boundary saves before the process exits. Chains sharing adaptive
-circular charts (`ensemble`, `moms`, `rjmcmc`) first reach a common stop step
-so every participant remains in any pending pooled re-cut.
+`pt_hmc` also saves partially completed warm-up, including its adaptation and
+RNG states, so resuming continues from that boundary with the same AdvancedHMC
+version. Parallel chains finish their boundary saves before the process exits.
+Live chains sharing adaptive circular charts (`ensemble`, `moms`, `rjmcmc`,
+and PT-HMC warm-up) coordinate their stop boundary so every participant remains
+in any pending pooled re-cut. Already completed chains are saved and joined
+without extending the live chains' stop target.
 
 Checkpoint files use the existing resume format. A new state is serialized to
 a unique temporary file beside the checkpoint, closed, and atomically renamed
@@ -102,15 +104,22 @@ over the old file. SIGKILL during serialization leaves the previous checkpoint
 readable; an abandoned temporary file is never read by resume. SIGKILL cannot
 request a fresh checkpoint.
 
-On Linux, run the sampler from Julia's main task when using Julia's default
-signal handling. For embedded runtimes or samplers launched on worker tasks,
-start Julia with `--handle-signals=no` so its internal signal listener cannot
-consume the signal instead of the sampler's handler. This option is also
-required on macOS, where Julia's kqueue listener observes signals independently
-of native handlers. Nereus installs its handlers only while a checkpointing
-sampler is active and restores the previous dispositions and calling thread's
-signal mask on normal return or error. Windows console events are not covered
-by this POSIX signal stop path.
+On Linux, default Julia startup is supported in each sampler's supported
+calling contexts. This includes main-task and asynchronous callers, and
+worker-task callers for samplers such as `ensemble` that support them, also
+through `run_job` with `timeout_sec`. Signal handling preserves the samplers'
+existing scheduling requirements: for example, PT-HMC's static sweep loops
+still require a caller on Julia's main thread. Nereus arranges signal delivery
+on Julia's main OS thread while the sampler runs. Start Julia
+with `--handle-signals=no` on macOS, where Julia's kqueue listener observes
+signals independently of native handlers, and use that setting for embedded
+runtimes that manage signal ownership themselves. Nereus installs its handlers
+only while a checkpointing sampler is active and restores the previous
+dispositions and affected OS thread's signal mask on normal return or error.
+Only one independent checkpointing sampler can own process signals at a time;
+a concurrent call is rejected before changing signal state. Use separate
+processes for independent runs. Windows console events are not covered by this
+POSIX signal stop path.
 
 ## Picking a sampler
 
