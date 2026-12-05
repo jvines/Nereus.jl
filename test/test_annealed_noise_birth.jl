@@ -24,7 +24,81 @@ using Nereus: Params, Data, InstrumentConfig, NereusTarget, Theta,
               propose_noise_swap,
               rv_log_likelihood, log_prior, _noise_model_slots,
               _noise_block_logprior
-using Random, Statistics
+using Random, Statistics, LinearAlgebra
+
+@testset "AD proposals preserve frozen coefficients" begin
+    t = collect(range(0.0, 9.0; length = 32))
+    bis = sin.(t)
+    fwhm = 0.7 .* bis .+ 0.4 .* cos.(1.3 .* t)
+    data = Data(; t_rv = t, rv = 1.5 .* bis .+ 2.0 .* fwhm .+ 0.05 .* sin.(0.4 .* t),
+        rv_err = ones(length(t)), rv_inst = ones(Int, length(t)),
+        indicators = Dict("bis" => bis, "fwhm" => fwhm),
+        normalize_indicators = false)
+    old_informed = Nereus.AD_INFORMED_BIRTH[]
+    Nereus.AD_INFORMED_BIRTH[] = true
+    try
+        for mode in (:frozen, :mixed, :free)
+            @testset "$mode" begin
+                ad = ActivityDecorrelation(indicators = ["bis", "fwhm"])
+                params = Params(; max_kplanet = 0, planet_modes = PlanetDataSources[],
+                    instruments = InstrumentConfig(rv = ["I1"]), data,
+                    noise_models = NoiseModel[ad], transdim_noise = true, stability = :none,
+                    priors = Dict{String,PriorSpec}(
+                        "gamma_I1" => FixedPrior(0.0), "sigma_I1" => FixedPrior(1.0),
+                        "C_bis_I1" => mode === :free ? UniformPrior(-1e6, 1e6) : FixedPrior(1.5),
+                        "C_fwhm_I1" => mode === :frozen ? FixedPrior(-0.75) : UniformPrior(-1e6, 1e6)))
+                th = Theta{Float64}(params; td = TransDimState(max_planets = 0, n_noise = 1))
+                th.values[params.layout.unfrozen_idx] .= 0.0
+                names, mu, F = Nereus.ad_ols_fit(th, data, ad)
+                expected_names = mode === :frozen ? String[] : mode === :mixed ?
+                    ["C_fwhm_I1"] : ["C_bis_I1", "C_fwhm_I1"]
+                @test names == expected_names
+                if mode === :frozen
+                    @test isempty(mu)
+                    @test F === nothing
+                else
+                    preds, vars = Nereus.rv_predictions(th, data)
+                    w = 1.0 ./ vars
+                    X = mode === :mixed ? reshape(fwhm, :, 1) : hcat(bis, fwhm)
+                    residual = data.rv .- preds .- (mode === :mixed ? 1.5 .* bis : zeros(length(t)))
+                    expected = (X' * (X .* w) + 1e-8I) \ (X' * (w .* residual))
+                    @test mu ≈ expected rtol = 1e-12 atol = 1e-12
+                end
+
+                fixed_slots = [params.layout.name_to_idx[nm] for nm in ("C_bis_I1", "C_fwhm_I1")
+                    if params.layout.name_to_idx[nm] ∉ params.layout.unfrozen_idx]
+                parts = Ref{Any}()
+                born, birth_ratio = propose_noise_birth(th, MersenneTwister(311), NoiseModel[ad]; data, parts)
+                @test born.td.noise_active[1]
+                @test born.values[fixed_slots] == th.values[fixed_slots]
+                setup = Nereus._noise_birth_q_setup(th, 1, data)
+                evaluated = Nereus._noise_birth_q_eval(setup, th, 1, born.values)
+                @test isfinite(birth_ratio)
+                @test parts[].log_q_fwd ≈ evaluated atol = 1e-12
+                @test birth_ratio ≈ -evaluated atol = 1e-12
+                died, death_ratio = propose_noise_death(born, MersenneTwister(312), NoiseModel[ad]; data)
+                @test !died.td.noise_active[1]
+                @test died.values == born.values
+                @test birth_ratio + death_ratio ≈ 0.0 atol = 1e-12
+                if mode === :frozen
+                    @test birth_ratio == death_ratio == 0.0
+                end
+
+                vals = copy(th.values)
+                drawn = Nereus._swap_ad_q(th, ad, data, MersenneTwister(313), vals; mode = :draw)
+                evaluated_swap = Nereus._swap_ad_q(th, ad, data, MersenneTwister(314), vals; mode = :eval)
+                @test vals[fixed_slots] == th.values[fixed_slots]
+                @test isfinite(drawn)
+                @test drawn ≈ evaluated_swap atol = 1e-12
+                if mode === :frozen
+                    @test drawn == evaluated_swap == 0.0
+                end
+            end
+        end
+    finally
+        Nereus.AD_INFORMED_BIRTH[] = old_informed
+    end
+end
 
 @testset "annealed noise birth" begin
     P_ROT, N, SIG = 8.0, 60, 1.5
