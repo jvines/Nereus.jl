@@ -157,8 +157,10 @@ jobs:
 
     steps:
       - name: Fetch the commit under test
+        timeout-minutes: 5
         run: |
           set -euo pipefail
+          echo "CI_JOB_STARTED_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
           rm -rf "$CI_WORKSPACE"
           mkdir -p "$CI_WORKSPACE" "$CI_ROOT/depot"
           cd "$CI_WORKSPACE"
@@ -182,6 +184,7 @@ jobs:
           echo "testing $(git rev-parse HEAD)"
 
       - name: Record the CI host and persistent log directory
+        timeout-minutes: 1
         working-directory: ${{ env.CI_WORKSPACE }}
         run: |
           set -euo pipefail
@@ -198,6 +201,7 @@ jobs:
           echo "CI logs: $log_dir"
 
       - name: Fit the resource budget to this host
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           # The matrix budget is a CEILING, not an order: a label can name a
@@ -222,6 +226,7 @@ jobs:
           echo "budget here: $cpus CPUs, ${mem}g, $par shards at once (Docker VM: $ncpu CPUs; ceiling $CI_CPUS CPUs, $CI_MEMORY)"
 
       - name: Build the CI image
+        timeout-minutes: 10
         working-directory: ${{ env.CI_WORKSPACE }}
         run: |
           set -euo pipefail
@@ -236,6 +241,7 @@ jobs:
           } 2>&1 | tee "$CI_LOG_DIR/build-image.log"
 
       - name: Instantiate and precompile
+        timeout-minutes: 90
         working-directory: ${{ env.CI_WORKSPACE }}
         run: |
           set -euo pipefail
@@ -262,7 +268,20 @@ jobs:
                 julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
           } 2>&1 | tee "$CI_LOG_DIR/precompile.log"
 
+      - name: Reserve time for CI cleanup
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          # Keep 180 in sync with this job's timeout. A job deadline cancels
+          # cleanup too, leaving detached Docker workloads behind. Bound the
+          # suite by the time actually left after image build and precompile.
+          elapsed=$(( ($(date +%s) - CI_JOB_STARTED_EPOCH + 59) / 60 ))
+          remaining=$(( 180 - elapsed - 10 ))
+          [ "$remaining" -gt 0 ] || { echo "No suite time remains before cleanup" >&2; exit 1; }
+          echo "CI_SUITE_TIMEOUT_MINUTES=$remaining" >> "$GITHUB_ENV"
+
       - name: Test suite
+        timeout-minutes: ${{ fromJSON(env.CI_SUITE_TIMEOUT_MINUTES) }}
         working-directory: ${{ env.CI_WORKSPACE }}
         run: |
           set -euo pipefail
@@ -296,6 +315,7 @@ jobs:
 
       - name: Clean up
         if: always()
+        timeout-minutes: 5
         run: |
           # Only this run's own containers, by name -- never a wildcard.
           docker rm -f "$CONTAINER" "$CONTAINER-pre" >/dev/null 2>&1 || true
