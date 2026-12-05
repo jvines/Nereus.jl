@@ -938,7 +938,7 @@ end
 # `likelihood_off`: a scored state counts 0; an unscorable one stays -Inf.
 _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
 
-function sample_transdim_pt_emcee(
+@checkpoint_signals function sample_transdim_pt_emcee(
     target::NereusTarget,
     data::Data;
     td::TransDimConfig,
@@ -3309,7 +3309,8 @@ function sample_transdim_pt_emcee(
         # ---- Out-of-band stops (see src/graceful_stop.jl): an error during
         # burn-in, where there is nothing to keep.
         _step_hook!(step, sc)
-        stop_now = _stop_check!(sc, n_evals_atomic[];
+        signal_stop = _checkpoint_stop_requested(ck_path, step)
+        stop_now = signal_stop ? nothing : _stop_check!(sc, n_evals_atomic[];
                     force = step > b_end && (step - b_end) % diag_cadence == 0)
         if stop_now !== nothing
             step <= b_end && throw(_stop_in_burnin_error(
@@ -3319,7 +3320,7 @@ function sample_transdim_pt_emcee(
 
         if ck_path !== nothing &&
            (step == n_steps || (convergence_stop && converged_at > 0) ||
-            stop_now !== nothing || time() - last_ck >= checkpoint_interval)
+            signal_stop || stop_now !== nothing || time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "transdim_pt_emcee", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, td_states, betas = βs,
                 rng_master, rngs_h1, rngs_h2, rngs_td, rngs_flip, rngs_slide,
@@ -3347,8 +3348,11 @@ function sample_transdim_pt_emcee(
                 evidence_blocks = ev_blocks,
                 noise_state = (; props = sp_props, kprops = sp_kprops, buf = sp_buf, n = sp_n,
                                ens = sp_ens, ens_calls = sp_ens_calls[])))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+
+        _checkpoint_stop!(signal_stop, step, pb)
 
         if convergence_stop && converged_at > 0
             show_progress && @info "td-pt_emcee: gating set converged at step $converged_at " *

@@ -219,7 +219,7 @@ the distinguishing feature of this sampler.
   can flip) or whitening settings (`warmup_swaps`, `whiten_window`,
   `whiten_refresh`).
 """
-function sample_pt_whitening(
+@checkpoint_signals function sample_pt_whitening(
     target::NereusTarget,
     data::Data;
     n_temps::Int = 8,
@@ -981,7 +981,8 @@ function sample_pt_whitening(
         # (src/checkpoint.jl); this sampler has no early stop ---------------
         # The ring is saved up to its filled depth (every rung holds the same
         # count); the slots past it are never read.
-        if ck_path !== nothing && (step == n_steps ||
+        signal_stop = _checkpoint_stop_requested(ck_path, step)
+        if ck_path !== nothing && (signal_stop || step == n_steps ||
                                    time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "pt_whitening", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, rng_master, rngs_h1,
@@ -997,8 +998,10 @@ function sample_pt_whitening(
                 hold_on = any(is_held), hold_med = hold_med[],
                 evidence_blocks = ev_blocks,
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, step, pb)
     end
     show_progress && finish!(pb)
     show_progress && _pt_recut_info("pt_whitening", recut_moved)

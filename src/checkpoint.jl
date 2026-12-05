@@ -165,13 +165,29 @@ the last complete checkpoint in place.
 """
 function write_checkpoint(path::AbstractString, sampler::AbstractString,
                           fingerprint::NamedTuple, state::NamedTuple)
-    mkpath(dirname(abspath(path)))
-    tmp = string(path, ".tmp")
-    open(tmp, "w") do io
+    dest = abspath(path)
+    mkpath(dirname(dest))
+    # Unique and on the same filesystem as the destination. In particular,
+    # never use mv(...; force=true): it removes the destination before rename,
+    # leaving a kill window in which the previous checkpoint no longer exists.
+    tmp, io = mktemp(dirname(dest); cleanup = false)
+    try
         serialize(io, (format = _CHECKPOINT_FORMAT, sampler = String(sampler),
                        fingerprint = fingerprint, state = state))
+        flush(io)
+        close(io)
+        if Sys.isunix()
+            # POSIX rename replaces an existing file atomically. No unlink or
+            # copy fallback: a failed rename must leave the old file intact.
+            Base.systemerror("checkpoint rename", ccall(:rename, Cint,
+                (Cstring, Cstring), tmp, dest) != 0)
+        else
+            Base.Filesystem.rename(tmp, dest)
+        end
+    finally
+        isopen(io) && close(io)
+        ispath(tmp) && rm(tmp)  # only this write's private temporary file
     end
-    mv(tmp, path; force = true)
     return path
 end
 

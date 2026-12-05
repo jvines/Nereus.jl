@@ -79,24 +79,39 @@ end
 # core (`_hmc_recut!`; `recut` the run's `_HMCRecut`, `nothing` without angles
 # to re-cut). `vote`: whether this chain's visits place the seams (the β = 1
 # rung's); `c` its index at the rendezvous. Returns `nothing` if the rendezvous
-# was aborted, which only a failed warm-up of another chain does.
-function _warmup_temp(rng, ℓ_fn, ∂ℓ_fn, θ0::Vector{Float64}, n_warmup::Int,
+# was aborted, or `boundary` requested a checkpointed stop.
+function _warmup_temp(rng, ℓ_fn, ∂ℓ_fn, θ0::Union{Nothing,Vector{Float64}}, n_warmup::Int,
                        target_accept::Float64, dim::Int;
                        recut::Union{Nothing,_HMCRecut} = nothing, vote::Bool = false,
-                       c::Int = 0)
-    metric0 = AdvancedHMC.DiagEuclideanMetric(dim)
-    h0 = AdvancedHMC.Hamiltonian(metric0, AdvancedHMC.GaussianKinetic(), ℓ_fn, ∂ℓ_fn)
-    ε0 = AdvancedHMC.find_good_stepsize(rng, h0, θ0)
-    integ0 = AdvancedHMC.Leapfrog(ε0)
-    κ0 = AdvancedHMC.HMCKernel(AdvancedHMC.Trajectory{AdvancedHMC.MultinomialTS}(
-            integ0, AdvancedHMC.GeneralisedNoUTurn()))
-    adaptor = AdvancedHMC.StanHMCAdaptor(
-        AdvancedHMC.MassMatrixAdaptor(metric0),
-        AdvancedHMC.StepSizeAdaptor(target_accept, integ0))
-    cs = recut === nothing ? nothing : _HMCRecutChain(recut, adaptor, n_warmup; vote)
-    hw, t = AdvancedHMC.sample_init(rng, h0, θ0)
-    z, κw = t.z, κ0
-    for i in 1:(2 * n_warmup)
+                       c::Int = 0, saved = nothing, boundary = nothing)
+    if saved === nothing
+        θ0 === nothing && throw(ArgumentError("a fresh warm-up needs an initial point"))
+        metric0 = AdvancedHMC.DiagEuclideanMetric(dim)
+        h0 = AdvancedHMC.Hamiltonian(metric0, AdvancedHMC.GaussianKinetic(), ℓ_fn, ∂ℓ_fn)
+        ε0 = AdvancedHMC.find_good_stepsize(rng, h0, θ0)
+        integ0 = AdvancedHMC.Leapfrog(ε0)
+        κ0 = AdvancedHMC.HMCKernel(AdvancedHMC.Trajectory{AdvancedHMC.MultinomialTS}(
+                integ0, AdvancedHMC.GeneralisedNoUTurn()))
+        adaptor = AdvancedHMC.StanHMCAdaptor(
+            AdvancedHMC.MassMatrixAdaptor(metric0),
+            AdvancedHMC.StepSizeAdaptor(target_accept, integ0))
+        hw, t = AdvancedHMC.sample_init(rng, h0, θ0)
+        z, κw = t.z, κ0
+        step0 = 0
+    else
+        # Preserve the metric/adaptor aliasing, as in the NUTS resume path.
+        live = deepcopy((; saved.z, saved.metric, saved.kernel, saved.adaptor))
+        hw = AdvancedHMC.Hamiltonian(live.metric, AdvancedHMC.GaussianKinetic(), ℓ_fn, ∂ℓ_fn)
+        z, κw, adaptor = live.z, live.kernel, live.adaptor
+        copy!(rng, saved.rng)
+        step0 = saved.step::Int
+    end
+    cs = recut === nothing ? nothing : saved === nothing ?
+         _HMCRecutChain(recut, adaptor, n_warmup; vote) :
+         _HMCRecutChain(recut, adaptor, n_warmup; vote,
+                       trace = deepcopy(saved.circ.trace), recut_at = saved.circ.recut_at)
+    boundary === nothing || !boundary(step0, z, hw, κw, adaptor, rng, cs) || return nothing
+    for i in (step0 + 1):(2 * n_warmup)
         t = AdvancedHMC.transition(rng, hw, κw, z)
         tstat = AdvancedHMC.stat(t)
         hw, κw, _ = AdvancedHMC.Adaptation.adapt!(hw, κw, adaptor, i, n_warmup, t.z.θ,
@@ -110,12 +125,19 @@ function _warmup_temp(rng, ℓ_fn, ∂ℓ_fn, θ0::Vector{Float64}, n_warmup::In
                 _, z, hw = r
             end
         end
+        boundary === nothing || !boundary(i, z, hw, κw, adaptor, rng, cs) || return nothing
     end
     θ_final = copy(z.θ)
     M⁻¹ = copy(hw.metric.M⁻¹)
     ε = Float64(AdvancedHMC.nom_step_size(κw.τ.integrator))
     h, κ = _frozen_nuts(ℓ_fn, ∂ℓ_fn, M⁻¹, ε)
     return h, κ, θ_final, M⁻¹, ε
+end
+
+function _pt_hmc_warmup_snapshot(step, z, h, kernel, adaptor, rng, cs)
+    live = deepcopy((; z, metric = h.metric, kernel, adaptor))
+    circ = cs === nothing ? nothing : (; trace = deepcopy(cs.trace), cs.recut_at)
+    return (; step, live..., rng = copy(rng), circ)
 end
 
 # The default ladder: β = 0, then `n_temps - 1` rungs geometric on
@@ -179,8 +201,10 @@ sampler space. Returns `(cold_ys, report, meanlogL, varlogL, swap_acc)`,
 `swap_acc[i]` the fraction of swaps accepted between rungs `i` and `i + 1`.
 
 Checkpointing: `save(state)`, when given, receives the `_pt_hmc_snapshot` after
-warm-up, every `checkpoint_interval` seconds and after the last sweep. A
-`saved` snapshot (read back from a checkpoint; `init_ys` is then `nothing`)
+warm-up, every `checkpoint_interval` seconds and after the last sweep. A signal
+during warm-up saves every chain at coordinated safe boundaries.
+A warm-up snapshot resumes that phase without drawing initial points or seeds.
+A `saved` snapshot (read back from a checkpoint; `init_ys` is then `nothing`)
 replaces the warm-up: the chains, kernels, RNG stream and accumulators are put
 back and the sweeps carry on from `saved.sweep + 1` to `n_sweeps`, exactly as
 an uninterrupted run would have.
@@ -200,10 +224,23 @@ function _pt_hmc_core(parts, dim::Int,
                        recut::Union{Nothing,NamedTuple} = nothing)
     n_temps = length(βs)
     states = Matrix{_HMCTempState}(undef, n_temps, W)
-    if saved === nothing
-        init_ys === nothing && throw(ArgumentError(
+    warmup_saved = saved !== nothing && hasproperty(saved, :warmup)
+    if warmup_saved
+        version = string(pkgversion(AdvancedHMC))
+        saved_version = hasproperty(saved, :advancedhmc) ? saved.advancedhmc : nothing
+        saved_version == version || throw(ArgumentError(
+            "cannot resume pt_hmc warm-up: AdvancedHMC version $version differs " *
+            "from the checkpoint's $saved_version"))
+    end
+    if saved === nothing || warmup_saved
+        saved === nothing && init_ys === nothing && throw(ArgumentError(
             "_pt_hmc_core needs `init_ys` unless it continues a `saved` state"))
-        seeds = rand(rng, UInt64, n_temps * W)
+        seeds = warmup_saved ? nothing : rand(rng, UInt64, n_temps * W)
+        snapshots = fill!(Vector{Any}(undef, n_temps * W), nothing)
+        starts = warmup_saved ? [s.step for s in saved.warmup] : zeros(Int, n_temps * W)
+        length(starts) == n_temps * W || throw(ArgumentError(
+            "the checkpoint holds $(length(starts)) warm-up chains, not $(n_temps * W)"))
+        group = save === nothing ? nothing : _CheckpointStopGroup(starts, 2 * n_warmup)
         tasks = Matrix{Task}(undef, n_temps, W)
         # Every chain of every rung re-cuts the seams with the others during
         # its warm-up (`_hmc_recut!`), the β = 1 rung voting; one that ends
@@ -212,23 +249,52 @@ function _pt_hmc_core(parts, dim::Int,
              _HMCRecut(recut.params, recut.transform, _Rendezvous(n_temps * W))
         for i in 1:n_temps, w in 1:W
             idx = (i - 1) * W + w
-            θ0 = init_ys[idx]; s = seeds[idx]; β = βs[i]
+            snap = warmup_saved ? saved.warmup[idx] : nothing
+            θ0 = warmup_saved ? nothing : init_ys[idx]
+            s = warmup_saved ? UInt64(0) : seeds[idx]
+            β = βs[i]
             tasks[i, w] = Threads.@spawn try
                 crng = MersenneTwister(s)
                 ℓ_fn, ∂ℓ_fn = _temper_closures(parts, β)
+                boundary = save === nothing ? nothing : (step, z, h, kernel, adaptor, rng_c, cs) -> begin
+                    hook = _CHECKPOINT_STEP_HOOK[]
+                    if hook !== nothing
+                        if applicable(hook, step, idx, :pt_hmc_warmup, group)
+                            hook(step, idx, :pt_hmc_warmup, group)
+                        elseif applicable(hook, step, idx, :pt_hmc_warmup)
+                            hook(step, idx, :pt_hmc_warmup)
+                        end
+                    end
+                    stop = _checkpoint_signal_at_boundary(group, idx, step)
+                    if stop || step == 2 * n_warmup
+                        snapshots[idx] = _pt_hmc_warmup_snapshot(step, z, h, kernel, adaptor, rng_c, cs)
+                    end
+                    return stop
+                end
                 r = _warmup_temp(crng, ℓ_fn, ∂ℓ_fn, θ0, n_warmup, target_accept, dim;
-                                 recut = rc, vote = β == 1.0, c = idx)
+                                 recut = rc, vote = β == 1.0, c = idx, saved = snap, boundary)
                 r === nothing ? nothing :
                     _HMCTempState(r[1], r[2], r[3], parts(r[3])[2], r[4], r[5])
             finally
                 rc === nothing || _rendezvous_abort!(rc.rv)
             end
         end
-        # In order, so a failed warm-up rethrows here; the chains it aborted
-        # return `nothing`.
-        warm = [fetch(tasks[i, w]) for i in 1:n_temps, w in 1:W]
+        # Join all chains before writing a warm-up stop, including chains that
+        # had already finished when the signal arrived. Real errors take
+        # precedence and release every rendezvous through their finally blocks.
+        warm = _checkpoint_fetch(tasks)
+        if save !== nothing && _checkpoint_signal_pending()
+            all(s -> s !== nothing, snapshots) ||
+                error("a pt_hmc warm-up stopped without a complete checkpoint")
+            save((; sweep = 0, betas = copy(βs), warmup = snapshots,
+                    advancedhmc = string(pkgversion(AdvancedHMC))))
+            _checkpoint_stop!(true, maximum(s.step for s in snapshots))
+        end
         any(isnothing, warm) && error("a pt_hmc warm-up was aborted with no chain failing")
         states .= warm
+        # A partial warm-up stored no sweep state. The master RNG was saved
+        # after its per-chain seed draws; start the sweep RNG exactly once now.
+        saved = nothing
     else
         # Put the saved chains back: positions, logL and the frozen kernels.
         θ_s = saved.θ::Matrix{Vector{Float64}}
@@ -273,6 +339,7 @@ function _pt_hmc_core(parts, dim::Int,
     save !== nothing && saved === nothing &&
         save(_pt_hmc_snapshot(0, βs, states, sweep_rng, sumL, sumL2, nL,
                               evidence_acc, cold_ys, swap_acc, ev_blocks))
+    _checkpoint_stop!(_checkpoint_stop_requested(save, sweep0), sweep0, pb)
     last_ck = time()
 
     for sweep in (sweep0 + 1):n_sweeps
@@ -315,12 +382,15 @@ function _pt_hmc_core(parts, dim::Int,
         for w in 1:W; push!(cold_ys, copy(states[n_temps, w].θ)); end
         update!(pb; n_done = sweep,
                 fields = (:logL => round(states[n_temps, 1].logL, digits = 2),))
+        signal_stop = _checkpoint_stop_requested(save, sweep)
         if save !== nothing &&
-           (sweep == n_sweeps || time() - last_ck >= checkpoint_interval)
+           (signal_stop || sweep == n_sweeps || time() - last_ck >= checkpoint_interval)
             save(_pt_hmc_snapshot(sweep, βs, states, sweep_rng, sumL, sumL2, nL,
                                   evidence_acc, cold_ys, swap_acc, ev_blocks))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, sweep, pb)
     end
     finish!(pb)
 
@@ -404,24 +474,26 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
   step size; the master and per-sweep RNG streams; the evidence accumulator and
   ⟨logL⟩ sums; the circular windows; the cold draws kept so far) after each
   warm-up, every `checkpoint_interval` seconds, and after the last sweep of the
-  pilot and of the run, replacing the file atomically. `run_job` sets it to
-  `pt_hmc_state.jls` in `output_dir` unless the job gives one.
+  pilot and of the run, replacing the file atomically. SIGTERM / SIGINT also
+  save partially completed warm-up, including every chain's adaptation, RNG
+  and circular re-cut state at coordinated safe boundaries. `run_job` sets the path
+  to `pt_hmc_state.jls` in `output_dir` unless the job gives one.
 - `checkpoint_interval::Real=900` : seconds between checkpoints during the
   sweeps.
 - `resume::Bool=false` : continue from `checkpoint` instead of initialising: a
   run that was killed, or a finished one that needs more sweeps. `n_sweeps` is
   the new TOTAL, counted from the start of the original run; the cold draws
   already kept stay, and the new ones are appended. The continuation is
-  bit-identical to an uninterrupted run of `n_sweeps`. Checkpoints fall
-  between sweeps, so a run killed during a warm-up redoes it from the
-  checkpoint before, which gives the same kernels; one killed during the
-  first warm-up has no checkpoint yet and starts again. Refused, with the
+  bit-identical to an uninterrupted run of `n_sweeps`. A checkpoint written
+  for a signal during warm-up continues that adaptation phase; it requires
+  the same AdvancedHMC version. SIGKILL cannot request a new checkpoint and
+  resumes from the last completed write. Refused, with the
   differences listed, if the checkpoint came from different data, priors or
   parameters, or a different ladder, pilot length, warm-up, walker count, swap
   interval, target acceptance, warm start or seed, or if `n_sweeps` is below
   the sweeps it already holds.
 """
-function sample_pt_hmc(
+@checkpoint_signals function sample_pt_hmc(
     target::NereusTarget;
     n_temps::Int = 12,
     n_sweeps::Int = 1500,

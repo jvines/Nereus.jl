@@ -6,7 +6,8 @@
 # everything that carries state between iterations: the RWM scale adaptation
 # (all of warmup), the circular warmup trace (recorded over iterations
 # 201-400), the re-cut that ends it (400), the informed-birth periodogram
-# caches, the noise toggle, and a finished run extended past its own end.
+# caches, and a finished run extended past its own end. A neutral noise-only
+# fixture separately checks continuation from both noise-mask states.
 #
 # `n_samples` counts only the draws after warmup, so no finished run ends
 # inside warmup; a killed one does, and `_RJMCMC_STOP_AT` makes the kill.
@@ -21,10 +22,8 @@ const _RJ_N = 50
 const _RJ_RNG = MersenneTwister(99)
 const _RJ_T = sort!(80.0 .* rand(_RJ_RNG, _RJ_N))
 const _RJ_ACT = 3.0 .* sin.(2π .* _RJ_T ./ 11.0)
-# The phase put Mo's posterior across the 0/2π seam while informed births placed
-# Mo at the periodogram phase as if ω = 0. Placed at the phase minus ω, as is
-# correct, the chain settles in a low-e mode with Mo near 4.2 rad, clear of the
-# seam, and no seed re-cuts; the re-cut itself is tested directly at the end.
+# Activity-correlated RVs exercise informed planet births and circular charts.
+# The re-cut itself also has a direct test at the end of this file.
 const _RJ_RV = 30.0 .* sin.(2π .* _RJ_T ./ 4.23 .+ 6.0) .+ _RJ_ACT .+
                1.5 .* randn(_RJ_RNG, _RJ_N)
 const _RJ_BIS = _RJ_ACT .+ randn(_RJ_RNG, _RJ_N)
@@ -46,7 +45,7 @@ function _rj_setup(rv; td_kw = (;), params_kw = (;), data_kw = (;))
                           "P_k2" => LogUniformPrior(2.0, 20.0),
                           "K_k1" => LogUniformPrior(1.0, 100.0),
                           "K_k2" => LogUniformPrior(1.0, 100.0),
-                          # Keep the checkpoint fixture's noise-toggle path fixed.
+                          # Keep the fixture independent of default jitter priors.
                           "sigma_I1" => NormalPrior(5.0, 5.0, 0.0, 50.0)), params_kw...)
     # Keep the proposal mix used to select the noise-toggle checkpoint seed.
     td = TransDimConfig(; max_kplanet = 2, noise = true, toggleable = NoiseModel[ad],
@@ -55,13 +54,8 @@ function _rj_setup(rv; td_kw = (;), params_kw = (;), data_kw = (;))
     return NereusTarget(params, data; unconstrained = false), data, td
 end
 
-# The seed is picked so that the straight run exercises everything the splits
-# must carry: the planet at 4.23 d (some seeds trap the only planet on its
-# 8.5 d alias, where adding the true one is Hill-unstable), AD toggling rather
-# than on throughout. (It was also picked for a re-cut of the circular windows,
-# which no seed gives since the :Mo anchor fix, see above.) With the
-# birth/death ratios corrected (informed planet deaths, noise selection term),
-# seed 5 trapped on the alias; seed 59 does both.
+# One fixed seed for the reference and every continuation. Required noise-mask
+# transitions are exercised separately without depending on posterior odds.
 const _RJ_KW = (n_warmup = 400, seed = 59, within_model = :rwm, show_progress = false)
 
 # The informed-birth caches are process-global: every run starts them cold, as
@@ -95,11 +89,9 @@ _cube(r) = r.chains.value.data
     @test :checkpoint in Base.kwarg_decl(first(methods(sample_rjmcmc)))  # run_job's default
 
     full = _rj_run(600)
-    # Everything the splits must carry was exercised.
-    # (The re-cut at 400 runs and its trace is carried, but leaves the windows
-    # where they are; `ext.windows == full.windows` below still compares them.)
+    # Planet moves are exercised here; neutral-noise toggles are tested below
+    # without depending on the activity model's posterior odds.
     @test 0 < sum(full.chains[:n_planets]) < 2 * 600
-    @test 0 < sum(full.chains[:noise_active_1]) < 600
 
     path = joinpath(mktempdir(), "rjmcmc_state.jls")
     @test _rj_killed(150, 600; checkpoint = path)      # warmup, before the trace
@@ -156,6 +148,71 @@ _cube(r) = r.chains.value.data
     @test_throws ArgumentError _rj_run(500; checkpoint = path, resume = true)
 end
 
+@testset "rjmcmc resume with active and inactive noise" begin
+    # ErrorScale at one leaves the likelihood unchanged. With no free noise
+    # parameters, every valid birth/death has zero log acceptance ratio, so
+    # occupancy does not depend on a data-dependent evidence gap.
+    function neutral_noise_run(n_samples; checkpoint, resume = false)
+        data = Data(; t_rv = _RJ_T, rv = zeros(_RJ_N),
+                      rv_err = ones(_RJ_N), rv_inst = ones(Int, _RJ_N))
+        noise = Nereus.ErrorScale()
+        params = Params(; max_kplanet = 0, planet_modes = Nereus.PlanetDataSources[],
+            instruments = InstrumentConfig(rv = ["I1"]), data, M_s = 1.0,
+            noise_models = NoiseModel[noise], transdim_noise = true,
+            priors = Dict{String,PriorSpec}(
+                "gamma_I1" => UniformPrior(-1.0, 1.0),
+                "sigma_I1" => UniformPrior(0.5, 2.0),
+                "errscale_I1" => FixedPrior(1.0)))
+        target = NereusTarget(params, data; unconstrained = false)
+        td = TransDimConfig(; max_kplanet = 0, planets = false, noise = true,
+            toggleable = NoiseModel[noise], transdim_fraction = 1.0,
+            alias_jump_fraction = 0.0)
+        chains, n_evals = sample_rjmcmc(target, data; td, n_samples,
+            n_warmup = 0, seed = 59, n_scouts = 0, within_model = :rwm,
+            noise_swap_rate = 0.0, show_progress = false,
+            checkpoint, checkpoint_interval = Inf, resume)
+        return (; chains, n_evals)
+    end
+
+    function neutral_checkpoint_hash(path)
+        state = open(deserialize, path).state
+        # With transdim_fraction = 1 and planets = false, only noise moves run.
+        # The unused within-model workspace contains uninitialized scratch
+        # buffers. Compare every other chain field, including RNG, TD and counters.
+        chains = map(state.chains) do chain
+            (; (k => v for (k, v) in pairs(chain) if k != :ws)...)
+        end
+        return Nereus.content_hash(merge(state, (; chains)))
+    end
+
+    mktempdir() do dir
+        full_path = joinpath(dir, "full.jls")
+        full = neutral_noise_run(96; checkpoint = full_path)
+        masks = vec(Array(full.chains[:noise_active_1]))
+        full_state = neutral_checkpoint_hash(full_path)
+        for active in (false, true)
+            @testset "noise active=$active" begin
+                # Choose a boundary from this reference trajectory, keeping
+                # the seed fixed and leaving at least one step to continue.
+                at = findfirst(==(Float64(active)), masks[1:end-1])
+                @test at !== nothing
+                at === nothing && continue
+                path = joinpath(dir, "noise_$(active).jls")
+                prefix = neutral_noise_run(at; checkpoint = path)
+                saved = open(deserialize, path).state.chains[1]
+                @test saved.iter == at
+                @test saved.td.noise_active[1] == active
+                @test _cube(prefix) == _cube(full)[1:at, :, :]
+                resumed = neutral_noise_run(96; checkpoint = path, resume = true)
+                @test _cube(resumed) == _cube(full)
+                @test names(resumed.chains) == names(full.chains)
+                @test resumed.n_evals == full.n_evals
+                @test neutral_checkpoint_hash(path) == full_state
+            end
+        end
+    end
+end
+
 @testset "rjmcmc resume, two chains" begin
     kw = (n_chains = 2, within_model = :slice)
     full = _rj_run(400; kw...)                       # 200 draws per chain
@@ -166,25 +223,20 @@ end
     @test _cube(ext) == _cube(full)
     @test ext.n_evals == full.n_evals
 
-    # A chain the checkpoint holds nothing for (killed before its first
-    # checkpoint) starts from its seed, which is where it was -- provided the
-    # straight run did not re-cut the circular windows. The windows live on the
-    # one Params every chain shares, so a resume takes the re-cut ones before
-    # any chain starts, and a chain restarted from nothing then warms up in the
-    # re-cut chart instead of the original one: the same target, not the same
-    # draws. Seed 59 re-cuts here (the resume above covers that); seed 5 does
-    # not, and is where "restarted from its seed" is exact.
-    kw5 = (; kw..., seed = 5)
-    full5 = _rj_run(400; kw5...)
-    @test full5.windows == Nereus.circular_windows(_rj_setup(_RJ_RV)[1].params)
-    path5 = joinpath(mktempdir(), "rjmcmc_state.jls")
-    _rj_run(200; kw5..., checkpoint = path5)
-    raw = open(deserialize, path5)
-    Nereus.write_checkpoint(path5, "rjmcmc", raw.fingerprint,
+    # An absent chain restarts from its seed. Disable warmup for this case so
+    # no shared window can move before that restart; the full-warmup test above
+    # retains re-cut coverage without relying on a seed that happens not to cut.
+    missing_kw = (; kw..., n_warmup = 0)
+    full_missing = _rj_run(400; missing_kw...)
+    @test full_missing.windows == Nereus.circular_windows(_rj_setup(_RJ_RV)[1].params)
+    missing_path = joinpath(mktempdir(), "rjmcmc_state.jls")
+    _rj_run(200; missing_kw..., checkpoint = missing_path)
+    raw = open(deserialize, missing_path)
+    Nereus.write_checkpoint(missing_path, "rjmcmc", raw.fingerprint,
                             (; chains = Any[raw.state.chains[1], nothing]))
-    redo = _rj_run(400; kw5..., checkpoint = path5, resume = true)
-    @test _cube(redo) == _cube(full5)
-    @test redo.n_evals == full5.n_evals
+    redo = _rj_run(400; missing_kw..., checkpoint = missing_path, resume = true)
+    @test _cube(redo) == _cube(full_missing)
+    @test redo.n_evals == full_missing.n_evals
 end
 
 @testset "rjmcmc fingerprint reads the whole model" begin

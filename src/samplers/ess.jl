@@ -91,7 +91,7 @@ end
 # its last checkpoint. Returns, per chain, the kept draws (draw × parameter),
 # the number of post-burn-in steps taken and how many of them fell out of
 # bounds.
-function _sample_ess(target::NereusTarget, data::Data; n_steps::Int, n_burnin::Int,
+@checkpoint_signals function _sample_ess(target::NereusTarget, data::Data; n_steps::Int, n_burnin::Int,
                      init::Union{Nothing, Vector{Float64}}, seed::Int, n_chains::Int,
                      checkpoint::Union{Nothing,AbstractString,Symbol},
                      checkpoint_interval::Real, resume::Bool)
@@ -190,7 +190,7 @@ function _sample_ess(target::NereusTarget, data::Data; n_steps::Int, n_burnin::I
                                              n_burnin, seed + c - 1, paths[c],
                                              fps[c], cks[c], checkpoint_interval)
     end
-    return [fetch(t) for t in tasks]
+    return _checkpoint_fetch(tasks)
 end
 
 # One chain: builds its likelihood, puts a checkpoint's state back, runs.
@@ -288,12 +288,15 @@ function _ess_steps!(kept::Vector{Float64}, rng::MersenneTwister, model, state,
 
         # ---- Checkpoint: every `checkpoint_interval` s and on the last step
         # (src/checkpoint.jl); ESS has no early stop. -----------------------
-        if ck_path !== nothing && (step == n_steps ||
+        signal_stop = _checkpoint_stop_requested(ck_path, step)
+        if ck_path !== nothing && (signal_stop || step == n_steps ||
                                    time() - last_ck >= checkpoint_interval)
             write_checkpoint(ck_path, "ess", ck_fp,
                              (; step, rng, ess_state = state, kept))
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, step)
     end
     return kept
 end

@@ -5,211 +5,239 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
-- Activity-decorrelation birth/death and swap proposals preserve frozen coefficients and compute proposal densities only over free coefficients.
+### Astrometry
 
-- Relative astrometry accepts optional per-row instrument names in values and CSV inputs. Sky, time-series and residual plots show separate cool-palette series with `output.instrument_names` display labels; names survive saved inputs and provenance without changing the likelihood or jitter groups.
-
-- RV phase-folded model curves and credible bands resolve eccentric periastron passages with a shared phase grid sampled uniformly in phase and true anomaly; SB2 binary folds use the same grid, and folds with eccentricity below 0.1 keep their original sampling.
-- RV time-series, component and phase-folded panels frame the plotted reference model as well as the selected data and error bars, including eccentric orbits between observations; posterior extremes do not expand the frame, and residual limits are unchanged.
-- `transdim_pt_emcee` preserves weighted RV means by shifting sampled offsets on planet birth/death (default on; `transdim.offset_shift = false` disables it).
-- Informed RV births and spectral windows use a re-anchored trigonometric recurrence on uniform frequency grids, reducing periodogram cost while preserving the weighted fixed-mean statistic.
-- Trans-dimensional planet births default to equal prior/RV-only informed shares (`transdim.informed_weight`); `transdim_pt_emcee` honours configured informed types and uses photometric BLS only for explicit `JointInformedBirth`.
-
-### Added (astrometry)
-
-- **Relative astrometry on the sky orbit.** `rv_phasefold_astrom_sky_K<k>` and
-  `astrometry_model_K<k>_sky` draw a companion's relative-astrometry points on the
-  host's photocentre orbit, scaled by the best-fit `-(B - β)` factor (the one
-  the photocentre model uses), with error bars and connectors to the model at
-  each epoch. The legend names each instrument, or uses "Relative astrometry"
-  for unnamed rows. Figures without relative astrometry are unchanged.
+- **Relative-astrometry instrument names.** Values and CSV inputs accept
+  optional per-row instrument names. Sky, time-series and residual plots draw
+  separate cool-palette series with `output.instrument_names` display labels.
+  Names survive saved inputs and provenance; likelihood and jitter groups are
+  unchanged. Unnamed rows use the legend label "Relative astrometry".
+- **Relative astrometry on the photocentre orbit.**
+  `rv_phasefold_astrom_sky_K<k>` and `astrometry_model_K<k>_sky` overlay the
+  companion's relative measurements and errors after multiplying by the
+  best-fit `-(B − β)` factor used by the photocentre model, with connectors
+  to the model at each epoch. Figures without relative data are unchanged.
 - **Correlated Gaia DR4 transit jitter**, opt-in with
   `model.dr4_transit_jitter = true`. One additional noise scale per DR4 data
-  set describes the along-scan calibration offset shared by a transit's CCDs.
-  The exact block Gaussian and catalogue marginalization use rank-one
-  identities, with a half-Cauchy prior at the median formal error. Residual
-  plots, transit normal points, PPC χ², summaries and checkpoints use the
-  correlated model. The default remains disabled; its parameter vector and
-  likelihood, and the enabled likelihood at zero shared jitter, are unchanged.
-- **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass parametrizations,
-  derived outputs and photocentre handling while contributing exactly zero to the RV and
-  transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an outer companion from absolute
-  astrometry alone. Measured absolute astrometry is required; relative astrometry and scan
-  geometry alone are rejected. The unchanged `K_k<k>` parameter is labelled **implied K**,
-  astrometric plots include the companion, and its RV phase folds are skipped.
-- **Posterior true-mass sensitivity limits** for a selected astrometric companion slot
-  (`output.detection_limits_planet`, e.g. `2`). The normal detection-limit stage retains
-  K and adds 95%/99.7% true-mass upper limits per log-period bin in Jupiter masses,
-  posterior samples in cool colours, and shading above the 99.7% curve. Native PNG/PDF
-  figures and NetCDF arrays support `RVAS` and `AS_ONLY`; the latter needs no RV data.
-  These are prior-dependent posterior credible limits, not a companion-detection claim.
+  set, in mas, describes the along-scan calibration offset shared by a
+  transit's CCDs. The exact block Gaussian and catalogue marginalization use
+  rank-one identities and the same transit grouping as `bin_transits`.
+  Independent CCD jitter remains available. The shared scale has a half-Cauchy
+  prior at the median formal error, capped at 1000 times that scale; ensemble
+  starts lie near the scale. Residual error bars, normal points, PPC χ²,
+  summaries and checkpoint fingerprints include the correlated model. With
+  the option off, parameter layout, likelihood and checkpoint compatibility
+  are unchanged; zero shared jitter takes the original likelihood path.
+- **`AS_ONLY` companions** share `RVAS` orbital parameters, priors, mass
+  parametrizations, derived outputs and photocentre handling while contributing
+  zero to RV and transit models. Mix `RVPMAS` and `AS_ONLY` to constrain an
+  outer companion from absolute astrometry alone. Measured absolute astrometry
+  is required; relative astrometry, standalone Gaia catalogues and scan geometry
+  alone are insufficient. The existing `K_k<k>` parameter is labelled
+  **implied K**; astrometric figures include the companion and RV folds skip it.
+- **Posterior true-mass sensitivity limits** for a selected astrometric slot
+  (`output.detection_limits_planet`). The detection-limit stage retains K and
+  adds 95%/99.7% true-mass upper limits per log-period bin in Jupiter masses,
+  posterior samples in cool colours and shading above the 99.7% curve.
+  PNG/PDF figures and NetCDF arrays support `RVAS` and `AS_ONLY`; the latter
+  needs no RV data. These are prior-dependent posterior credible limits.
+- **Bound astrometric orbits.** The astrometric likelihood rejects nonfinite
+  eccentricity and values outside `[0, 1)` before orbit evaluation, including
+  `AS_ONLY` without an RV or transit term to enforce that domain. Existing
+  Cartesian priors and valid-orbit calculations are unchanged. Earlier
+  `AS_ONLY` chains need physical-orbit filtering before global posteriors,
+  evidence or K sensitivity limits are reported. Checkpoints with the earlier
+  support are refused for `AS_ONLY` and astrometric orbits without RV data;
+  ordinary joint RV/astrometry checkpoint compatibility is unchanged.
+- **Luminous single-lined companions shift the photocentre**
+  (`companion_light`, default `"ms"`). Gaia DR4 epochs, Hipparcos IAD, HGCA
+  and G23H use `a_rel (B − β)`, with the G-band light fraction derived from
+  sampled masses and the Pecaut & Mamajek dwarf sequence. RVs and companion
+  relative astrometry are unchanged. Below 0.08 M☉ the default sets β = 0,
+  preserving planet and brown-dwarf fits. `"dark"` restores the previous model;
+  β or ΔG can also be fixed or sampled. Derived outputs include `beta_G`,
+  `dG` and `alpha_phot` when applicable. Earlier single-lined astrometric
+  checkpoints do not resume under the changed default.
 
-### Added (priors)
+### Priors and derived parameters
 
-- **Half-Cauchy jitter priors.** `HalfCauchyPrior(scale[, upper])` is normalised
-  on `[0, upper]` and supports sampling, gradients, packed evaluation, saved
-  prior metadata, and config names `halfcauchy`, `HalfCauchyPrior`, and
-  `half_cauchy`. Additive jitter defaults in `Params` and job configs use the data set's median formal
-  uncertainty as their scale. Prior-drawn
-  walkers start with median jitter near that scale; explicit priors override
-  the defaults. This changes jitter prior densities and therefore evidences.
+- **Half-Cauchy jitter defaults.** `HalfCauchyPrior(scale[, upper])` is
+  normalized on `[0, upper]`, with sampling, gradients, packed evaluation,
+  saved metadata and config names `halfcauchy`, `HalfCauchyPrior` and
+  `half_cauchy`. Additive jitter defaults use the data set's median formal
+  error as their scale where available, with channel-specific fallbacks. Every RV series, including Gaia RVS, obliquity RVs
+  and activity-dependent baselines, has an upper bound of `2e4` m/s;
+  relative astrometry, Hipparcos IAD and Gaia DR4 epoch astrometry use 1000
+  times the scale. Explicit priors override defaults. Changed densities and
+  truncation normalizations affect evidences. Fit health warns when jitter
+  accumulates at its upper prior bound.
+- **TSM and ESM as standard outputs.** Missing stellar J / Ks magnitudes are
+  fetched from the Gaia DR3–2MASS crossmatch and cached; supplied values take
+  precedence per band. Identify the target by Gaia DR3 ID, HIP, name or
+  coordinates. `photometry_offline = true` uses cached data only; failed lookups
+  warn once and leave unavailable metrics out. Science tables and JSON record
+  dimensionless metrics and per-band provenance in `run_info.photometry`.
+  Both metrics use zero-albedo, full-redistribution equilibrium temperatures
+  independently of reported `Teq`; ESM uses `T_day = 1.10 Teq` and the 7.5 μm
+  Planck ratio. The TSM factor 1.15 extends above 10 Earth radii.
 
-### Fixed (priors)
+### Samplers and checkpoints
 
-- **Broad default jitter bounds.** Every RV series, including Gaia RVS,
-  obliquity RVs, and activity-dependent RV jitter baselines, uses an upper bound
-  of `2e4` m/s. Relative astrometry, Hipparcos IAD, and Gaia DR4 epoch astrometry
-  use `1000` times their median formal error. The half-Cauchy scale remains the
-  median formal error, concentrating walker starts near zero while allowing
-  large excess scatter from unmodelled companions. Explicit priors override
-  these defaults; the changed truncation normalisation affects evidences.
+- **Trans-dimensional births** default to equal prior/RV-only informed shares
+  (`transdim.informed_weight`). `transdim_pt_emcee` honours configured informed
+  types and uses photometric BLS only for explicit `JointInformedBirth`.
+  Planet births/deaths preserve weighted RV means by shifting sampled offsets
+  by default; `transdim.offset_shift = false` disables this adjustment.
+- **Frozen activity-noise coefficients.** Informed activity-decorrelation
+  birth/death and swap proposals preserve fixed coefficients, condition their
+  weighted regression on the fixed contribution, and evaluate proposal
+  densities only over free coefficients. Models with every coefficient free
+  retain their existing arithmetic and random draws.
+- **Faster informed RV births and spectral windows** use a re-anchored
+  trigonometric recurrence on uniform frequency grids, preserving the weighted
+  fixed-mean statistic.
+- **Circular angle moves.** `pt_emcee` crosses full-circle angle seams with
+  reversible wrapped proposals (`circular_wrap = 0.1`,
+  `circular_wrap_sigma = 0.3` rad). `circular_wrap = 0` disables the move.
+- **Burn-in recovery and MAP starts.** `pt_emcee` resets walkers stranded
+  below their rung's best physical tempered posterior during early burn-in
+  (`stray_reset = true`, `stray_dlnp = 20`, `stray_every = 100`). Results,
+  progress logs and summaries record `stray_resets`. MAP initialization accepts
+  `map_init`, `map_fixed` and `map_scatter_scale`; these control fresh starts
+  and do not change the sampled model. Resume older checkpoints with
+  `stray_reset = false` when they predate the new reset settings.
+- **Transit-informed starts**, opt-in with `transit_init` in `pt_emcee` and
+  `transdim_pt_emcee`, initialize transiting planets from a BLS solution within
+  their period prior, scattering period, time anchor and radius ratio at the
+  search resolution. Other parameters start from their priors; the posterior
+  is unchanged.
+- **Lower finalization memory.** `pt_emcee`, `transdim_pt_emcee` and
+  `pt_whitening` build chains directly from views of retained draws, compute
+  drift after trimming, release restored and temporary draw buffers, and collect
+  discarded arrays before subsequent copies and evidence work. Draw order,
+  chain layouts, trimming and drift are unchanged. Mode-Laplace evaluation
+  streams cold-chain draws, retaining a distance vector and small covariance
+  buffers instead of several full parameter-by-draw matrices.
+- **Checkpointed signal stops.** Checkpointing samplers handle SIGTERM / SIGINT
+  by requesting a stop at a safe sampler boundary and writing their normal
+  resume state before exiting with code 143 / 130. Stops log
+  `STOPPED_BY_SIGNAL checkpoint written at step N`; every parallel chain saves
+  before exit. PT-HMC can save partial warm-up, including adaptation, RNG and
+  circular re-cut states, and resume it exactly with the same AdvancedHMC
+  version. Finished peers cannot extend a live chain's stop target.
+  Linux supports default Julia startup in each sampler's supported calling
+  contexts, including asynchronous requests and `run_job` timeouts; native
+  macOS and embedded runtimes use `--handle-signals=no`. Only one independent
+  checkpointing sampler can own process signals at a time, and concurrent calls
+  are rejected before changing signal state. Checkpoints use unique adjacent
+  temporary files and atomic replacement, retaining the previous complete
+  checkpoint if a write fails or is interrupted.
 
-### Fixed (astrometry)
+### Evidence
 
-- **Astrometric companions require bound orbits**, including `AS_ONLY` when
-  no RV or transit term checks eccentricity. The shared astrometric likelihood
-  rejects eccentricity outside `[0, 1)` and nonfinite values before numerical
-  orbit evaluation. Existing Cartesian priors and valid-orbit calculations are
-  unchanged. Earlier `AS_ONLY` chains must be restricted to physical orbits
-  before reporting global posteriors, evidences or K sensitivity limits.
-  Checkpoints from the earlier support are refused for `AS_ONLY` and for
-  astrometric orbits without RV observations; ordinary joint RV/astrometry
-  checkpoint compatibility is unchanged.
-- **Luminous single-lined companions shift the photocentre** (`companion_light`, default `"ms"`). Absolute
-  astrometry (Gaia DR4 epochs, Hipparcos IAD, HGCA, G23H) now sees the photocentre orbit `a_rel (B − β)`, with
-  `β = L_sec/(L_pri+L_sec)` in G from the Pecaut & Mamajek dwarf sequence and the sampled masses; the RV and the
-  companion's relative astrometry are unchanged. A stellar companion treated as dark had too large an astrometric
-  orbit for its RV, and the joint fit pulled K low (HIP 54104: 9σ). Below 0.08 M☉ β = 0, so planet and
-  brown-dwarf fits are unchanged to the last bit. `"dark"` restores the old model; β or ΔG can also be fixed or
-  sampled. The derived table reports `beta_G`, `dG` and the photocentre semi-major axis `alpha_phot`. Checkpoints
-  of single-lined astrometric fits written before this change do not resume under the default.
+- **Automatic mixture bridge proposals.** A whitened Gaussian mixture fitted
+  by EM uses BIC to select 1–4 components, with a minimum component fraction
+  of 2%. Multiple selected components produce a Student-t mixture proposal;
+  single-component selection retains the original arithmetic and random draws.
+  `mixture = false` forces the original path. Proposal component counts and
+  weights are available in bridge timing diagnostics.
+- **Mode-Laplace follows the dominant posterior mode.** Components whose
+  Gaussian mean-shift paths reach the same density maximum are grouped. If
+  distinct modes remain, the cross-check uses all components belonging to the
+  largest modal group, keeping a small high-density alias from setting its
+  covariance. Components approximating one skewed mode stay together. The
+  local calculation retains the target's global normalization.
+- **Mixture-aware evidence guards** count every component's mean/covariance
+  parameters and the independent mixing fractions. Each component must also
+  have enough conditional effective samples and independent visits, preserving
+  draw order and walker identity; unavailable diagnostics refuse reportable
+  evidence rather than borrowing the global ESS. Scalar, one-parameter chains
+  are handled without losing their ESS diagnostics.
+- **Zero-density bridge proposals remain in the estimator and bootstrap.**
+  Draws outside target support contribute zero and still count in proposal
+  normalization and uncertainty. `n_prop` counts every proposal; `overlap`
+  retains its finite-support meaning. Existing chains can be postprocessed
+  with the corrected estimator.
+- **Configurable post-fit bridge sampling.** `run_job` accepts
+  `sampler.kwargs.bridge_n` (default `20_000`) and `bridge_proposal`
+  (`student` or `gaussian`) for the single-component family, as in
+  `pt_emcee` and `pt_hmc`. Automatic multi-component proposals use Student-t
+  components. Summaries record the requested family and proposal count;
+  changing these options does not invalidate checkpoints.
+- **Recompute evidence without resampling.**
+  `scripts/recompute_bridge.jl RUN_DIR [N_PROPOSAL [SEED [N_BOOTSTRAP]]]`
+  reads saved chains and job configuration, prints ln Z, its bootstrap error
+  and proposal diagnostics, and leaves the finished run unchanged. It requires
+  a fixed-dimension chain that satisfies the evidence-reporting guards; varying
+  planet counts or noise-active states are rejected.
 
-### Added (derived parameters)
+### Plots
 
-- **TSM and ESM by default.** Missing stellar J / Ks magnitudes are fetched from the Gaia DR3–2MASS crossmatch and cached; user values take precedence per band. Identify the target by Gaia DR3 ID, HIP, name or coordinates. `photometry_offline = true` uses cached data only. Lookup failure warns once and leaves unavailable metrics out of the result. Science tables and JSON record dimensionless metrics and per-band provenance in `run_info.photometry`.
-- **Kempton temperature convention.** TSM and ESM use zero-albedo, full-redistribution equilibrium temperatures independently of the reported `Teq` albedo. ESM uses `T_day = 1.10 Teq` and the 7.5 μm Planck ratio. The last TSM factor, 1.15, is extended above 10 Earth radii. Published reference values and radius-bin boundaries are covered by regression tests.
+- **Eccentric RV folds resolve periastron.** Model curves and credible bands
+  share 1000 uniform phases, supplemented by a uniform true-anomaly grid for
+  eccentricity ≥ 0.1. SB2 binary folds use the same grid; low-eccentricity
+  folds retain their original sampling.
+- **RV fold lines and bands use consistent models.** The line is the max-lp
+  credible draw used to detrend points and calculate residuals, with its
+  conjunction at phase zero. Bands evaluate up to 100000 credible draws'
+  individual Keplerians on the shared phase grid, aligned from the reference
+  apastron's true longitude. Multimodal period posteriors use the line's period
+  mode for the band; `summary.json` records its fraction and other period-mode
+  ranges in `fold_band_mode`.
+- **RV frames include the plotted reference model**, selected data and error
+  bars, including eccentric excursions between observations. Ordinary RV folds
+  also include the widest credible band that grows this span by at most 1.6
+  times; broader bands and posterior extremes do not set the frame. Residual
+  limits are unchanged.
+  Time-series model curves are thin and translucent under the points.
+  Default framing excludes Gaia RVS and instruments with median errors over
+  10 times the best, and time-series framing excludes individual errors over
+  3 times their instrument median. Off-scale points remain clipped and unmarked.
+- **Readable RV errors and Gaia styling.** Formal error bars use the point's
+  instrument/BJD colour, drawn opaque beneath its marker across folds,
+  activity-GP decompositions, PPC residuals and activity correlations.
+  `output.gaia_rv_alpha` optionally adjusts Gaia marker opacity and gives its
+  error bars half that opacity. Gaia RVS legends use "Gaia" unless overridden
+  by `output.instrument_names`.
+- **Epoch-astrometry normal points** default to `IAD_NORMAL_POINT_GAP = 0.01`
+  d and `psi_tol = 0.02` rad: one line per Gaia FoV transit and one per
+  Hipparcos satellite orbit, with every raw abscissa still shown beneath the
+  normal points in O−C panels. `normal_point_gap = 0` or `output.bin_gap = 0`
+  draws every CCD; `output.bin_gap` applies independently of `bin_plots`.
+  Gaia zoom panels frame the orbit rather than the CCD scatter, and Gaia sky
+  frames include the complete model orbit and barycentre with a 5% margin.
+- **Lower PDF trace memory.** Multi-walker traces rasterize once per figure
+  instead of once per walker. Every walker remains drawn, thinned to at most
+  1500 points, with unchanged opacity and line width; PNG traces are unchanged.
+- **Posterior-density colourbars.** `plot_posteriors` (full and `inference_`)
+  and `plot_posteriors_lp` show "Draws per bin" on the log10 cool scale for
+  hexbins; parameters drawn as points have no colourbar.
 
-### Fixed (samplers)
+### Saved results
 
-- **Mode-Laplace evidence streams cold-chain draws**, retaining only a distance
-  vector and small covariance buffers instead of several full parameter-by-draw
-  matrices. This bounds memory in both sampler finalisation and `run_job`'s
-  post-fit evidence stage, while preserving density conventions, mode selection,
-  local covariance correction and symmetry folds.
-- **Parallel-tempering draw buffers are freed before evidence evaluation.** `pt_emcee`,
-  `transdim_pt_emcee` and `pt_whitening` compute drift immediately after trimming, release
-  the draw buffers after building chains, and collect discarded arrays before evidence work.
-  This reduces peak memory for large runs, especially before bridge sampling; chains,
-  evidence and drift are unchanged.
-- **A resumed run frees its restored draws at once**, and the samplers collect after
-  releasing the draw buffers, before the density columns copy the draws again; a resumed
-  155k-step x 200-walker fit no longer exceeds 44 GB on the way to its evidence.
-
-- **Configurable post-fit bridge sampling.** `run_job` uses `sampler.kwargs.bridge_n`
-  (default `20_000`) and `bridge_proposal` (`student`, the default, or `gaussian`),
-  shared with `pt_emcee` and `pt_hmc`'s in-sampler bridge. Summaries record the
-  proposal count and family; changing either option does not invalidate checkpoints.
-
-- **Parallel-tempering draw finalisation uses one output array.** `pt_emcee`, `transdim_pt_emcee` and
-  `pt_whitening` build their chains directly from views of the retained draws, avoiding full-size slicing and
-  concatenation copies. Resumed runs release the checkpoint draw buffers after restoring state. Draw order,
-  chain layouts, burn-in trimming and evidence are unchanged.
+- Model-average JSON represents nonfinite diagnostic values as `null`, so
+  saved reports remain valid JSON when a model lacks a finite diagnostic.
+  NaN Pareto-k diagnostics count above the reliability threshold and
+  are recorded separately as `pareto_k_nan`.
 
 ### Removed
 
-- Companion position angle `pa_deg` from derived parameters and science tables. Companion separation `sep_mas` remains available.
+- `pa_deg` from derived parameters and science tables; companion separation
+  `sep_mas` remains available.
+- `omega_p_deg`, the redundant companion argument of periastron.
+  `omega_deg` remains the star's RV-convention argument; the companion's is
+  ω + 180°.
+- `plot_rv_astrom_phasefold` and the `rv_astrom_phasefold` output plot.
+  Config validation names the replacements: `rv_phasefold`,
+  `astrometry_model` and `rv_phasefold_astrom_sky`.
 
-- **`plot_rv_astrom_phasefold` and the `rv_astrom_phasefold` plot** (an RV fold over a model-only sky panel with the RV
-  epochs on it and no astrometric data). A config whose `output.plots` asks for it fails validation with a message
-  naming its replacements: `rv_phasefold` (`RV_phasefold_K*`), `astrometry_model` (`astrometry_model_K*` and its
-  variants) and `rv_phasefold_astrom_sky` (`rv_phasefold_astrom_sky_K*`).
+### CI
 
-- **`omega_p_deg`** is no longer reported. It was the companion's argument of periastron, `omega_deg` + 180°, so it
-  carried nothing new and was mistaken for a 180° disagreement with orvara and Exo-Striker. `omega_deg` is the
-  star's argument of periastron (the RV convention, as in orvara and Exo-Striker); the companion's is ω + 180°.
-
-### Fixed (plots)
-
-- **The epoch-astrometry figures draw one line per Gaia field-of-view transit by default, as documented.**
-  `plot_astrometry_model`, `plot_epoch_astrometry_orbit` and `rv_phasefold_astrom_sky` defaulted to
-  `normal_point_gap = 0`, which merges nothing: every Gaia CCD was its own line (584 for HIP 107122, framed on
-  ±0.5 mas of CCD scatter around a 21 µas orbit). The default is now `IAD_NORMAL_POINT_GAP` = 0.01 d with
-  `psi_tol` = 0.02 rad: Gaia's 8-9 CCDs of a transit become one line, Hipparcos keeps one per satellite orbit, and
-  the O−C panels still show every abscissa in grey under the binned ones. `normal_point_gap = 0` (or
-  `output.bin_gap = 0`) draws every CCD. `output.bin_gap` now sets the gap whether or not `bin_plots` is on.
-  With Gaia as the zoom mission, panel (b) and the `_gaia` variant of `rv_phasefold_astrom_sky` are framed on
-  the orbit like panel (a), not on Gaia's CCD scatter.
-- **With Gaia epoch astrometry in the fit, the sky panel never cuts the model orbit.** The frame follows the orbit as
-  in a Gaia-only fit (the orbit square, or the frame of the Gaia centres when that is tighter); a Gaia frame that
-  would cut part of the orbit is widened so the whole orbit and the barycentre are in view with 5 % of its extent to
-  spare.
-- **The RV phase fold draws the model the data are fitted with and a smooth band.** The line of `plot_rv_phasefold`
-  (and so of `rv_phasefold_astrom_sky`) is the max-lp draw of the credible region, the model the points are de-trended
-  with and the residuals are computed against (it was the pointwise median of the draws, which is no model); phase 0
-  is its conjunction. The 1/2/3σ band is the family of Keplerians of 100000 credible draws, all of them when fewer (it was 2500, and the
-  edges showed draw noise): each draw's own single-planet curve on a fixed grid of 1000 phases, laid from the true
-  longitude of the reference's apastron, and the percentiles across draws at each phase. Nothing is folded from a
-  time grid, binned or interpolated in phase (that drew lumpy envelopes with bulges and kinks). Laid from each draw's
-  conjunction, an eccentric orbit whose conjunction falls on the periastron plunge (HD 205577, e = 0.87) drew a wall
-  at phase 0: the 2σ edge stepped 834 m/s between adjacent phases, against 58 m/s for the curve; laid from apastron
-  it steps 26 m/s.
-  When the period posterior of the credible draws is multimodal, the band is made of the draws in the line's (max-lp)
-  period mode only, and the fraction used and the other modes' period ranges go to the run log and to `summary.json`
-  (`fold_band_mode`); a unimodal posterior is unchanged. HD 205577 has modes near 2400 and 3800 d, the max-lp draw
-  in the first: the band of both sat away from the line and the data.
-- **RV error bars are drawn opaque, in the point's colour, under the marker** (the instrument's colour; the BJD
-  colour where the points are coloured by it), with the formal errors as fitted, in every RV plot: the phase folds
-  (data and residuals), the activity-GP decomposition (both panels; the top one had none), the posterior-predictive
-  residuals and the RV-activity correlations. They were 15-30% grey and invisible.
-- **`rv_timeseries` is readable for a short-period planet over a long baseline**: the model curves are thin and
-  translucent, under the points (a 0.79 d Keplerian over ten years was a solid grey block), and both panels' y-limits
-  come from the points of the instruments that set them (not Gaia by default, under `Gaia` or `GAIA_RVS`), of
-  instruments within 10x the best median error (whatever their name), less any point whose error is over 3x its
-  instrument's median, and the model. Points outside are clipped, unmarked.
-- **The Gaia RVS epoch RVs never set the y-limits of `RV_phasefold` and of the RV panel of `rv_phasefold_astrom_sky`**
-  (and its mission variants) by default, whatever their name: the limits come from the other instruments, within 10x
-  the best median error, with the model line and band. Off-scale Gaia points are not drawn and not marked.
-- **The Gaia RVS epoch RVs are named `Gaia` in the legends** (`GAIA_RVS`, `Gaia RVS`) unless `output.instrument_names`
-  names them.
-
-- **Multi-walker PDF traces use one raster per figure.** With `output.save_pdf = true`, each walker allocated
-  a separate axis-sized bitmap during PDF export, exhausting memory on large ensembles. Every walker is still
-  drawn, thinned to at most 1500 points, with the same opacity and line width; PNG traces are unchanged.
-
-### Added (plots)
-
-- **`output.gaia_rv_alpha`** (unset by default: opaque): the opacity of the Gaia RVS markers in `rv_timeseries`,
-  `RV_phasefold` and the RV panel of `rv_phasefold_astrom_sky`, data and residual panels, their error bars at half of
-  it (0.5 gives 0.25), so they do not dominate. Every other instrument keeps opaque error bars in the point colour.
-- **The log-posterior density figures (`plot_posteriors`, full and `inference_`, and `plot_posteriors_lp`) carry a
-  colourbar**, `Draws per bin` on the log10 `cool` scale of the hexbins; a parameter drawn as points has none.
-
-### Added (samplers)
-
-- **`transit_init`** (`pt_emcee`, `transdim_pt_emcee`; default off): the transiting planets start every walker at
-  the box least-squares solution of the photometry within their period prior (P, time anchor, Rp/R★), the rest from
-  the prior. For joint fits whose period prior is wide against the light curve: on CoRoT-7 (CoRoT LRa01, P prior
-  σ = 1e-3 d, uniform φ_c) prior starts left 70 to 140 of 200 walkers in modes 54 to 350 below the transit mode in
-  ln p after 40000 steps.
-
-### Fixed (evidence)
-
-- **Bridge proposals adapt to multiple posterior components.** BIC selects up
-  to four Gaussian clusters and bridge sampling uses a normalized Student-t
-  mixture with their full-chain fractions. Single-component calculations retain
-  their original arithmetic and random draws. Evidence guards account for all
-  mixture parameters and require adequate effective observations within each
-  component. Mode-Laplace uses the dominant density mode, grouping Gaussian
-  components that approximate the same maximum. `scripts/recompute_bridge.jl`
-  recomputes evidence from saved fixed-dimension runs without changing them and
-  rejects chains that mix planet counts or noise-model dimensions.
-- **Bridge sampling retains zero-density proposals.** Draws outside target
-  support now contribute zero while remaining in the proposal normalization
-  and bootstrap population. Dropping them inflated the evidence by the inverse
-  finite-support fraction and omitted its Monte Carlo uncertainty. `n_prop`
-  counts all generated proposals; `overlap` and the finite-count diagnostic
-  retain their meaning. Existing chains can be postprocessed with the corrected
-  estimator; posterior sampling and all-finite calculations are unchanged.
+- Manual CI runs use each matrix entry's dedicated runner; PRs retain pool
+  fallback. Builds, precompilation and tests require at least 50 GiB free.
+  Per-run/per-matrix logs retain host, architecture and commit metadata plus
+  build, precompile and full-suite output outside the temporary checkout,
+  preserving failure status and allowing diagnosis after cleanup.
 
 ## 0.9.18
 

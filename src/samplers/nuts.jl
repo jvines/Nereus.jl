@@ -421,7 +421,7 @@ size / tree depth are attached to `chains.info` (see
   or passed generator; the unseeded default stream is not part of it, so an
   unseeded run can still be continued.
 """
-function sample_nuts(
+@checkpoint_signals function sample_nuts(
     target::NereusTarget;
     n_samples::Int = 1000,
     n_warmup::Int = 1000,
@@ -591,7 +591,7 @@ function sample_nuts(
             show_progress = progress && (c == 1)
             tasks[c] = Threads.@spawn run_chain(c, chain_rng, show_progress)
         end
-        res = [fetch(t) for t in tasks]
+        res = _checkpoint_fetch(tasks)
     end
     any(isnothing, res) && throw(_NutsStopped())
     n_chains == 1 && return res[1]
@@ -1212,11 +1212,14 @@ function _nuts_loop!(rng::AbstractRNG, h, κ, adaptor, z,
 
         # ---- Checkpoint: every `checkpoint_interval` s, on the last
         # iteration, and before the test hook's stop (src/checkpoint.jl) ---
-        if ckw !== nothing && (i == n_total || i == stop ||
+        signal_stop = _checkpoint_stop_requested(ckw, i, nothing, c; hook_context = cs)
+        if ckw !== nothing && (signal_stop || i == n_total || i == stop ||
                                time() - last_ck >= ckw.interval)
             _nuts_snapshot!(ckw, c, i, z, h.metric, κ, adaptor, rng, draws, stats, cs)
+            signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
         end
+        _checkpoint_stop!(signal_stop, i, pb)
         i == stop && return false
     end
     return true
