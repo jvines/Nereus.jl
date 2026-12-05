@@ -154,6 +154,33 @@ mutable struct PeakCache
 end
 PeakCache() = PeakCache(Float64[], Float64[], Float64[], Float64[], Float64[], INFORMED_CACHE_INTERVAL)
 
+# One context per walker in transdim_pt_emcee, owned by that run and saved in
+# its checkpoint. Learned entries become immutable before recording. An unseen
+# entry after freezing is computed deterministically from the exact source
+# state, without inserting it: no history-dependent adaptation in production.
+mutable struct _InformedProposalCache
+    entries::Dict{Any,Any}
+    frozen::Bool
+end
+_InformedProposalCache() = _InformedProposalCache(Dict{Any,Any}(), false)
+
+function _proposal_cache_entry(ctx::_InformedProposalCache, kind, theta, P_lo, P_hi)
+    key = (kind, Tuple(_active_set_key(theta)), Float64(P_lo), Float64(P_hi))
+    c = get(ctx.entries, key, nothing)
+    # Empty entries must also remain immutable once frozen.
+    if c === nothing || (ctx.frozen && isempty(c.periods))
+        c = kind === :ls ? PeakCache() : BLSCache()
+        if !ctx.frozen
+            # Bound junk-state churn during training only. Frozen entries must
+            # never be evicted: that would change the recorded kernel.
+            length(ctx.entries) >= 128 && empty!(ctx.entries)
+            ctx.entries[key] = c
+        end
+    end
+    return c
+end
+
+
 # Window function cache — computed once per dataset (depends only on t_rv)
 mutable struct WindowCache
     freqs::Vector{Float64}
@@ -765,7 +792,8 @@ function _qk_draw(kind::Int, μ, σ, period, prior, lo, hi, rng)
     end
 end
 
-function _qk_logpdf(kind::Int, μ, σ, period, v::Float64, layout, uf_pos::Int)
+function _qk_logpdf(kind::Int, μ, σ, period, v::Float64, layout, uf_pos::Int;
+                       exact_wrap::Bool = false)
     if kind == _QK_LOGNORMAL
         v > 0 || return -Inf
         return -log(v * σ * sqrt(2π)) - 0.5 * ((log(v) - log(μ)) / σ)^2
@@ -774,7 +802,14 @@ function _qk_logpdf(kind::Int, μ, σ, period, v::Float64, layout, uf_pos::Int)
     elseif kind == _QK_WRAPPED
         δ = v - μ
         δ -= period * round(δ / period)
-        return -log(σ * sqrt(2π)) - 0.5 * (δ / σ)^2
+        base = -log(σ * sqrt(2π)) - 0.5 * (δ / σ)^2
+        exact_wrap || return base
+        # The draw is a Normal modulo period: sum its images, rather than
+        # scoring only the nearest one. Omitted tails are below Float64 eps.
+        n = max(1, ceil(Int, 9σ / period))
+        images = sum(exp(-0.5 * (((δ + j * period) / σ)^2 - (δ / σ)^2))
+                     for j in -n:n)
+        return base + log(images)
     elseif kind == _QK_HALFNORMAL
         return log(2.0) - log(σ * sqrt(2π)) - 0.5 * (v / σ)^2
     else
@@ -854,7 +889,8 @@ support (src/samplers/period_jump.jl).
 """
 function _informed_slot_log_q(theta::Theta, block, vals::AbstractVector,
                                S::_InformedSetup, data::Data, M_sec_drawn::Bool;
-                               slots = nothing, strict_wrap::Bool = false)
+                               slots = nothing, strict_wrap::Bool = false,
+                               exact_wrap::Bool = false)
     layout = theta.params.layout
     x = Float64(vals[block.P])
     x > 0 || return -Inf
@@ -892,7 +928,7 @@ function _informed_slot_log_q(theta::Theta, block, vals::AbstractVector,
                 lo, _ = bounds(layout.unfrozen_priors[uf_pos])
                 (lo <= v < lo + period) || (lr = -Inf; break)
             end
-            lr += _qk_logpdf(kind, μ, σ, period, v, layout, uf_pos)
+            lr += _qk_logpdf(kind, μ, σ, period, v, layout, uf_pos; exact_wrap)
         end
         terms[c + 1] = lw + lr
     end
@@ -905,14 +941,17 @@ end
 # cache's refresh interval and store what it computes. Without it (a death's
 # reverse-density evaluation) the cache is only read (`_read_peak_cache`).
 function _ls_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_max,
-                             P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool)
+                             P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool,
+                             proposal_cache = nothing)
     # Cached periodogram, keyed by (rng, active-set signature): the peaks are
     # refined against the active-subtracted residuals, so the cache must be
     # state-consistent.
     sig = _active_set_signature(theta, objectid(rng))
-    cache = bump ? _get_cache(sig) : _read_peak_cache(sig)
-    bump && (cache.calls_since_update += 1)
-    if (bump && cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
+    cache = proposal_cache === nothing ? (bump ? _get_cache(sig) : _read_peak_cache(sig)) :
+            _proposal_cache_entry(proposal_cache, :ls, theta, P_lo, P_hi)
+    adapt = bump && (proposal_cache === nothing || !proposal_cache.frozen)
+    adapt && (cache.calls_since_update += 1)
+    if (adapt && cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
             isempty(cache.periods)
         residuals = _compute_rv_residuals(theta, data)
         cache.periods, cache.weights, cache.K_est, cache.Mo_est =
@@ -956,7 +995,7 @@ end
 # The informed birth density at `vals` into slot k's block, from the state
 # `theta_from` (planet k inactive there): the reverse of a death.
 function _informed_reverse_log_q(theta_from::Theta, k::Int, vals::AbstractVector,
-                                  data::Data, rng::AbstractRNG, joint::Bool)
+                                  data::Data, rng::AbstractRNG, joint::Bool; proposal_cache = nothing)
     layout = theta_from.params.layout
     block = layout.planet_blocks[k]
     P_pos = findfirst(==(block.P), layout.unfrozen_idx)
@@ -975,17 +1014,19 @@ function _informed_reverse_log_q(theta_from::Theta, k::Int, vals::AbstractVector
     log_x_min, log_x_max, (P_lo, P_hi) = _slot_period_range(m, x_lo, x_hi)
     S = joint ?
         _joint_informed_setup(theta_from, m, log_x_min, log_x_max, P_lo, P_hi,
-                              data, rng; bump = false) :
+                              data, rng; bump = false, proposal_cache) :
         _ls_informed_setup(theta_from, m, log_x_min, log_x_max, P_lo, P_hi,
-                           data, rng; bump = false)
+                           data, rng; bump = false, proposal_cache)
     S === nothing && return _prior_slot_log_q(theta_from, block, vals)
-    return lq_M + _informed_slot_log_q(theta_from, block, vals, S, data, M_sec_drawn)
+    return lq_M + _informed_slot_log_q(theta_from, block, vals, S, data, M_sec_drawn;
+                                          strict_wrap = proposal_cache !== nothing,
+                                          exact_wrap = proposal_cache !== nothing)
 end
 
 # The death paired with an informed birth: uniform choice of the planet, and
 # the reverse informed-birth density at its values (see the section header).
 function _informed_death(theta::Theta{T}, rng::AbstractRNG, joint::Bool, data::Data,
-                          scratch) where {T}
+                          scratch; proposal_cache = nothing) where {T}
     td = theta.td
     max_k = length(td.planet_active)
     n_active = td.n_planets_active
@@ -1002,7 +1043,7 @@ function _informed_death(theta::Theta{T}, rng::AbstractRNG, joint::Bool, data::D
         deactivate_planet!(new_td, k)
         new_theta = Theta{T}(theta.params, copy(theta.values); td = new_td)
     end
-    log_q_reverse = _informed_reverse_log_q(new_theta, k, theta.values, data, rng, joint)
+    log_q_reverse = _informed_reverse_log_q(new_theta, k, theta.values, data, rng, joint; proposal_cache)
     _, p_death = _birth_death_probs(n_active, max_k)
     p_birth_new, _ = _birth_death_probs(n_active - 1, max_k)
     G_after = length(group_first_inactive(new_theta.td, birth_group_keys(theta.params)))
@@ -1037,6 +1078,7 @@ and the drawn period is placed as a at the newborn's total mass
 """
 function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
                                ::InformedBirth;
+                               proposal_cache = nothing,
                                data::Union{Data, Nothing}=nothing,
                                population::Union{AbstractVector{<:Theta}, Nothing}=nothing,
                                scratch::Union{Theta{T}, Nothing}=nothing) where {T}
@@ -1045,11 +1087,11 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
     # draw — `informed_birth_fraction` cannot inform anything.
     (data === nothing || isempty(data.t_rv)) &&
         return propose_planet_birth(theta, rng, PriorBirth(); scratch=scratch)
-    return _informed_birth(theta, rng, data, scratch, false)
+    return _informed_birth(theta, rng, data, scratch, false; proposal_cache)
 end
 
 function _informed_birth(theta::Theta{T}, rng::AbstractRNG, data::Data, scratch,
-                          joint::Bool) where {T}
+                          joint::Bool; proposal_cache = nothing) where {T}
     td = theta.td
     max_k = length(td.planet_active)
     n_active = td.n_planets_active
@@ -1062,7 +1104,8 @@ function _informed_birth(theta::Theta{T}, rng::AbstractRNG, data::Data, scratch,
     layout = theta.params.layout
     block = layout.planet_blocks[k]
     P_pos = findfirst(==(block.P), layout.unfrozen_idx)
-    P_pos === nothing && return propose_planet_birth(theta, rng, PriorBirth(); scratch=scratch)
+    P_pos === nothing && return propose_planet_birth(theta, rng, PriorBirth();
+                                                                    scratch, target_slot = k)
     x_lo, x_hi = bounds(layout.unfrozen_priors[P_pos])
 
     if scratch !== nothing
@@ -1081,14 +1124,19 @@ function _informed_birth(theta::Theta{T}, rng::AbstractRNG, data::Data, scratch,
     log_x_min, log_x_max, (P_lo, P_hi) = _slot_period_range(m, x_lo, x_hi)
     S = joint ?
         _joint_informed_setup(theta, m, log_x_min, log_x_max, P_lo, P_hi,
-                              data, rng; bump = true) :
+                              data, rng; bump = true, proposal_cache) :
         _ls_informed_setup(theta, m, log_x_min, log_x_max, P_lo, P_hi,
-                           data, rng; bump = true)
-    S === nothing && return propose_planet_birth(theta, rng, PriorBirth(); scratch=scratch)
-
-    _informed_draw!(new_values, theta, block, S, data, rng, M_sec_drawn) === nothing &&
-        return (theta, convert(T, -Inf))
-    log_q_fwd = lq_M + _informed_slot_log_q(theta, block, new_values, S, data, M_sec_drawn)
+                           data, rng; bump = true, proposal_cache)
+    log_q_fwd = if S === nothing
+        _prior_planet_draw!(new_values, theta, block, rng;
+                             predrawn = M_sec_drawn ? (block.K,) : ())
+    else
+        _informed_draw!(new_values, theta, block, S, data, rng, M_sec_drawn) === nothing &&
+            return (theta, convert(T, -Inf))
+        lq_M + _informed_slot_log_q(theta, block, new_values, S, data, M_sec_drawn;
+                                     strict_wrap = proposal_cache !== nothing,
+                                     exact_wrap = proposal_cache !== nothing)
+    end
 
     activate_planet!(new_td, k)
     new_theta = scratch !== nothing ? scratch :
@@ -1112,12 +1160,13 @@ state (the state the reverse birth would start from). Without `data` (or
 without RVs) the reverse birth is a prior draw, so this is the PriorBirth death.
 """
 function propose_planet_death(theta::Theta{T}, rng::AbstractRNG, ::InformedBirth;
+                               proposal_cache = nothing,
                                data::Union{Data, Nothing}=nothing,
                                population=nothing,
                                scratch::Union{Theta{T}, Nothing}=nothing) where {T}
     (data === nothing || isempty(data.t_rv)) &&
         return propose_planet_death(theta, rng, PriorBirth(); scratch=scratch)
-    return _informed_death(theta, rng, false, data, scratch)
+    return _informed_death(theta, rng, false, data, scratch; proposal_cache)
 end
 
 # =====================================================================
@@ -1500,12 +1549,15 @@ end
 # The joint LS+BLS proposal setup (JointInformedBirth). `nothing` when neither
 # side has a peak. `bump` as in `_ls_informed_setup`.
 function _joint_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_max,
-                                P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool)
+                                P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool,
+                             proposal_cache = nothing)
     # ---- LS peaks (same caching pathway as InformedBirth) ----
     state_sig = _active_set_signature(theta, objectid(rng))
-    ls_cache = bump ? _get_cache(state_sig) : _read_peak_cache(state_sig)
-    bump && (ls_cache.calls_since_update += 1)
-    if (bump && ls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
+    ls_cache = proposal_cache === nothing ? (bump ? _get_cache(state_sig) : _read_peak_cache(state_sig)) :
+               _proposal_cache_entry(proposal_cache, :ls, theta, P_lo, P_hi)
+    adapt = bump && (proposal_cache === nothing || !proposal_cache.frozen)
+    adapt && (ls_cache.calls_since_update += 1)
+    if (adapt && ls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
                 isempty(ls_cache.periods)
         if data.t_rv === nothing || isempty(data.t_rv)
             # PM-only target: no RV → no Lomb-Scargle contribution. Birth
@@ -1538,9 +1590,10 @@ function _joint_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x
     end
 
     # ---- BLS peaks (cached, harmonic-deduped) ----
-    bls_cache = bump ? _get_bls_cache(state_sig) : _read_bls_cache(state_sig)
-    bump && (bls_cache.calls_since_update += 1)
-    if (bump && bls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
+    bls_cache = proposal_cache === nothing ? (bump ? _get_bls_cache(state_sig) : _read_bls_cache(state_sig)) :
+                _proposal_cache_entry(proposal_cache, :bls, theta, P_lo, P_hi)
+    adapt && (bls_cache.calls_since_update += 1)
+    if (adapt && bls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
                 isempty(bls_cache.periods)
         bls_cache.periods, bls_cache.weights, bls_cache.depths,
             bls_cache.t0s, bls_cache.durs =
@@ -1687,14 +1740,15 @@ back to `PriorBirth` if neither LS nor BLS produced any peaks.
 """
 function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG,
                                ::JointInformedBirth;
+                               proposal_cache = nothing,
                                data::Union{Data, Nothing}=nothing,
                                population::Union{AbstractVector{<:Theta}, Nothing}=nothing,
                                scratch::Union{Theta{T}, Nothing}=nothing) where {T}
     # No photometry → no BLS contribution; degrade to LS-only InformedBirth.
     (data === nothing || isempty(data.t_phot)) &&
         return propose_planet_birth(theta, rng, InformedBirth();
-                                     data=data, scratch=scratch)
-    return _informed_birth(theta, rng, data, scratch, true)
+                                     data=data, scratch=scratch, proposal_cache)
+    return _informed_birth(theta, rng, data, scratch, true; proposal_cache)
 end
 
 """
@@ -1704,10 +1758,11 @@ Death paired with `JointInformedBirth` (see the InformedBirth death); without
 photometry it is the InformedBirth death, as the birth is the InformedBirth one.
 """
 function propose_planet_death(theta::Theta{T}, rng::AbstractRNG, ::JointInformedBirth;
+                               proposal_cache = nothing,
                                data::Union{Data, Nothing}=nothing,
                                population=nothing,
                                scratch::Union{Theta{T}, Nothing}=nothing) where {T}
     (data === nothing || isempty(data.t_phot)) &&
-        return propose_planet_death(theta, rng, InformedBirth(); data=data, scratch=scratch)
-    return _informed_death(theta, rng, true, data, scratch)
+        return propose_planet_death(theta, rng, InformedBirth(); data=data, scratch=scratch, proposal_cache)
+    return _informed_death(theta, rng, true, data, scratch; proposal_cache)
 end

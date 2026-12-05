@@ -211,7 +211,7 @@ parameters (−Inf when the draw left the prior or the current state is not one
 the informed draw can produce). See the header of src/samplers/period_jump.jl.
 """
 function _period_jump_propose!(theta::Theta, i::Int, plan::PeriodJumpPlan,
-                               data::Data, rng::AbstractRNG)
+                               data::Data, rng::AbstractRNG; exact_wrap::Bool = false)
     k = plan.planets[i]
     block = theta.params.layout.planet_blocks[k]
     S = plan.setups[i]
@@ -222,12 +222,12 @@ function _period_jump_propose!(theta::Theta, i::Int, plan::PeriodJumpPlan,
     end
     slots = plan.slots[i]
     lq_old = _informed_slot_log_q(theta, block, theta.values, S, data, false;
-                                  slots, strict_wrap = true)
+                                  slots, strict_wrap = true, exact_wrap)
     isfinite(lq_old) || return -Inf
     _informed_draw!(theta.values, theta, block, S, data, rng, false; slots) === nothing &&
         return -Inf
     lq_new = _informed_slot_log_q(theta, block, theta.values, S, data, false;
-                                  slots, strict_wrap = true)
+                                  slots, strict_wrap = true, exact_wrap)
     isfinite(lq_new) || return -Inf
     return lq_old - lq_new
 end

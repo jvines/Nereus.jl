@@ -3,6 +3,19 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+- **Trans-dimensional planet-count balance.** `transdim_pt_emcee` scores the
+  reachable support and full wrapped density of informed births and period
+  jumps. Birth proposals are learned only during burn-in, keyed by the target
+  period range, and saved with checkpoints; unseen frozen entries use an exact
+  deterministic proposal. MoMS birth/death densities include the probability
+  of succeeding within eight attempts, and interchangeable slots share their
+  proposal law. Informed fallbacks retain the selected group and any mass
+  already drawn. Older trans-dimensional checkpoints cannot resume under the
+  corrected kernels. Fixed-dimension defaults are
+  unchanged.
+
 ## 0.9.19
 
 ### Astrometry

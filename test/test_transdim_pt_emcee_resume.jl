@@ -10,10 +10,9 @@
 # target adds the noise menu: noise births, deaths and swaps and the
 # planet<->activity swap.
 #
-# The informed-birth caches are process-global and keyed by RNG objectid, so a
-# run's proposals depend on what earlier runs in the process left there
-# (`reset_transdim_caches!`). Every run below starts from empty caches, as a
-# fresh `run_job` process does.
+# Informed-birth contexts are owned by the run and freeze before recording.
+# Their learned entries and freeze state must survive every split point.
+# The shared deterministic data caches are reset between independent runs.
 using Test
 using Nereus
 using Nereus: Params, Data, InstrumentConfig, NereusTarget, TransDimConfig,
@@ -71,10 +70,14 @@ end
     _tr_run(30; checkpoint = path)                       # inside burn-in
     @test isfile(path) && !isfile(path * ".tmp")
     # The informed births reached their caches, so the resume has them to carry.
-    @test !isempty(open(deserialize, path).state.informed)
+    contexts = open(deserialize, path).state.birth_proposals
+    @test any(c -> !isempty(c.entries), contexts)
+    @test all(c -> !c.frozen, contexts)
     _tr_run(100; checkpoint = path, resume = true)       # to the end of burn-in
     mid = _tr_run(130; checkpoint = path, resume = true) # a finished run ...
     ext = _tr_run(160; checkpoint = path, resume = true) # ... extended
+
+    @test all(c -> c.frozen, open(deserialize, path).state.birth_proposals)
 
     # Identical to the uninterrupted run, bit for bit.
     _same_run(ext, full)
