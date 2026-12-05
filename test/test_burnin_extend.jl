@@ -240,9 +240,11 @@ end
 # ------------------------------------------------------------------
 using Nereus: TransDimConfig, reset_transdim_caches!
 
+# Disable DE and period jumps so the injected split persists until the pruning
+# check. This fixture tests burn-in extension rather than cross-mode proposals.
 const _BE_TD_KW = (td = TransDimConfig(max_kplanet = 1), n_temps = 2, betas = [1.0, 0.5],
                    n_walkers = 32, n_burnin = 100, seed = 7, de_move = 0,
-                   show_progress = false)
+                   period_jump_prob = 0.0, show_progress = false)
 
 # The trans-dim checkpoint: every walker in the one-planet model, positions in
 # x, and log π that of a one-planet walker of the run but for the change of the
@@ -339,6 +341,10 @@ end
         split = _be_td_split_checkpoint(joinpath(mktempdir(), "split.jls"))
         on = _be_td_resume(split, 700; extend_burnin = true)
         off = _be_td_resume(split, 700)
+        for r in (on, off)
+            @test all(iszero, r.period_jump_proposed)
+            @test all(iszero, r.period_jump_accepted)
+        end
         @test off.n_burnin_used == 100
         @test mean(_atP1(off)) < 0.5
         @test on.n_burnin_used > 100
