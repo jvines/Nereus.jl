@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- Activity-decorrelation birth/death and swap proposals preserve frozen coefficients and compute proposal densities only over free coefficients.
+
 - Relative astrometry accepts optional per-row instrument names in values and CSV inputs. Sky, time-series and residual plots show separate cool-palette series with `output.instrument_names` display labels; names survive saved inputs and provenance without changing the likelihood or jitter groups.
 
 - RV phase-folded model curves and credible bands resolve eccentric periastron passages with a shared phase grid sampled uniformly in phase and true anomaly; SB2 binary folds use the same grid, and folds with eccentricity below 0.1 keep their original sampling.

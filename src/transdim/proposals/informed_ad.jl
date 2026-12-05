@@ -12,10 +12,11 @@
 """
     ad_ols_fit(theta, data, model) -> (cnames, C_ols, prec_chol)
 
-Weighted-OLS fit of an `ActivityDecorrelation` model's linear
+Weighted-OLS fit of an `ActivityDecorrelation` model's free linear
 coefficients on the CURRENT residual (RV minus the mean model WITHOUT
 AD — at a birth `theta` has AD inactive, so `rv_predictions` already
-excludes it). AD adds `Σ_k C_k I_k(t)` to the RV mean, a linear-Gaussian
+excludes it), after subtracting the contribution of any frozen coefficients.
+AD adds `Σ_k C_k I_k(t)` to the RV mean, a linear-Gaussian
 regression whose coefficients have an exact Gaussian conditional, so
 blind prior draws make AD uncompetitive against simpler models in a
 trans-dim selection (the climb can't reach the joint optimum for
@@ -57,6 +58,8 @@ function ad_ols_fit(theta::Theta{T}, data::Data,
     end
     K = length(cnames)
     K == 0 && return (cnames, Float64[], nothing)
+    sampled = [layout.name_to_idx[nm] in layout.unfrozen_idx for nm in cnames]
+    any(sampled) || return (String[], Float64[], nothing)
     preds, vars = rv_predictions(theta, data)
     n = length(data.rv)
     X = zeros(Float64, n, K)
@@ -81,6 +84,14 @@ function ad_ols_fit(theta::Theta{T}, data::Data,
     end
     w = Float64[1.0 / vars[i] for i in 1:n]
     r = Float64[data.rv[i] - preds[i] for i in 1:n]
+    if !all(sampled)
+        fixed = findall(!, sampled)
+        fixed_values = Float64[theta.values[layout.name_to_idx[cnames[k]]] for k in fixed]
+        r .-= X[:, fixed] * fixed_values
+        X = X[:, sampled]
+        cnames = cnames[sampled]
+        K = length(cnames)
+    end
     Xw = X .* w
     XtWX = X' * Xw
     @inbounds for k in 1:K; XtWX[k, k] += 1e-8; end
