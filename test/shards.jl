@@ -159,6 +159,8 @@ const TEST_UNITS = [
     # Draw layout parity and one-cube allocation bound; runtime estimated.
     (name = "test_draws_finalize.jl", seconds = 2, files = ["test_draws_finalize.jl"]),
     (name = "test_period_jump.jl", seconds = 90, files = ["test_period_jump.jl"]),
+    # Prior invariance, seeded mode recovery and checkpoint/runner checks; estimated.
+    (name = "test_transdim_period_jump.jl", seconds = 180, files = ["test_transdim_period_jump.jl"]),
     (name = "test_burnin_guard.jl", seconds = 20, files = ["test_burnin_guard.jl"]),
     (name = "test_pt_emcee_progress.jl", seconds = 30, files = ["test_pt_emcee_progress.jl"]),
     (name = "test_burnin_hold.jl", seconds = 88, files = ["test_burnin_hold.jl"]),

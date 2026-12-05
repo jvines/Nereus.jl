@@ -88,6 +88,10 @@ git history (`git log --first-parent develop`).
   types and uses photometric BLS only for explicit `JointInformedBirth`.
   Planet births/deaths preserve weighted RV means by shifting sampled offsets
   by default; `transdim.offset_shift = false` disables this adjustment.
+- **Trans-dimensional period jumps.** `transdim_pt_emcee` moves active planets
+  between residual-periodogram and harmonic period modes within a fixed model
+  (`period_jump_prob = 0.1`; 0 disables), shifting RV offsets reversibly;
+  the proposals are refreshed during burn-in and frozen after it.
 - **Frozen activity-noise coefficients.** Informed activity-decorrelation
   birth/death and swap proposals preserve fixed coefficients, condition their
   weighted regression on the fixed contribution, and evaluate proposal
