@@ -127,6 +127,7 @@ const TEST_UNITS = [
     (name = "test_loo.jl", seconds = 12, files = ["test_loo.jl"]),
     (name = "test_model_average.jl", seconds = 120, files = ["test_model_average.jl"]),
     (name = "test_model_stats.jl", seconds = 30, files = ["test_model_stats.jl"]),
+    (name = "test_convergence_stop_fit_health.jl", seconds = 15, files = ["test_convergence_stop_fit_health.jl"]),
     (name = "test_fit_health.jl", seconds = 7, files = ["test_fit_health.jl"]),
     (name = "test_fit_health_run.jl", seconds = 5, files = ["test_fit_health_run.jl"]),
     (name = "test_prior_dicts.jl", seconds = 2, files = ["test_prior_dicts.jl"]),

@@ -3,6 +3,20 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+- **Convergence stopping agrees with fit health.** `pt_emcee` and
+  `transdim_pt_emcee` now assess the final reporting chain with the shared
+  fit-health parameter selection, active-component masks and R-hat / bulk-ESS
+  screen, including nuisance and derived parameters, circular angles, thinning,
+  burn-in trimming and restored checkpoint draws. Requested stop thresholds can
+  tighten the standard R-hat ≤ 1.05 / ESS ≥ 200 limits; post-run fit health uses
+  the same limits. The gate also checks the final science-convergence and
+  planet-count occupancy verdicts before stopping. Checkpoint pass counters are
+  reused only for the same shared policy and limits. `tail_ess_threshold`
+  retains its name but now sets bulk ESS.
+  Runs without `convergence_stop` retain their existing sampling behavior.
+
 ## 0.9.19
 
 ### Astrometry

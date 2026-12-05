@@ -3997,55 +3997,13 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # independent.
         is_ensemble = _is_coupled_population(cfg)
 
-        # Trans-dim: a planet's or noise model's parameters are posterior draws
-        # only where that component is active; elsewhere the column holds a
-        # parked value. Every check is run on the active draws only (`active`),
-        # and a component active in under TRANSDIM_ASSESS_MIN_OCCUPANCY (5%) of
-        # draws is not assessed (src/reporting.jl says why).
-        # Measured: on the HD 18599 artifact every railed parameter belonged
-        # to a never-active noise model (one with a median of -5.09 against a
-        # lower bound of 0.1); on an easy 12.3 d RV target with max 2 planets,
-        # slot 2 (active in 0.2% of draws) failed R-hat at 1.56 on a posterior
-        # that found the planet in every draw.
-        # And assess planets, not slots: with exchangeable slots the same planet
-        # sits in slot 1 for some walkers and slot 2 for others, and a slot
-        # column then mixes components (see `_canonical_slot_columns`). Measured
-        # on the easy 12.3 d target, max 2 planets: slot 2 failed R-hat at 1.11
-        # on a posterior with the planet in >95% of draws.
-        canon = _canonical_slot_columns(chains, names(chains, :parameters), params,
-                                        size(chains, 1) * size(chains, 3))
-        if !isempty(canon)
-            arr = Array(chains.value.data)            # (iter, var, chain)
-            vars = names(chains)
-            for (j, v) in enumerate(vars)
-                haskey(canon, v) || continue
-                arr[:, j, :] .= reshape(canon[v][1], size(arr, 1), size(arr, 3))
-            end
-            chains = MCMCChains.Chains(arr, vars)
-        end
-        active = Dict{Symbol, BitVector}()
-        skip = Set{Symbol}()
-        for nm in layout.unfrozen_names
-            mask = haskey(canon, Symbol(nm)) ? canon[Symbol(nm)][2] :
-                   sci_active_mask(chains, params, nm)
-            mask === nothing && continue
-            if count(mask) < TRANSDIM_ASSESS_MIN_OCCUPANCY * length(mask)
-                push!(skip, Symbol(nm))
-            elseif !all(mask)
-                active[Symbol(nm)] = BitVector(mask)
-            end
-        end
-        pnames = isempty(skip) ? nothing :
-                 [s for s in layout.unfrozen_names if Symbol(s) ∉ skip]
-        isempty(skip) || @info "fit_health: not assessing $(length(skip)) " *
-              "parameter(s) of components active in under " *
-              "$(round(Int, 100TRANSDIM_ASSESS_MIN_OCCUPANCY))% of draws " *
-              "(their columns are parked values, not posterior draws)"
+        chains, pnames, active = _fit_health_inputs(chains, params)
+        limits = _fit_health_limits(cfg)
 
         # Full-circle angles are relabelled into that window before the rail
         # check (src/circular.jl). A jitter can be zero: its lower bound is not
         # a rail (`jitter_names`).
-        report = assess_fit(chains; prior_bounds = prior_bounds,
+        report = assess_fit(chains; limits..., prior_bounds = prior_bounds,
                              ensemble = is_ensemble,
                              param_names = pnames,
                              circular = circular_names(params),

@@ -432,11 +432,9 @@ end
 # their summaries: mean/max R-hat, mean bulk ESS and min tail ESS over the
 # finite values, with the position in `science_cols` of the worst R-hat and of
 # the worst tail ESS (0 when none is finite). `nothing` when there are too few
-# post-burnin steps. Steps are thinned to ≤ `cap` so the cost stays flat as the
-# chain grows. The gate (convergence_stop) is on the WORST science param (max
-# R-hat, min tail-ESS); nuisances are excluded so a poorly-constrained
-# jitter/GP hyperparameter can never stall the run — and a nuisance that's
-# coupled to a science param surfaces in that param's R-hat.
+# post-burnin steps. Steps are thinned to ≤ `cap` for the live readout only.
+# This science-only diagnostic is NOT the convergence_stop verdict; that uses
+# `_stop_fit_convergence` on every fit-health reporting parameter and draw.
 # `canon` (an `AngleCanon`, src/circular.jl) reads every angle in its reported
 # representative: cyclic inclinations folded to [0, π] (a walker that passed
 # through π sits in the mirror representative, the same inclination), the
@@ -1452,17 +1450,21 @@ in place.
   collapsed to 0.002 against a published 0.335, silently.
 - `n_walkers::Int=100` — walkers per temperature (≥ `2·n_dim + 2`, even).
 - `n_steps::Int=3000` — steps per walker.
-- `convergence_stop::Bool=false` — end production once the gating parameters
-  (the planet block and `rho_s`, or `science_params`) have worst split-R̂ below
-  `rhat_threshold` and worst tail-ESS above `tail_ess_threshold` for
-  `n_converged_checks` consecutive diagnostics, no earlier than `min_steps`.
-  The diagnostics run every `diag_every` steps (default `max(200, n_steps ÷ 40)`)
-  and also drive the live `Rhat` mean/worst and `ESS` readout, whether or not
-  the gate is on. The draws kept so far are the result; `stop.stopped` is
-  `"converged"`. On a ladder that reaches β = 0 the gate also waits until the
-  tempered evidence (H+) from the first and the second half of the recorded
-  steps agree within `TEMPERED_SETTLE_TOL` (1 in ln Z): the β = 1 chain
-  converges long before the middle rungs settle.
+- `convergence_stop::Bool=false` — end production once the post-run fit-health
+  convergence screen passes for `n_converged_checks` consecutive diagnostics,
+  no earlier than `min_steps`. It uses every reporting parameter (including
+  nuisance and derived columns), circular reporting representatives, the same
+  trans-dim masks, and all retained draws after thinning and any `trim_burnin`.
+  The screen requires R-hat ≤ min(1.05, `rhat_threshold`) and bulk ESS ≥
+  max(200, `tail_ess_threshold`); the latter keyword keeps its historical name.
+  `run_job` applies these same limits in fit health when the gate is enabled.
+  The gate also requires the final science-convergence and planet-count
+  occupancy checks to pass, using the same final run-verdict rule.
+  The live science-only Rhat / tail-ESS readout is independent of this screen.
+  Diagnostics run every `diag_every` steps (default `max(200, n_steps ÷ 40)`).
+  The draws kept so far are the result; `stop.stopped` is `"converged"`.
+  On a ladder reaching β = 0 the gate also waits for the tempered evidence
+  halves to agree within `TEMPERED_SETTLE_TOL` (1 in ln Z).
 - `rhat_threshold::Real=1.01`, `tail_ess_threshold::Real=1000`,
   `n_converged_checks::Int=3`, `min_steps::Int=0`, `diag_every::Int=0` — the
   gate's settings, see `convergence_stop`.
@@ -2550,7 +2552,10 @@ in place.
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
-        conv_run = ck.conv_run::Int; rhat_str = ck.rhat_str::String
+        # Legacy science-only passes cannot count toward the health screen.
+        conv_run = convergence_stop ?
+            _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold) : ck.conv_run::Int
+        rhat_str = ck.rhat_str::String
         ess_str = ck.ess_str::String
         burn_rhat_str = get(ck, :burn_rhat_str, "—")::String
         burn_ess_str  = get(ck, :burn_ess_str, "—")::String
@@ -2858,26 +2863,37 @@ in place.
 
         # ---- Periodic convergence diagnostic (β=1 science params) ----
         # Mean/worst R-hat and bulk/tail ESS over the gating set; drives both
-        # the live readout and (optionally) the run-until-converged stop.
+        # the live readout. The stop verdict below uses the fit-health screen.
         post_check = step > b_end && (step - b_end) % diag_cadence == 0
         pdiag = post_check ?
             _pt_convergence(samples, keep_idx, n_walkers_eff, science_cols;
                             canon = AngleCanon(params)) : nothing
         if pdiag !== nothing
             rhat_str, ess_str = _pt_diag_strings(pdiag, sci_names)
-            if convergence_stop
-                pass = step >= min_steps && pdiag.max_rhat < rhat_threshold &&
-                       pdiag.min_tail > tail_ess_threshold
-                # A ladder that reaches β = 0 carries a tempered evidence: the
-                # gate also waits for it to settle (`TEMPERED_SETTLE_TOL`). The
-                # β = 1 chain converges long before the middle rungs do.
-                if pass && minimum(βs) == 0
-                    pass = _tempered_settled(
-                        _evidence_halves(ev_blocks, b_end + 1, βs))[1]
-                end
-                conv_run = pass ? conv_run + 1 : 0
-                conv_run >= n_converged_checks && (converged_at = step)
+        end
+        if convergence_stop && post_check
+            # Use precisely the retained reporting window, including the optional
+            # post-hoc trim. The preview has no effect on the live sampler.
+            n_trim = trim_burnin ? Logging.with_logger(Logging.NullLogger()) do
+                last(_pt_trim("pt_emcee", view(samples, 1:keep_idx, :),
+                    view(lp_samples, 1:keep_idx), n_walkers_eff,
+                    n_dim - (isempty(held_x) ? 0 : length(hold.dims)); flat_shift,
+                    trim = true, cuts = _evidence_cuts(ev_blocks, b_end, thin),
+                    n_burnin_used = b_end, thin, extend = ext_on, circ,
+                    names = layout.unfrozen_names, show_progress = false))
+            end : 0
+            health = _stop_fit_convergence(samples, lp_samples, keep_idx,
+                n_walkers_eff, params; trim_rows = n_trim * n_walkers_eff,
+                check_reporting = true,
+                rhat_threshold, tail_ess_threshold)
+            pass = step >= min_steps && health !== nothing && health.status === :ok
+            # Evidence is an additional stop condition, over that same window.
+            if pass && minimum(βs) == 0
+                pass = _tempered_settled(
+                    _evidence_halves(ev_blocks, b_end + n_trim * thin + 1, βs))[1]
             end
+            conv_run = pass ? conv_run + 1 : 0
+            conv_run >= n_converged_checks && (converged_at = step)
         end
 
         if show_progress && (burn_check || post_check) && stray_reset
@@ -2961,6 +2977,8 @@ in place.
                 keep_idx, samples = samples[1:keep_idx, :],
                 lp_samples = lp_samples[1:keep_idx], evidence = evidence_acc,
                 conv_run, rhat_str, ess_str, burn_rhat_str, burn_ess_str,
+                _stop_fit_checkpoint(convergence_stop, conv_run,
+                                     rhat_threshold, tail_ess_threshold)...,
                 windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, hold_on = !isempty(held_x), hold_med = hold_med[],
@@ -2991,8 +3009,8 @@ in place.
         # ---- Run-until-converged: stop once the science params clear the
         # gate for `n_converged_checks` consecutive diagnostics ----------
         if convergence_stop && converged_at > 0
-            show_progress && @info "pt_emcee: science params converged at step $converged_at " *
-                "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)); stopping early"
+            show_progress && @info "pt_emcee: fit-health convergence passed at step $converged_at " *
+                "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)); stopping early"
             stop_reason = "converged"; stop_step = step
             break
         end
@@ -3031,7 +3049,7 @@ in place.
     n_burnin_used = min(b_end, n_done)
     if convergence_stop && converged_at == 0 && stop_reason == "steps"
         @warn "pt_emcee: hit max_steps=$n_steps WITHOUT meeting the convergence gate " *
-              "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)) on science params — " *
+              "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)) on the reporting parameters — " *
               "results may be unconverged (last $rhat_str Rhat, $ess_str ESS)"
     end
 
