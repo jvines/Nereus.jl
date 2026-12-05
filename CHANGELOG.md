@@ -3,7 +3,7 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
-## Unreleased
+## 0.9.19
 
 - **Convergence stopping agrees with fit health.** `pt_emcee` and
   `transdim_pt_emcee` now assess the final reporting chain with the shared
@@ -16,8 +16,16 @@ git history (`git log --first-parent develop`).
   reused only for the same shared policy and limits. `tail_ess_threshold`
   retains its name but now sets bulk ESS.
   Runs without `convergence_stop` retain their existing sampling behavior.
-
-## 0.9.19
+- **Trans-dimensional planet-count balance.** `transdim_pt_emcee` scores the
+  reachable support and full wrapped density of informed births and period
+  jumps. Birth proposals are learned only during burn-in, keyed by the target
+  period range, and saved with checkpoints; unseen frozen entries use an exact
+  deterministic proposal. MoMS birth/death densities include the probability
+  of succeeding within eight attempts, and interchangeable slots share their
+  proposal law. Informed fallbacks retain the selected group and any mass
+  already drawn. Older trans-dimensional checkpoints cannot resume under the
+  corrected kernels. Fixed-dimension defaults are
+  unchanged.
 
 ### Astrometry
 

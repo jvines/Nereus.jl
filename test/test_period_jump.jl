@@ -84,6 +84,17 @@ _pj2_target() = build_target(;
                         init_strategy = :map_scatter))
 end
 
+# The complete wrapped-image correction is opt-in for transdim_pt_emcee;
+# fixed-k engines retain their previous density arithmetic to the bit.
+@testset "period jump: fixed-k wrapped density compatibility" begin
+    sigma=0.3
+    legacy=-log(sigma*sqrt(2π))-0.5*(π/sigma)^2
+    default=Nereus._qk_logpdf(Nereus._QK_WRAPPED,0.,sigma,2π,Float64(π),nothing,1)
+    @test default === legacy
+    exact=Nereus._qk_logpdf(Nereus._QK_WRAPPED,0.,sigma,2π,Float64(π),nothing,1;exact_wrap=true)
+    @test exact ≈ legacy+log(2.) atol=1e-13
+end
+
 # ---------------------------------------------------------------------------
 # 2. The density is the draws' density
 # ---------------------------------------------------------------------------

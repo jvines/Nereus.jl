@@ -2,6 +2,7 @@ using Test
 using Random
 using Statistics
 using LinearAlgebra
+using Serialization
 using Nereus
 
 @testset "transdim_pt_emcee informed strategy mixture" begin
@@ -186,8 +187,10 @@ end
         r = sample_transdim_pt_emcee(NereusTarget(params, data), data;
             td = config(InformedBirth()), checkpoint = path, kw...)
         @test sum(r.planet_birth_proposed) > 0 && sum(r.planet_death_proposed) > 0
-        @test !isempty(Nereus._PEAK_CACHES)
-        @test isempty(Nereus._BLS_CACHES)
+        contexts = open(deserialize, path).state.birth_proposals
+        @test all(c -> c.frozen, contexts)
+        @test any(c -> !isempty(c.entries), contexts)
+        @test all(c -> all(key -> first(key) === :ls, keys(c.entries)), contexts)
         # Same informed share, different strategy: the checkpoint must refuse it,
         # including when the data would let JointInformedBirth run BLS.
         err = try

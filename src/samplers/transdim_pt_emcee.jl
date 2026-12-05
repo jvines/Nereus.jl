@@ -197,6 +197,56 @@ function _newborn_slot(old_theta::Theta, new_theta::Theta, fallback::Int)
     return fallback
 end
 
+# Reversible-jump derivation (densities on raw, active parameters).
+# Let x have n planets, z be a newborn block, b_n/d_n the boundary-aware
+# birth/death probabilities, G(x) the number of nonfull interchangeable groups,
+# and h_s(beta) the selected strategy's weight. The actual forward density is
+#   Q_B = h_s b_n q_s(z | x) / G(x),
+# and deleting that planet has Q_D = h_s d_{n+1}/(n+1). Thus
+#   log A_B = beta*(log L(y)-log L(x)) + log p(y)-log p(x)
+#           + log d_{n+1}-log(n+1)-log b_n+log G(x)-log q_s(z|x).
+# Death uses the negative expression at its inverse birth state, including
+# +log q_s(z|x) and -log G(x). Strategy weights cancel because they depend
+# only on temperature, not direction or model. The indicator prior is included
+# in p: each added planet contributes log[p_include/(1-p_include)]. The slab
+# and its allowed/orbit-ordered mass are not silently renormalized. Insertion
+# sorting is a unit-Jacobian permutation on interchangeable physical planets.
+# All MoMS kernels within a group are explicitly tied, so redundant masks do
+# not select different proposal laws for the same physical state.
+#
+# For informed births, q_s = q(M_sec) * SUM_c w_c q_c(log x_P)/x_P
+# * PRODUCT_j q_c(z_j | x_P, eccentricity), with a separate prior component.
+# The sum is over joint components, not a product of marginal mixtures. 1/x_P
+# converts log-period (or log-a) density to the actual slot's units; lognormal
+# amplitudes likewise include 1/K. Frozen slots are neither drawn nor scored.
+# Normal/lognormal draws outside bounds are rejection mass, not truncated
+# densities. A wrapped anchor has SUM_j Normal(t-mu+j*T;0,sigma) on exactly
+# [lo,min(hi,lo+T)); it has zero informed density at other epoch copies.
+# MoMS' finite eight retries use phi(v)*SUM_{j=0}^7(1-Z)^j, not phi(v)/Z.
+#
+# Offset compensation is gamma' = gamma - m(z) for birth, gamma = gamma'+m(z)
+# for death, where m is each group's formal-error-weighted newborn RV mean.
+# The extended map (x,z,gamma) -> (x,z,gamma-m(z)) is triangular with diagonal
+# identity, so |J|=1, even though m depends on period/amplitude/phase/eccentricity.
+# The shifted gamma's prior and likelihood MUST be scored at the endpoint.
+# Our residual proposal subtracts DATA medians rather than sampled gamma, so
+# evaluating the death's q before this inverse gamma shift gives the same q.
+# Learned proposal contexts are fixed before recording; unseen keys evaluate
+# a deterministic function of the exact inverse state without learning it.
+# Both directions therefore use the same q, including after freezing/resume.
+# If a selected group has no peaks, the prior fallback retains that group and
+# any pre-drawn M_sec. Selecting a second group would add extra mixture mass
+# into another group's births that its death density does not contain.
+#
+# A period jump keeps dimension fixed. For the frozen informed setup S,
+#   log A_J = beta*Delta log L + Delta log p + log q_S(u)-log q_S(u'),
+# where u=(P,K,t) and eccentricity/other held coordinates condition both q's.
+# The complete wrapped-image sum and reachable support are used in both terms.
+# For a harmonic P'=rP, r and 1/r have equal choice probability, giving +log r.
+# Compensation gamma'=gamma+m(u)-m(u') adds no further determinant: the
+# informed map has |J|=1 and the harmonic map |J|=r. This sampler stores raw
+# priors, so there is no additional flat/log-coordinate Jacobian to remove.
+#
 # Preserve the formal-error-weighted RV mean of each sampled gamma group.
 # `source` holds the newborn (birth, sign = -1) or killed (death, sign = +1)
 # planet, before a MoMS death resets its slots. Delta depends only on that
@@ -260,7 +310,7 @@ function _td_period_jump_propose!(theta::Theta, i::Int, plan::PeriodJumpPlan,
                                   data::Data, rng::AbstractRNG, offset_shift::Bool)
     k = plan.planets[i]
     offset_shift && _td_shift_rv_offsets!(theta, theta, k, data, 1.0)
-    lq = _period_jump_propose!(theta, i, plan, data, rng)
+    lq = _period_jump_propose!(theta, i, plan, data, rng; exact_wrap = true)
     isfinite(lq) || return lq
     offset_shift && _td_shift_rv_offsets!(theta, theta, k, data, -1.0)
     return lq
@@ -961,6 +1011,22 @@ scores the shifted posterior, including the offset priors. Set
   Same-mode planet slots share one window per angle, unified at the start when
   an earlier fit on the same target left them apart.
 """
+# Sorted interchangeable planets live on a physical quotient: the proposal
+# cannot depend on which redundant activation mask carries that physical set.
+# MoMS medians/scales are estimated independently per slot, so explicitly tie
+# their values within each group. Keep separate vectors (no aliasing across
+# adaptation or circular re-charting).
+function _td_match_moms_groups!(strategy::MoMSBirth, params::Params)
+    groups = birth_group_keys(params)
+    for k in eachindex(groups)
+        rep = findfirst(==(groups[k]), groups)
+        rep == k && continue
+        strategy.off_values[k] .= strategy.off_values[rep]
+        strategy.scales[k] .= strategy.scales[rep]
+    end
+    return strategy
+end
+
 # The planet-birth mixture of `td`: (blind strategies, their normalised
 # weights, informed share, informed strategies, their normalised weights).
 # Keep the configured informed instances: only JointInformedBirth uses BLS.
@@ -1216,6 +1282,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
               exclusion = [Int[menu_pos(nm) for nm in g]
                            for g in td.noise_exclusion_groups],
               transdim_fraction = td.transdim_fraction),
+        planet_balance_version = 1,
         inclusion_prior, moms_init_scale, informed_birth_fraction, offset_shift,
         birth_mix = (blind = string.(blind_births), blind_weights = blind_w,
                      informed = content_hash(informed_births),
@@ -1313,6 +1380,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # adapt step at the end of each window.
     strategy = MoMSBirth(params; init_scale = moms_init_scale,
                           rng = MersenneTwister(seed + 7))
+    _td_match_moms_groups!(strategy, params)
 
     # --- Walker state -------------------------------------------------
     state    = Array{Float64,3}(undef, n_temps, n_walkers_eff, n_dim)
@@ -2048,11 +2116,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     rngs_h2 = [MersenneTwister(_walker_seed(seed, 2, i)) for i in 1:length(tasks_h2)]
     rngs_td = [MersenneTwister(_walker_seed(seed, 4, i))
                for i in 1:(n_temps * n_walkers_eff)]
-    # Informed births read and write process-global caches keyed by the walker's
-    # RNG and active set (src/transdim/birth_strategies.jl). A checkpoint has to
-    # carry them, so while checkpointing each walker records its keys here.
-    track_informed = ck_path !== nothing && td.planets && informed_birth_fraction > 0
-    informed_keys = [Set{Vector{Float64}}() for _ in 1:(n_temps * n_walkers_eff)]
+    birth_proposals = [_InformedProposalCache() for _ in rngs_td]
     # Node flip, one stream per (rung, walker); built only when a planet has
     # the move. Offered to a walker only while the planet is active AND coupled
     # to the astrometry: an inactive slot sits at its MoMS off-value and an
@@ -2813,15 +2877,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 chosen_strategy = use_informed ?
                     _pick_informed_birth(informed_births, informed_w, trng) :
                     _pick_blind_birth(blind_births, blind_w, strategy, trng)
-                # A death's reverse density can fill the entry of the state it
-                # leads to, so those keys are recorded as well.
-                if track_informed && use_informed
-                    if do_birth
-                        push!(informed_keys[task_idx], _active_set_key(theta))
-                    else
-                        union!(informed_keys[task_idx], _death_active_set_keys(theta))
-                    end
-                end
+                proposal_kw = use_informed ?
+                    (; data, proposal_cache = birth_proposals[task_idx]) : (; data)
                 β = βs[t]
 
                 # (1)+(2) Generous multi-try exploration, BURN-IN ONLY (discarded, so
@@ -2841,7 +2898,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     best_α = -Inf; best_nt = nothing; best_lp = -Inf
                     best_ll = -Inf; best_k = 0
                     for _ in 1:n_birth_tries
-                        cand, lqc = propose_planet_birth(theta, trng, chosen_strategy; data=data)
+                        cand, lqc = propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
                         isfinite(lqc) || continue
                         kc = 0
                         for k in 1:max_k
@@ -2901,9 +2958,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 # Each birth strategy pairs with its own death, which carries
                 # that birth's density at the killed values.
                 new_theta, log_q = if do_birth
-                    propose_planet_birth(theta, trng, chosen_strategy; data=data)
+                    propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
                 else
-                    propose_planet_death(theta, trng, chosen_strategy; data=data)
+                    propose_planet_death(theta, trng, chosen_strategy; proposal_kw...)
                 end
                 isfinite(log_q) || continue
 
@@ -3074,7 +3131,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, b_end)
         # The spin-flip axis the saved walkers were canonicalised by (src/circular.jl).
         hasproperty(ck, :spin_axis) && (params.layout.spin_axis .= ck.spin_axis)
-        _informed_cache_restore!(ck.informed, rngs_td, informed_keys)
+        birth_proposals .= ck.birth_proposals
         if hasproperty(ck, :noise_state)
             copyto!(sp_props, ck.noise_state.props)
             merge!(sp_buf, ck.noise_state.buf); merge!(sp_n, ck.noise_state.n)
@@ -3107,6 +3164,11 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     try
     for step in (step0 + 1):n_steps
         cur_step = step; step_keep0 = keep_idx
+        if step > b_end
+            for ctx in birth_proposals
+                ctx.frozen = true
+            end
+        end
         if pj_plan !== nothing && _period_jump_refresh_due(step, b_end)
             _td_period_jump_refresh!(pj_plan, pj_ref, state, td_states, logπ_arr,
                                      logL_arr, unfrozen_idx, data)
@@ -3186,6 +3248,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         if step <= n_burnin && step % adapt_window == 0
             _adapt_moms_scales!(strategy, adapt_n_attempts, adapt_n_accepts,
                                   target_birth_accept, step, n_burnin)
+            _td_match_moms_groups!(strategy, params)
             fill!(adapt_n_attempts, 0)
             fill!(adapt_n_accepts,  0)
         end
@@ -3347,6 +3410,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         if !isempty(circ_groups) && recut_now
             _td_ensemble_recut!(state, td_states, params, circ_groups, strategy,
                                 (target.transform,), recut_moved)
+            _td_match_moms_groups!(strategy, params)
         end
 
         # ---- End of `burnin_hold` (threaded; within burn-in) -----------
@@ -3483,7 +3547,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 evidence = evidence_acc, windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
-                informed = _informed_cache_snapshot(rngs_td, informed_keys),
+                birth_proposals,
                 evidence_blocks = ev_blocks,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold)...,
