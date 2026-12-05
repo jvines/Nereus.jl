@@ -4,7 +4,7 @@
 # budget; dominant-component selection is covered by test_bridge_mixture.jl.
 using Test, Nereus, Random, Statistics, LinearAlgebra, Distributions
 using MCMCChains
-using Nereus: NereusTarget, _draws, cyclic_inclination_indices, spin_canon,
+using Nereus: NereusTarget, cyclic_inclination_indices, spin_canon,
               fold_cyclic_inclinations!, spin_canon!, transform_forward,
               transform_logabsdetjac_inv, n_folds, _BridgeEvaluator,
               _bridge_ntasks, _bridge_logdensity!, _bridge_eval!
@@ -16,9 +16,11 @@ function _old_mode_laplace(target::NereusTarget, chains::MCMCChains.Chains;
         nms = target.params.layout.unfrozen_names
         d = length(nms)
         d >= 1 || return NaN
-        cols = [_draws(chains, Symbol(nm)) for nm in nms]
+        # Resume tests define an unrelated Main._draws helper in shared shards.
+        # Qualify the package reader so their include order cannot change this oracle.
+        cols = [Nereus._draws(chains, Symbol(nm)) for nm in nms]
         N = length(cols[1])
-        lp = :lp in names(chains) ? Float64.(_draws(chains, :lp)) : fill(NaN, N)
+        lp = :lp in names(chains) ? Float64.(Nereus._draws(chains, :lp)) : fill(NaN, N)
         N >= 2d + 2 || return NaN
         pt = target.transform
         # Cyclic inclinations folded to [0, π] (src/circular.jl), and the
