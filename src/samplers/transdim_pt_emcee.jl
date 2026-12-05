@@ -101,35 +101,14 @@ struct TransDimPTemceeResult
 end
 
 # ------------------------------------------------------------------
-# Periodic convergence diagnostic on the β=1 ensemble of a trans-dim run (the
-# counterpart of `_pt_convergence`). Same return, same use: (mean R̂, worst R̂,
-# mean bulk ESS, min tail ESS), read by the live readout and by the optional
-# `convergence_stop` gate.
-#
-# The GATING SET is what a trans-dim posterior is made of that is defined across
-# walkers and models:
-#   - `n_planets`, the model index (its occupancy of 0, 1, 2 ... planets): a
-#     walker entrenched in another model order shows up as a R̂ on it, which no
-#     per-parameter statistic can see;
-#   - every planet-slot parameter (`*_k<j>`) and `rho_s`, which in a trans-dim
-#     chain exist only where the slot is active. They are assessed CONDITIONED
-#     on the slot's activity (a slot's value while inactive is stale junk that
-#     drifts to 1e6 and would poison an unconditional R̂), with the slots
-#     relabelled into period order per draw so label switching between
-#     exchangeable slots is not read as non-convergence. This is exactly the
-#     machinery of `convergence_report` (src/reporting.jl), which this sampler
-#     already printed at the end of the run: the gate and the final report
-#     agree on what converged means.
-# Slot parameters of a slot active in under 1 % of the draws are not assessed
-# (nothing to measure), and in under half of them gate on R̂ only: a disfavoured
-# model has to mix, not to reach an ESS. Noise-model parameters, γ, jitter and
-# offsets are not gated, as in `sample_pt_emcee`. `canon` reads the cyclic
-# inclinations folded to [0, π] and the stellar spin in its reported
-# representative, as in `_pt_convergence` (`fold` alone only folds): a walker
-# in the mirror representative holds the same state. Full-circle angles are
-# NOT unwrapped here: `_convergence_stats` permutes planet slots by period,
-# and same-mode slots share one window (`unify_circular_groups!`), which a
-# per-column unwrap would split.
+# Science-only live readout for the β=1 ensemble. Keep its historical
+# per-walker, active-conditional statistics (including period-ordered slots),
+# diagnostic cap and rare-slot rules for progress reporting. This is not the
+# convergence_stop verdict: `_stop_fit_convergence` assesses the final chain
+# with fit health's parameter set, masks, splitting and thresholds.
+# `canon` folds cyclic inclinations and the stellar spin. Full-circle angles
+# are not unwrapped here: same-mode slots share a window and the statistics
+# permute slots by period, which a per-column unwrap would split.
 # ------------------------------------------------------------------
 function _td_convergence(samples::AbstractMatrix, keep_idx::Int, n_walkers::Int,
                          col_names::Vector{Symbol}, gate::Vector{Symbol},
@@ -774,22 +753,21 @@ scores the shifted posterior, including the offset priors. Set
   0-planet model; 16 left 13% at the old budget and none at the new one.
 - `n_walkers::Int = 100`
 - `n_steps::Int = 3000`
-- `convergence_stop::Bool = false` — end production once the gating set has
-  worst split-R̂ below `rhat_threshold` and worst tail-ESS above
-  `tail_ess_threshold` for `n_converged_checks` consecutive diagnostics, no
-  earlier than `min_steps`; the draws kept so far are the result and
-  `stop.stopped` is `"converged"`. The gating set is the model index
-  (`n_planets`), every planet-slot parameter and `rho_s`, the slot parameters
-  assessed only over the draws where the slot is active (and relabelled in
-  period order, so label switching between slots is not read as
-  non-convergence) -- the statistics of `convergence_report`. A slot active in
-  under half the draws gates on R̂ only; one active in under 1 % is not
-  assessed. Noise-model parameters, γ, jitter and offsets are not gated.
-  On a ladder that reaches β = 0 the gate also waits until H+ from the first
-  and the second half of the recorded steps agree within
-  `TEMPERED_SETTLE_TOL`, as in `sample_pt_emcee`.
-  `science_params` replaces the slot-and-`rho_s` part of the set with the names
-  given (`n_planets` stays in it).
+- `convergence_stop::Bool = false` — end production once the same fit-health
+  convergence screen as `sample_pt_emcee` passes for `n_converged_checks`
+  diagnostics, no earlier than `min_steps`. Every reporting parameter is
+  assessed, including noise parameters, γ, jitters and offsets. Slots are
+  period-ordered; planet and noise parameters use their active draws only,
+  and components active in under 5% of retained draws are not assessed.
+  Uses the final flat-chain layout, circular reporting windows and optional
+  burn-in trim, including all restored checkpoint draws. R-hat must be ≤
+  min(1.05, `rhat_threshold`) and bulk ESS ≥ max(200, `tail_ess_threshold`).
+  The final science-convergence and planet-count occupancy checks must also
+  pass. `run_job` uses those same limits in fit health. The historical keyword name
+  `tail_ess_threshold` remains accepted; the live science readout still shows
+  tail ESS. `science_params` selects that readout, not the stop verdict.
+  On a ladder reaching β = 0 the gate also waits for the tempered evidence
+  halves to agree within `TEMPERED_SETTLE_TOL`, as in `sample_pt_emcee`.
 - `rhat_threshold::Real = 1.01`, `tail_ess_threshold::Real = 1000`,
   `n_converged_checks::Int = 3`, `min_steps::Int = 0`, `diag_every::Int = 0`
   (steps between diagnostics; default `max(200, n_steps ÷ 40)`) -- the same
@@ -3084,6 +3062,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         smd_hist[1:step0, :] .= ck.smd_hist
         keep_idx = ck.keep_idx::Int
         samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
+        convergence_stop &&
+            (conv_run = _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold))
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -3412,18 +3392,28 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 rhat_str = string(round(meanr, digits = 3), "/", round(maxr, digits = 3))
                 ess_str  = string(round(Int, meanb), "/",
                                   isfinite(mte) ? round(Int, mte) : "∞")
-                if convergence_stop
-                    pass = step >= min_steps && maxr < rhat_threshold &&
-                           mte > tail_ess_threshold
-                    # As sample_pt_emcee: on a ladder that reaches β = 0 also wait
-                    # for the tempered evidence to settle (`TEMPERED_SETTLE_TOL`).
-                    if pass && minimum(βs) == 0
-                        pass = _tempered_settled(
-                            _evidence_halves(ev_blocks, b_end + 1, βs))[1]
-                    end
-                    conv_run = pass ? conv_run + 1 : 0
-                    conv_run >= n_converged_checks && (converged_at = step)
+            end
+            if convergence_stop
+                n_trim = trim_burnin ? Logging.with_logger(Logging.NullLogger()) do
+                    last(_td_trim(view(samples, 1:keep_idx, :),
+                        view(lp_samples, 1:keep_idx), n_walkers_eff, n_dim, max_k,
+                        noise_toggle_idx, collect(Bool, td_states[1, 1].noise_active),
+                        dim_owner, flat_shift, findall(is_held); trim = true,
+                        cuts = _evidence_cuts(ev_blocks, b_end, thin),
+                        n_burnin_used = b_end, thin, extend = ext_on, circ,
+                        names = layout.unfrozen_names, show_progress = false))
+                end : 0
+                health = _stop_fit_convergence(samples, lp_samples, keep_idx,
+                    n_walkers_eff, params; trim_rows = n_trim * n_walkers_eff,
+                    flat = true, check_reporting = true, col_names = diag_cols,
+                    rhat_threshold, tail_ess_threshold)
+                pass = step >= min_steps && health !== nothing && health.status === :ok
+                if pass && minimum(βs) == 0
+                    pass = _tempered_settled(
+                        _evidence_halves(ev_blocks, b_end + n_trim * thin + 1, βs))[1]
                 end
+                conv_run = pass ? conv_run + 1 : 0
+                conv_run >= n_converged_checks && (converged_at = step)
             end
         end
 
@@ -3495,6 +3485,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
                 informed = _informed_cache_snapshot(rngs_td, informed_keys),
                 evidence_blocks = ev_blocks,
+                _stop_fit_checkpoint(convergence_stop, conv_run,
+                                     rhat_threshold, tail_ess_threshold)...,
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 noise_state = (; props = sp_props, kprops = sp_kprops, buf = sp_buf, n = sp_n,
                                ens = sp_ens, ens_calls = sp_ens_calls[])))
@@ -3505,8 +3497,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         _checkpoint_stop!(signal_stop, step, pb)
 
         if convergence_stop && converged_at > 0
-            show_progress && @info "td-pt_emcee: gating set converged at step $converged_at " *
-                "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)); stopping early"
+            show_progress && @info "td-pt_emcee: fit-health convergence passed at step $converged_at " *
+                "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)); stopping early"
             stop_reason = "converged"; stop_step = step
             break
         end
@@ -3529,7 +3521,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         _announce_stop(stop_reason, stop_step, n_steps, keep_idx)
     if convergence_stop && converged_at == 0 && stop_reason == "steps"
         @warn "td-pt_emcee: hit n_steps=$n_steps WITHOUT meeting the convergence gate " *
-              "(Rhat<$(rhat_threshold), tail-ESS>$(tail_ess_threshold)) on the gating set — " *
+              "(fit-health R-hat/ESS screen; requested Rhat≤$(rhat_threshold), ESS≥$(tail_ess_threshold)) on the reporting parameters — " *
               "results may be unconverged (last $rhat_str Rhat, $ess_str ESS)"
     end
     show_progress && _node_flip_info("td-pt_emcee", flips, params, flip_proposed,
