@@ -3,6 +3,19 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+- **Trans-dimensional occupancy must be stationary before convergence.** Fit
+  health and `convergence_stop` now check split/between-walker R-hat on every
+  visited planet-count and noise-state indicator, including frozen walkers and
+  rare counts. Adjacent log-occupancy ratios (and hence reweighted ln B) must
+  agree between chronological halves within three combined batch-means standard
+  errors, preserving the walker-fastest recording order and ensemble
+  correlations. Summary diagnostics give the R-hats, halves, errors and
+  actionable failures; unvisited counts remain explicitly unestimated. Old
+  trans-dimensional checkpoint passes are discarded. Fixed-dimension defaults
+  are unchanged.
+
 ## 0.9.19
 
 - **Convergence stopping agrees with fit health.** `pt_emcee` and

@@ -132,13 +132,13 @@ end
                instruments = InstrumentConfig(rv = ["SIM"]), M_s = 1.0,
                noise_models = NoiseModel[ErrorScale()], transdim_noise = true)
     cols = [Symbol.(p.layout.unfrozen_names); :n_planets; :planet_active_1; :noise_active_1]
-    nw = 8; n = 8000
+    nw = max(8, 2length(p.layout.unfrozen_names) + 2); n = 1000nw
     X = 5 .+ 0.1 .* randn(MersenneTwister(123), n, length(cols))
     ip = findfirst(==(:planet_active_1), cols)
     inoise = findfirst(==(:noise_active_1), cols)
     lp = zeros(n)
     cfg = Dict("sampler" => Dict("name" => "transdim_pt_emcee", "kwargs" =>
-                 Dict("convergence_stop" => true, "rhat_threshold" => 1.05,
+                 Dict("n_walkers" => nw, "convergence_stop" => true, "rhat_threshold" => 1.05,
                       "tail_ess_threshold" => 200)))
     for fraction in (0.0, 0.04, 0.10, 1.0)
         X .= 5 .+ 0.1 .* randn(MersenneTwister(123), n, length(cols))

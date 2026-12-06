@@ -4005,6 +4005,10 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # a rail (`jitter_names`).
         report = assess_fit(chains; limits..., prior_bounds = prior_bounds,
                              ensemble = is_ensemble,
+                             n_walkers = hasproperty(chains.info, :n_walkers) ?
+                                 chains.info.n_walkers : _ensemble_n_walkers(cfg, params),
+                             max_k = params.config.max_kplanet,
+                             check_occupancy = _occupancy_request(cfg, _job_sampler_name(cfg)),
                              param_names = pnames,
                              circular = circular_names(params),
                              log_scale = log_scale,
@@ -4022,10 +4026,14 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
 
         summary["fit_health"] = Dict{String, Any}(
             "overall"  => String(report.overall),
-            "checks"   => Dict(String(c.name) => Dict(
+            "checks"   => Dict{String, Any}(String(c.name) => Dict(
                               "status"  => String(c.status),
                               "message" => c.message) for c in report.checks),
         )
+        for c in report.checks
+            c.name === :occupancy_stationarity || continue
+            summary["fit_health"]["checks"][String(c.name)] = _occupancy_check_dict(c)
+        end
 
         if report.overall === :fail
             @warn "Nereus.run_job: FIT HEALTH = FAIL — posterior may be " *
