@@ -111,6 +111,8 @@ _asvec(x) = [x]
 
 const _FIT_HEALTH_LIMITS = (; rhat_max = 1.05, ess_min = 200)
 
+include("occupancy_stationarity.jl")
+
 """
     assess_fit(chains::MCMCChains.Chains; prior_bounds=nothing,
                ess_min::Int=200, rhat_max::Float64=1.05,
@@ -164,6 +166,16 @@ checks means no red flag was raised, not that the posterior is correct.
   columns, excluding obvious bookkeeping columns (`:lp`, `:n_p`,
   `noise_active_*`, …).
 - `ensemble` : ensemble-aware convergence (see check 1).
+- `n_walkers` : effective recorded walker count for a flat trans-dim ensemble
+  (walker is the fastest index). Read from chain metadata when available;
+  otherwise required for occupancy checks with `ensemble=true` and one chain.
+- `max_k` : upper planet-count support, so unvisited counts are reported too.
+- `check_occupancy` : `nothing` detects discrete model states; `false` skips
+  their temporal diagnostics for unordered draws such as nested resamples.
+  Trans-dim indicators use pooled and individual walker split R-hat at the
+  requested limit. Adjacent log p(k) ratios must agree between chronological
+  halves within three combined batch-means standard errors. Reweighted ln B
+  has the same difference because its constant log prior ratio cancels.
 - `circular` : names (`Symbol` or `String`) of full-circle angles —
   Uniform over exactly one period, e.g. `circular_names(params)`.
   Measured in their `prior_bounds` window by the rail check (see
@@ -204,15 +216,21 @@ function assess_fit(
     active = nothing,
     jitter = nothing,
     angle_range = nothing,
+    n_walkers = nothing,
+    max_k = nothing,
+    check_occupancy = nothing,
 )
     # ----- which parameters to assess -------------------------------
     names_to_check = _resolve_param_names(chains, param_names)
     masks = _active_masks(chains, active)
 
     checks = FitHealthCheck[]
+    occupancy = _check_occupancy_stationarity(chains; n_walkers, max_k, rhat_max,
+                                             ensemble, check_occupancy)
     push!(checks, _check_convergence(chains, names_to_check;
                                      ess_min = ess_min, rhat_max = rhat_max,
-                                     ensemble = ensemble, active = masks))
+                                     ensemble = ensemble, active = masks, occupancy))
+    occupancy === nothing || push!(checks, occupancy)
     push!(checks, _check_multimodality(chains, names_to_check;
                                        mode_ratio_max = mode_ratio_max,
                                        active = masks))
@@ -317,6 +335,16 @@ end
 # =====================================================================
 
 function _check_convergence(chains, names_to_check;
+                            n_walkers = nothing, max_k = nothing,
+                            ess_min::Real, rhat_max::Float64, ensemble::Bool,
+                            active::Dict{Symbol, BitVector} = Dict{Symbol, BitVector}(),
+                            occupancy = _check_occupancy_stationarity(chains; n_walkers, max_k, rhat_max, ensemble))
+    health = _check_parameter_convergence(chains, names_to_check;
+                                         ess_min, rhat_max, ensemble, active)
+    return _with_occupancy_convergence(health, occupancy)
+end
+
+function _check_parameter_convergence(chains, names_to_check;
                             ess_min::Real, rhat_max::Float64,
                             ensemble::Bool,
                             active::Dict{Symbol, BitVector} = Dict{Symbol, BitVector}())
@@ -1168,7 +1196,7 @@ function _fit_health_inputs(chains, params::Params; quiet::Bool = false)
             haskey(canon, v) || continue
             arr[:, j, :] .= reshape(canon[v][1], size(arr, 1), size(arr, 3))
         end
-        chains = MCMCChains.Chains(arr, vars)
+        chains = MCMCChains.setinfo(MCMCChains.Chains(arr, vars), chains.info)
     end
     active = Dict{Symbol, BitVector}()
     skip = Set{Symbol}()
@@ -1204,16 +1232,18 @@ end
 
 # Only current-policy passes with identical limits can count across a resume.
 # Omit the marker entirely when disabled, preserving the old checkpoint shape.
-function _stop_fit_checkpoint(enabled, conv_run, rhat_threshold, tail_ess_threshold)
+function _stop_fit_checkpoint(enabled, conv_run, rhat_threshold, tail_ess_threshold;
+                              policy::Symbol = :fit_health_v1)
     enabled || return (;)
-    return (; fit_health_gate = (; policy = :fit_health_v1, conv_run,
+    return (; fit_health_gate = (; policy, conv_run,
                 limits = _stop_fit_limits(rhat_threshold, tail_ess_threshold)))
 end
 
-function _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold)
+function _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold;
+                          policy::Symbol = :fit_health_v1)
     hasproperty(ck, :fit_health_gate) || return 0
     gate = ck.fit_health_gate
-    return gate.policy === :fit_health_v1 &&
+    return gate.policy === policy &&
            gate.limits == _stop_fit_limits(rhat_threshold, tail_ess_threshold) ?
            gate.conv_run::Int : 0
 end
@@ -1249,7 +1279,7 @@ function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
     health_chains, pnames, active = _fit_health_inputs(chains, reporting_params; quiet = true)
     health = _check_convergence(health_chains, _resolve_param_names(health_chains, pnames);
         _stop_fit_limits(rhat_threshold, tail_ess_threshold)...,
-        ensemble = true, active)
+        ensemble = true, active, n_walkers, max_k = reporting_params.config.max_kplanet)
     health.status === :ok && check_reporting || return health
     # Final reporting also folds these two independent checks into fit-health
     # convergence (_apply_convergence_verdict!). A successful stop must survive

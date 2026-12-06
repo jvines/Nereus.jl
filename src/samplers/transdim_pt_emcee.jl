@@ -3120,7 +3120,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         keep_idx = ck.keep_idx::Int
         samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
         convergence_stop &&
-            (conv_run = _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold))
+            (conv_run = _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold;
+                                         policy = :fit_health_occupancy_v2))
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -3550,7 +3551,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 birth_proposals,
                 evidence_blocks = ev_blocks,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
-                                     rhat_threshold, tail_ess_threshold)...,
+                                     rhat_threshold, tail_ess_threshold;
+                                     policy = :fit_health_occupancy_v2)...,
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 noise_state = (; props = sp_props, kprops = sp_kprops, buf = sp_buf, n = sp_n,
                                ens = sp_ens, ens_calls = sp_ens_calls[])))
@@ -3658,6 +3660,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     chains = MCMCChains.Chains(
         _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff; flat = true),
         param_names)
+    chains = MCMCChains.setinfo(chains, (; n_walkers = n_walkers_eff))
     # Release the draw buffers without changing the variables' types (a binding
     # that can be `nothing` would make the sampling loop above type-unstable).
     samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]

@@ -149,7 +149,9 @@ function transdim_k_report(np::AbstractVector{<:Integer}, max_k::Integer;
                            group_sizes::AbstractVector{<:Integer} = [Int(max_k)],
                            slab_fraction::Real = 1.0,
                            log_evidence::Real = NaN, evidence_reliable::Bool = true,
-                           evidence_method::AbstractString = "")
+                           evidence_method::AbstractString = "",
+                           check_stationarity::Bool = planets,
+                           stationarity = nothing)
     K = Int(max_k)
     M = _k_by_walker(np, Int(nchains), n_walkers)
     n = length(M)
@@ -268,6 +270,36 @@ function transdim_k_report(np::AbstractVector{<:Integer}, max_k::Integer;
         "note" => "k changes between consecutive recorded draws of a walker (births and " *
                   "deaths seen in the chain, a lower bound on the accepted moves)")
     out["occupancy_health"] = transdim_occupancy_health(per_k, size(M, 2))
+    # Visit counts alone cannot establish stationary model weights. Use the
+    # same time/between-walker check as fit health and convergence_stop, even
+    # when fit health was disabled for this run.
+    if check_stationarity
+        stationarity === nothing &&
+            (stationarity = _occupancy_stationarity(M, []; max_k = K))
+        out["occupancy_stationarity"] = _occupancy_check_dict(stationarity)
+        metrics = Dict(stationarity.details)
+        for row in rows
+            label = "ln_ratio=$(row["k_hi"]):$(row["k_lo"])"
+            assessed = haskey(metrics, "$label.first_half")
+            row["stationary"] = assessed ? stationarity.status === :ok : nothing
+            row["reliable"] = row["estimable"] && assessed &&
+                stationarity.status === :ok && out["occupancy_health"]["ok"]
+            haskey(metrics, "$label.first_half") || continue
+            row["ln_bayes_factor_first_half"] = metrics["$label.first_half"] - row["ln_prior_ratio"]
+            row["ln_bayes_factor_second_half"] = metrics["$label.second_half"] - row["ln_prior_ratio"]
+            row["halves_difference"] = metrics["$label.difference"]
+            row["halves_difference_se"] = metrics["$label.difference_se"]
+            row["halves_difference_sigma"] = metrics["$label.difference_sigma"]
+        end
+        if stationarity.status !== :ok
+            health = out["occupancy_health"]
+            health["ok"] = false
+            health["status"] = "fail"
+            push!(health["problems"], stationarity.message)
+        end
+        limit = get(metrics, "rhat_max", _FIT_HEALTH_LIMITS.rhat_max)
+        out["occupancy_health"]["rule"] *= "; indicator split/between-walker R-hat ≤ $limit and adjacent ln B halves within 3 batch-means standard errors"
+    end
     return out
 end
 
