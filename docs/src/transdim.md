@@ -277,6 +277,14 @@ present.
 | `swap_min::Real` | `0.05` | least adjacent swap rate for the tempered `log_evidence` to be quoted |
 | `seed` / `thin` / `show_progress` | `1` / `1` / `true` | |
 
+The cold draws in `chains` are flattened with **walkers varying fastest**:
+row `(step - 1) * n_walkers + walker` belongs to that walker at that recorded
+step. Follow rows `walker`, `walker + n_walkers`, and so on to inspect its
+trajectory. Adjacent rows belong to different walkers, including in a saved
+NetCDF array with one chain column. Use the effective ensemble size after the
+minimum-size adjustment above. Pooling adjacent rows as a time series can
+turn one long-lived state into thousands of apparent one-step visits.
+
 The result `TransDimPTemceeResult` carries `chains`, `log_evidence`
 (H⁺ → TI⁺ → TI, quoted only when the ladder reaches β = 0 and every adjacent
 pair swapped at least `swap_min`, 5%, of the time — the default ladder stops at

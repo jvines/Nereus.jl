@@ -325,7 +325,7 @@ function _td_period_jump_sweep!(eval!::F, state::Array{Float64,3}, td_states,
                                 logπ_arr, logL_arr, βs, plan::PeriodJumpPlan,
                                 data::Data, prob::Float64, rngs, bufs, thetas,
                                 unfrozen_idx, offset_shift::Bool,
-                                proposed, accepted) where {F}
+                                proposed, accepted; observe = nothing) where {F}
     n_t, n_w, n_dim = size(state)
     n_evals = Threads.Atomic{Int}(0)
     chunks = _chunk_ranges(n_t * n_w, length(bufs))
@@ -357,6 +357,7 @@ function _td_period_jump_sweep!(eval!::F, state::Array{Float64,3}, td_states,
                     logπ_arr[t, w] = lp
                     logL_arr[t, w] = ll
                     Threads.atomic_add!(accepted[t, k], 1)
+                    observe === nothing || observe(:period_jump, t, w)
                 end
             end
         end
@@ -1150,6 +1151,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     max_seconds::Real = Inf,
     max_evals::Real = Inf,
     stop_file::Union{Nothing,AbstractString} = nothing,
+    _state_observer = nothing,
 )
     _check_burnin("transdim_pt_emcee", n_steps, n_burnin; thin, checkpoint)
     # The trans-dimensional prior skips inactive planets slot by slot, which the
@@ -1746,6 +1748,16 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         return untemper_transit ? (lp0 + ll_tr, ll_rv) : (lp0, ll_rv + ll_tr)
     end
 
+    # Diagnostic hook: read the committed walker, never proposal scratch or a
+    # likelihood workspace. The observer must be thread-safe and read-only.
+    function observe_state(event, t, w; planet = 0)
+        _state_observer === nothing && return nothing
+        th = Theta{Float64}(params; td = copy(td_states[t, w]))
+        set_unfrozen!(th, view(state, t, w, :))
+        _state_observer(event, th, logπ_arr[t, w], logL_arr[t, w], βs[t], cur_step, planet)
+        return nothing
+    end
+
     # Per-noise-model refinement table: (unfrozen pos, additive σ from the
     # prior's central width, positive-support flag). Built once; consumed
     # by refine_noise_birth! below.
@@ -1852,6 +1864,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         state[t, w, j] = rbuf[j]
                     end
                     logL_arr[t, w] = ll2; logπ_arr[t, w] = lp2
+                    observe_state(:refine_noise, t, w)
                 end
             end
         end
@@ -1887,6 +1900,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         state[t, w, j] = rbuf[j]
                     end
                     logL_arr[t, w] = ll2; logπ_arr[t, w] = lp2
+                    observe_state(:refine_birth, t, w)
                 end
             end
             for jj in jitter_refine_idx
@@ -1905,6 +1919,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         state[t, w, j] = rbuf[j]
                     end
                     logL_arr[t, w] = ll2; logπ_arr[t, w] = lp2
+                    observe_state(:refine_birth, t, w)
                 end
             end
         end
@@ -2240,6 +2255,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         logπ_arr[t, w] = lp_prop
                         logL_arr[t, w] = ll_prop
                         Threads.atomic_add!(de_acc_temp[t], 1)
+                        observe_state(:within_de, t, w)
                     end
                     continue
                 end
@@ -2333,6 +2349,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     logπ_arr[t, w] = lp_prop
                     logL_arr[t, w] = ll_prop
                     Threads.atomic_add!(accept_temp[t], 1)
+                    observe_state(:within, t, w)
                 end
             end
         end
@@ -2946,6 +2963,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         copyto!(td_states[t, w].planet_active, best_nt.td.planet_active)
                         td_states[t, w].n_planets_active = best_nt.td.n_planets_active
                         logπ_arr[t, w] = best_lp; logL_arr[t, w] = best_ll
+                        observe_state(:birth, t, w; planet = best_k)
                         Threads.atomic_add!(accept_td[best_k], 1)
                         Threads.atomic_add!(accept_pb[t], 1)
                         td_debug && _td_debug!(true, step, t, planet_P(best_nt, best_k), 1)
@@ -3006,6 +3024,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     td_states[t, w].n_planets_active = new_theta.td.n_planets_active
                     logπ_arr[t, w] = new_log_pi
                     logL_arr[t, w] = new_log_L
+                    observe_state(do_birth ? :birth : :death, t, w; planet = k_touched)
                     Threads.atomic_add!(accept_td[k_touched], 1)
                     Threads.atomic_add!((do_birth ? accept_pb : accept_pd)[t], 1)
                     td_debug && _td_debug!(true, step, t,
@@ -3153,6 +3172,11 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         end
     end
     # All resume fields have been restored; release the saved draw buffers.
+    if _state_observer !== nothing
+        for t in 1:n_temps, w in 1:n_walkers_eff
+            observe_state(resume ? :resume : :initial, t, w)
+        end
+    end
     ck = nothing
     resume && GC.gc()   # the restored draws are the size of the run; free them before it allocates more
     last_ck = time()
@@ -3205,7 +3229,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             Threads.atomic_add!(n_evals_atomic,
                 _td_period_jump_sweep!(flip_eval, state, td_states, logπ_arr, logL_arr,
                     βs, pj_plan, data, p_pj, rngs_pj, thread_proposal, pj_thetas,
-                    unfrozen_idx, offset_shift, pj_prop_temp, pj_acc_temp))
+                    unfrozen_idx, offset_shift, pj_prop_temp, pj_acc_temp;
+                    observe = _state_observer === nothing ? nothing : observe_state))
             for j in eachindex(pj_proposed)
                 pj_proposed[j] += Threads.atomic_xchg!(pj_prop_temp[j], 0)
                 pj_accepted[j] += Threads.atomic_xchg!(pj_acc_temp[j], 0)
@@ -3308,6 +3333,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     logπ_arr[t + 1, w2]   = lp_t
                     logL_arr[t, w]        = ll2
                     logL_arr[t + 1, w2]   = ll1
+                    observe_state(:swap, t, w)
+                    observe_state(:swap, t + 1, w2)
                     accept_swap[t] += 1
                     window_accs[t] += 1
                 end
@@ -3444,6 +3471,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                             Float64(td_states[1, w].noise_active[nm_idx])
                     end
                     lp_samples[keep_idx] = logπ_arr[1, w] + logL_arr[1, w]
+                    observe_state(:draw, 1, w)
                 end
             end
         end

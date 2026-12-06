@@ -126,7 +126,7 @@ function _balance_fixture()
     return th,data,rv-base
 end
 
-function _balance_grid(data,y; np=600,nk=64,nm=256)
+function _balance_grid(data,y; np=600,nk=64,nm=256, precision=nothing)
     Ps = exp.(range(log(20.),log(80.);length=np+1)[1:end-1] .+ log(4.)/(2np))
     Ks = ((1:nk) .- 0.5) .* (6/nk)
     Ms = -80. .+ ((1:nm) .- 0.5) .* (160/nm)
@@ -135,7 +135,8 @@ function _balance_grid(data,y; np=600,nk=64,nm=256)
     for (i,P) in enumerate(Ps), (l,M) in enumerate(Ms)
         z = cos.(2π .* (data.t_rv .- M) ./ P)
         z .-= mean(z)
-        a = dot(yc,z); b = dot(z,z)/2
+        a = precision === nothing ? dot(yc,z) : dot(y, precision*z)
+        b = precision === nothing ? dot(z,z)/2 : dot(z,precision*z)/2
         for (j,K) in enumerate(Ks)
             weights[i,j,l] = K*a-K*K*b
         end
@@ -149,13 +150,15 @@ end
 # P(2)/P(1)=E[accept birth|1] b_1 / E[accept death into 1|2] d_2.
 # Averaging acceptance probabilities (rather than Bernoulli acceptances) keeps
 # the r=e^-20 prior check and the r=1, lnB≈20 evidence check measurable.
-function _balance_flux(th,data,y,grid; off=false,n=12000)
+function _balance_flux(th,data,y,grid; off=false,n=12000,precision=nothing,gamma_scale=1.)
     lnB,Ps,Ks,Ms = grid
     rng=MersenneTwister(9981)
     logs=[0.,-16.,-20.]
     births=zeros(n,3); deaths=zeros(n,3)
     layout=th.params.layout
-    gamma=layout.name_to_idx["gamma_A"]
+    gammas=unique(layout.systemic.rv_gamma)
+    groups=[findall(i -> layout.systemic.rv_gamma[data.rv_inst[i]] == g,
+                    eachindex(y)) for g in gammas]
     block=layout.planet_blocks[2]
     reset_transdim_caches!()
     ctx=Nereus._InformedProposalCache()
@@ -165,7 +168,10 @@ function _balance_flux(th,data,y,grid; off=false,n=12000)
     ctx.frozen=true
     for j in 1:n
         lo=Nereus.Theta{Float64}(th.params,copy(th.values);td=copy(th.td))
-        lo.values[gamma] = off ? 100rand(rng)-50 : mean(y)+randn(rng)/sqrt(length(y))
+        for (gamma,ii) in zip(gammas,groups)
+            lo.values[gamma] = off ? 100rand(rng)-50 :
+                mean(y[ii])+gamma_scale*randn(rng)/sqrt(length(ii))
+        end
         born,lqb=Nereus.propose_planet_birth(lo,rng,InformedBirth();data,proposal_cache=ctx)
         if isfinite(lqb)
             Nereus._td_shift_rv_offsets!(born,born,2,data,-1.)
@@ -181,7 +187,9 @@ function _balance_flux(th,data,y,grid; off=false,n=12000)
         Nereus.activate_planet!(hi.td,2)
         hi.values[block.P]=exp(log(20.)+log(4.)*rand(rng))
         hi.values[block.K]=6rand(rng); hi.values[block.t]=-80+160*rand(rng)
-        hi.values[gamma]=100rand(rng)-50
+        for gamma in gammas
+            hi.values[gamma]=100rand(rng)-50
+        end
         dead,lqd=Nereus.propose_planet_death(hi,rng,InformedBirth();data,proposal_cache=ctx)
         # A death of the fixed base goes to a different model, outside this edge.
         dead.td.planet_active[1] || continue
@@ -203,7 +211,8 @@ function _balance_flux(th,data,y,grid; off=false,n=12000)
         yc=y.-mean(y)
         for (i,P) in enumerate(Ps), (l,M) in enumerate(Ms)
             z=cos.(2π .* (data.t_rv .- M)./P); z.-=mean(z)
-            a=dot(yc,z); b=dot(z,z)/2
+            a=precision === nothing ? dot(yc,z) : dot(y,precision*z)
+            b=precision === nothing ? dot(z,z)/2 : dot(z,precision*z)/2
             for K in Ks
                 vals[block.P]=P; vals[block.K]=K; vals[block.t]=M
                 lq=Nereus._informed_slot_log_q(th,block,vals,S,data,false;strict_wrap=true,exact_wrap=true)
@@ -240,6 +249,78 @@ end
     println("RV reweighted lnB = ",evidence," ± ",se,"; reference = ",g[1])
     @test all(abs.(prior) .< 5 .* se0 .+ 0.03)
     @test all(abs.(evidence .- g[1]) .< 5 .* se .+ 0.03)
+end
+
+# Independent fixed-k integration with eight gamma groups and correlated
+# nightly errors. Equal-size paired nights give constant covariance row sums
+# within each instrument. Subtracting each group's mean therefore integrates
+# gamma analytically, and the sampler's offset compensation makes the joint
+# likelihood ratio independent of gamma. Its broad uniform bounds truncate
+# Gaussian tails far below Float64 precision. The fixed transit factor cancels
+# analytically because the additional planet is RV-only; joint likelihood
+# evaluations with sampled transit parameters are tested in lp_consistency.
+function _balance_rich_fixture()
+    rng = MersenneTwister(73345)
+    n = 64
+    t = repeat(collect(0.:5.:155.); inner=2) .+ repeat([0.,0.02],32)
+    inst = repeat(1:8;inner=8)
+    G = zeros(n,8)
+    for i in 1:n
+        G[i,inst[i]]=1.
+    end
+    C = Matrix{Float64}(I,n,n)
+    for i in 1:2:n
+        C[i:i+1,i:i+1] .+= 0.4^2
+    end
+    Ci = inv(Symmetric(C))
+    W = Ci-Ci*G*((G'*Ci*G)\(G'*Ci))
+    base = 12cos.(2π .* t ./ 3.1)
+    signal = cos.(2π .* t ./ 37.3 .+ 0.7)
+    X = hcat(G,signal,sin.(2π .* t ./ 37.3))
+    noise = randn(rng,n)
+    noise -= X*((X'*Ci*X)\(X'*Ci*noise))
+    noise *= sqrt((n-8)/dot(noise,W*noise))
+    amplitude = sqrt(58/dot(signal,W*signal))
+    y = amplitude .* signal .+ noise
+    tp=collect(range(0.,20.;length=160))
+    data=Data(t_rv=t,rv=base+y,rv_err=ones(n),rv_inst=inst,
+        t_phot=tp,flux=ones(length(tp)),flux_err=fill(0.003,length(tp)))
+    priors=Dict{String,PriorSpec}("P_k1"=>FixedPrior(3.1),
+        "K_k1"=>FixedPrior(12.),"Tp_k1"=>FixedPrior(0.),
+        "P_k2"=>LogUniformPrior(20.,80.),"K_k2"=>UniformPrior(0.,6.),
+        "Tp_k2"=>UniformPrior(-80.,80.),"b_k1"=>FixedPrior(0.3),
+        "rr_k1"=>FixedPrior(0.06),"offset_TESS"=>FixedPrior(0.),
+        "jitter_TESS"=>FixedPrior(0.),"q1_TESS"=>FixedPrior(0.3),
+        "q2_TESS"=>FixedPrior(0.2))
+    for k in 1:2,nm in ("sesinw","secosw")
+        priors["$(nm)_k$k"]=FixedPrior(0.)
+    end
+    names=string.(collect('A':'H'))
+    for nm in names
+        priors["gamma_$nm"]=UniformPrior(-50.,50.)
+        priors["sigma_$nm"]=FixedPrior(0.)
+        priors["night_sigma_$nm"]=FixedPrior(0.4)
+    end
+    params=Params(;max_kplanet=2,planet_modes=[RVPM,RV_ONLY],data,
+        instruments=InstrumentConfig(rv=names,pm=["TESS"]),priors,
+        noise_models=NoiseModel[NightlyOffset()],M_s=1.,R_s=1.,stability=:none,
+        parametrization=Nereus.ParametrizationConfig(time=:Tp))
+    th=Nereus.Theta{Float64}(params;td=Nereus.TransDimState(max_planets=2,n_noise=1))
+    Nereus.activate_planet!(th.td,1)
+    th.td.noise_active .= true
+    data.flux .= first(Nereus.phot_predictions(th,data))
+    return th,data,y,W
+end
+
+@testset "joint eight-instrument nightly-offset evidence is prior invariant" begin
+    th,data,y,W=_balance_rich_fixture()
+    grid=_balance_grid(data,y;precision=W,np=300,nk=32,nm=128)
+    fine=_balance_grid(data,y;precision=W,np=600,nk=64,nm=256)
+    @test abs(grid[1]-fine[1])<0.02
+    @test 18<fine[1]<22
+    evidence,se=_balance_flux(th,data,y,fine;precision=W,gamma_scale=sqrt(1+2*0.4^2))
+    println("rich joint reweighted lnB = ",evidence," ± ",se,"; fixed-k = ",fine[1])
+    @test all(abs.(evidence .- fine[1]) .< 5 .* se .+ 0.03)
 end
 
 @testset "frozen informed proposals are immutable and range-specific" begin

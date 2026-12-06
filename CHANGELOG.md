@@ -15,6 +15,13 @@ git history (`git log --first-parent develop`).
   actionable failures; unvisited counts remain explicitly unestimated. Old
   trans-dimensional checkpoint passes are discarded. Fixed-dimension defaults
   are unchanged.
+- **Trans-dimensional posterior diagnostics.** Add checks of stored posterior
+  densities against fresh joint RV and photometric likelihoods, including
+  multiple RV offsets, nightly noise, frozen informed births, high-eccentricity
+  states and temperature swaps. Extend the independent fixed-planet-count
+  evidence comparison to joint photometry and eight instruments with nightly
+  offsets at inclusion odds 1, exp(-16) and exp(-20). Document the walker order
+  in flattened trans-dimensional chains when inspecting state lifetimes.
 
 ## 0.9.19
 
