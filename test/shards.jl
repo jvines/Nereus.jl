@@ -262,7 +262,8 @@ const TEST_UNITS = [
     # ESS, R-hat and quantiles on long chains, per parameter on threads.
     (name = "test_postfit_diagnostics.jl", seconds = 5, files = ["test_postfit_diagnostics.jl"]),
     # Prior-only occupancy follows the documented prior on k (1/k!, slab fraction).
-    (name = "test_transdim_balance.jl", seconds = 40, files = ["test_transdim_balance.jl"]),
+    (name = "test_transdim_balance.jl", seconds = 65, files = ["test_transdim_balance.jl"]),
+    (name = "test_transdim_lp_consistency.jl", seconds = 150, files = ["test_transdim_lp_consistency.jl"]),
     (name = "test_transdim_balance_moms.jl", seconds = 2, files = ["test_transdim_balance_moms.jl"]),
     (name = "test_transdim_prior_only.jl", seconds = 60, files = ["test_transdim_prior_only.jl"]),
     (name = "test_transdim_likelihood_off.jl", seconds = 300, files = ["test_transdim_likelihood_off.jl"]),
