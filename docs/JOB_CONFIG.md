@@ -503,6 +503,7 @@ rather than a single number trusted.
     // Without birth_strategies: PriorBirth + RV-only InformedBirth.
     "informed_weight": 0.5,                // number in [0,1]; only used without birth_strategies
     "offset_shift": true,                  // bool; preserve weighted RV means on planet birth/death (transdim_pt_emcee)
+    "move_log": "cold",                   // cold (beta=1, default) | all | none; transdim_pt_emcee only
     // Explicit birth_strategies override that default mixture:
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
     "birth_strategies": ["PriorBirth", "InformedBirth"],
@@ -1771,12 +1772,32 @@ The deterministic fit uses BIC with at most four fitted Gaussian components plus
 components, covariance
 inflation 1.15 and a 5% broad tail mixture. Julia constructors expose fit tuning.
 
-All `transdim_pt_emcee` jobs write `transdim_moves.csv` alongside `chains.nc`,
-including acceptance probabilities and rejected attempts. Use
+`transdim_pt_emcee` jobs default to `transdim.move_log = "cold"`: write beta=1
+birth/death attempts to `transdim_moves.csv` alongside `chains.nc`, including
+acceptance probabilities and rejected attempts. `"all"` opts into the previous
+full log across temperatures; `"none"` disables move logging and CSV export.
+Julia and Python `TransdimPTEmcee` accept the equivalent `move_log` keyword.
+Use
 `transdim_bsm(path, k; prior_odds=P_kplus1/P_k)` for a retained cold-chain
 acceptance-probability ln Bayes factor and temporal-batch standard error. See
 [trans-dimensional sampling](src/transdim.md) for the prior convention,
 complete log schema and limitations for rare counts/tails.
+
+Rows stream during sampling in complete-step blocks to
+`<checkpoint>.moves.csv` (by default `transdim_pt_emcee_state.jls.moves.csv`).
+Keep this raw CSV with the checkpoint: new checkpoints store only its byte/row
+boundary, never the move history. Resume truncates any later or torn rows to
+that boundary before appending, so attempts are not duplicated. Resume uses
+the original logging mode; `"none"` also permits recovering chains when the
+raw log is missing. Legacy checkpoints migrate their stored move rows to CSV.
+The final `transdim_moves.csv` export applies extended/trimmed burn-in flags
+without loading the whole history. Its memory use is independent of run length.
+
+`chains.nc` is written first, to a sibling temporary file and then atomically
+renamed. Move-log export and other side outputs run afterward, so their failure
+leaves a complete chain file. To repeat output generation after a final-step
+failure, set `sampler.kwargs.resume = true` and keep `n_steps` at the checkpoint's
+saved step; no new sampling occurs. Increasing `n_steps` extends the run instead.
 
 ### Fixed informed-birth context
 

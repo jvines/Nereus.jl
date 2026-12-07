@@ -117,8 +117,6 @@ function run_job(cfg::AbstractDict)
 
         # --- Save outputs ----------------------------------------------
         chains = result.chains
-        star = _resolve_photometry_star(star, params, data;
-            specs=(_get(cfg, :data; default=Dict()),))
         # Re-chart every full-circle angle (Mo, Ω, λ; ω under :ew) before
         # anything reads a draw: seam into the emptiest arc of its posterior,
         # median inside the user's window. Without it a posterior centred on
@@ -141,7 +139,8 @@ function run_job(cfg::AbstractDict)
             recenter_circular!(chains, params; transforms = (target.transform,))
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
         if hasproperty(result,:transdim_moves)
-            save_transdim_moves(joinpath(out_dir,"transdim_moves.csv"),result.transdim_moves)
+            result.transdim_moves isa TransDimMoveLog &&
+                save_transdim_moves(joinpath(out_dir,"transdim_moves.csv"),result.transdim_moves)
             if hasproperty(result,:informed_context) && result.informed_context !== nothing
                 open(joinpath(out_dir,"informed_context.json"),"w") do io
                     JSON3.write(io,result.informed_context)
@@ -149,6 +148,8 @@ function run_job(cfg::AbstractDict)
             end
         end
 
+        star = _resolve_photometry_star(star, params, data;
+            specs=(_get(cfg, :data; default=Dict()),))
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
@@ -2346,6 +2347,9 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
 
     td_block = _get(cfg, :transdim; default = nothing)
     td_off = td_block === false
+    if td_block !== nothing && !td_off && _has(td_block,:move_log) && name != "transdim_pt_emcee"
+        throw(ArgumentError("transdim.move_log requires transdim_pt_emcee"))
+    end
     if td_block !== nothing && !td_off && _has(td_block,:informed_context) && name != "transdim_pt_emcee"
         throw(ArgumentError("transdim.informed_context requires transdim_pt_emcee"))
     end
@@ -2374,6 +2378,11 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         return sample_pt_emcee(target, data; kw...)
     elseif name == "transdim_pt_emcee"
         td === nothing && error("transdim_pt_emcee requires `transdim` block")
+        if td_block !== nothing && td_block !== false && _has(td_block,:move_log)
+            haskey(kw,:move_log) && throw(ArgumentError(
+                "set move_log in transdim or sampler.kwargs, not both"))
+            kw[:move_log] = _get(td_block,:move_log)
+        end
         kw[:offset_shift] = (td_block !== nothing && td_block !== false &&
                             _has(td_block, :offset_shift)) ?
             _transdim_offset_shift(td_block) : get(kw, :offset_shift, true)

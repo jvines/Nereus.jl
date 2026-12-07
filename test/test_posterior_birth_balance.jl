@@ -100,7 +100,7 @@ end
             td=TransDimConfig(max_kplanet=2,birth_strategies=[strategy],birth_weights=[1.]),
             inclusion_prior=exp(-20)/(1+exp(-20)),n_temps=2,n_walkers=32,
             n_steps=5000,n_burnin=1000,seed=510,show_progress=false,
-            period_jump_prob=0.,prune_stranded=false,adapt_ladder=false)
+            period_jump_prob=0.,prune_stranded=false,adapt_ladder=false,move_log="all")
         cold=filter(m->m.temperature==1 && !m.burnin,r.transdim_moves)
         transitions=count(m->m.accepted,cold)
         np=round.(Int,vec(Array(r.chains[:n_planets])))
@@ -120,6 +120,8 @@ end
     counts=vec(Array(r.chains[:n_planets]))
     occupancy=log(count(==(2),counts)/count(==(1),counts))+20
     bsm=transdim_bsm(r.transdim_moves,1;prior_odds=exp(-20))
+    cold_bsm=transdim_bsm(filter(m->m.beta==1.,r.transdim_moves),1;prior_odds=exp(-20))
+    @test cold_bsm == bsm
     println("posterior-informed retained occupancy ln B=",occupancy,
         "; BSM ln B=",bsm.lnB," ± ",bsm.se,"; fixed-k=",fixed)
     @test abs(occupancy-fixed)<0.3

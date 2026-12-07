@@ -5,6 +5,13 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Bounded trans-dimensional move logging and recoverable outputs.** Default
+  `move_log="cold"` records beta=1 attempts; `"all"` opts into all temperatures
+  and `"none"` disables logging. Stream move rows to CSV instead of retaining
+  or checkpointing their history; resume discards rows beyond the checkpoint.
+  Write `chains.nc` atomically before side outputs, and re-finish a final
+  checkpoint without resampling after an output failure.
+
 - **Thread-safe informed trans-dimensional births.** Synchronize proposal-cache
   lookup and refresh, including posterior-birth mixture scoring, and initialize
   shared window caches under their lock. Resume restores walker-owned caches;

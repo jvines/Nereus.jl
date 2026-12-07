@@ -1812,6 +1812,16 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
         (sampled_windows = _drop_wrapped_windows(sampled_windows, target.params))
     chains isa MCMCChains.Chains &&
         recenter_circular!(chains, target.params; transforms = (target.transform,))
+    # Persist the posterior before summaries, move-log export or other side
+    # outputs allocate. A final checkpoint can repeat this block without a step.
+    if output_dir !== nothing && chains !== nothing
+        mkpath(output_dir)
+        save_chains(joinpath(output_dir,"chains.nc"),chains,target.params;
+                    data=target.data,log_evidence=log_z)
+        if hasproperty(raw,:transdim_moves) && raw.transdim_moves isa TransDimMoveLog
+            save_transdim_moves(joinpath(output_dir,"transdim_moves.csv"),raw.transdim_moves)
+        end
+    end
     summary = Dict{String,Any}(
         "op" => op,
         "status" => "ok",
@@ -1886,9 +1896,6 @@ function _finish(target, engine, stopping, output_dir; op::String, stop_file = n
             " — treat this as a failed fit, not a result"
     end
     if output_dir !== nothing && chains !== nothing
-        mkpath(output_dir)
-        save_chains(joinpath(output_dir, "chains.nc"), chains, target.params;
-                    data = target.data, log_evidence = log_z)
         summary["output_dir"] = output_dir
 
         # Nereus's own figures, the same ones run_job renders. These used to be

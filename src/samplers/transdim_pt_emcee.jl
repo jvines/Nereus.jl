@@ -98,7 +98,7 @@ struct TransDimPTemceeResult
     # Period jumps: raw counts by (temperature, planet slot), including burn-in.
     period_jump_proposed::Matrix{Int}
     period_jump_accepted::Matrix{Int}
-    transdim_moves::Vector{TransDimMove}
+    transdim_moves::AbstractVector{TransDimMove}
     informed_context::Union{Nothing,Dict{String,Any}}
 end
 
@@ -786,8 +786,9 @@ selection on planet count.
   `PosteriorInformedBirth(params, draws)` adds a fixed-k posterior Gaussian
   mixture, available at all temperatures. When present, the Hastings ratio
   evaluates the full configured proposal mixture in both directions.
-  Every attempt is returned in `transdim_moves`; `save_transdim_moves` writes
-  CSV and `transdim_bsm` estimates adjacent-model ln B with batch uncertainty.
+  Selected attempts are streamed to CSV and returned as a file-backed
+  `transdim_moves` vector; `transdim_bsm` estimates adjacent-model ln B with
+  batch uncertainty. See `move_log` below.
 - `informed_context = nothing` — opt-in fixed birth context: `:reference`
   builds residual peaks once from a separate MAP fit of the first
   `td.max_kplanet-1` planet slots before initializing walkers;
@@ -1002,6 +1003,15 @@ scores the shifted posterior, including the offset priors. Set
   it, replacing the file atomically. `run_job` sets it to
   `transdim_pt_emcee_state.jls` in `output_dir` unless the job gives one.
 - `checkpoint_interval::Real=900` — seconds between checkpoints during the run.
+- `move_log="cold"` — record planet birth/death attempts only at beta exactly
+  1 (enough for `transdim_bsm`). `"all"` opts into every temperature and
+  `"none"` disables the log. Rows append in complete-step blocks, with at most
+  `n_temps*n_walkers_eff*(n_birth_tries+1)` buffered rows, independent of run
+  length. No move rows enter new checkpoints. With a checkpoint the raw CSV
+  is `<checkpoint>.moves.csv`; keep the two files together for resume. Without
+  one, the result owns a temporary CSV for the Julia session. The returned
+  vector streams from disk; `collect(result.transdim_moves)` explicitly loads
+  it. `save_transdim_moves` streams an atomic export with final burn-in flags.
 - `resume::Bool=false` — continue from `checkpoint` instead of initialising:
   a run that was killed, or a finished one that needs more steps. `n_steps` is
   the new TOTAL, counted from the start of the original run; the draws already
@@ -1011,6 +1021,10 @@ scores the shifted posterior, including the offset priors. Set
   burn-in, thinning, seed, trans-dim configuration or move settings.
   `extend_burnin` and `max_burnin` are not fingerprinted; a resume during an
   extension continues it, as in `sample_pt_emcee`.
+  Move CSV rows beyond the saved byte boundary are discarded before continuing;
+  keep the original `move_log` mode or choose `"none"` to recover chains without
+  the log. Old checkpoints containing move histories migrate them to CSV.
+  With `n_steps` equal to the saved step, outputs are rebuilt without sampling.
 
 # Notes
 - Within-step ordering: stretch/DE on continuous params → period jump → MoMS planet
@@ -1155,6 +1169,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     burnin_hold_frac::Real = 0.5,
     checkpoint::Union{Nothing,AbstractString,Symbol} = nothing,
     checkpoint_interval::Real = 900.0,
+    move_log::Union{AbstractString,Symbol} = "cold",
     resume::Bool = false,
     diag_every::Int = 0,
     convergence_stop::Bool = false,
@@ -2420,11 +2435,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # `td.transdim_fraction`. With `do_noise` active, half the moves
     # toggle a noise indicator; the rest do MoMS planet birth/death.
     posterior_mix = any(s -> s isa PosteriorInformedBirth, blind_births)
+    move_writer = _transdim_move_writer(move_log,ck_path,ck)
     move_logs = [TransDimMove[] for _ in 1:(n_temps*n_walkers_eff)]
-    if ck !== nothing && hasproperty(ck, :move_logs)
-        for j in eachindex(move_logs)
-            append!(move_logs[j],ck.move_logs[j])
-        end
+    if ck !== nothing && hasproperty(ck,:move_logs)
+        # Release the legacy history after its streaming migration.
+        ck = Base.structdiff(ck,(;move_logs=nothing))
+        GC.gc()
     end
     # Tempered M-H acceptance: β·Δlog_L + Δlog_π + log_q.
     function do_transdim_step!(step::Int)
@@ -2943,7 +2959,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 if do_birth && n_birth_tries > 1 && in_burnin && β > 0.3
                     best_α = -Inf; best_nt = nothing; best_lp = -Inf
                     best_ll = -Inf; best_k = 0
-                    trial_record(loga) = push!(move_logs[task_idx],
+                    trial_record(loga) = _log_transdim_move(move_writer.mode,β) && push!(move_logs[task_idx],
                         TransDimMove(step,t,w,β,true,:birth_trial,n_active,n_active+1,
                             isnan(loga) ? 0. : exp(min(0.,loga)),false,p_birth))
                     for _ in 1:n_birth_tries
@@ -3007,7 +3023,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     td_debug && _td_debug!(true, step, t, planet_P(best_nt, best_k), 3,
                                             best_ll - logL_arr[t, w])
                     multi_accepted = log(rand(trng)) < best_α
-                    push!(move_logs[task_idx],_transdim_move(step,t,w,βs[t],true,true,
+                    _log_transdim_move(move_writer.mode,βs[t]) && push!(move_logs[task_idx],_transdim_move(step,t,w,βs[t],true,true,
                         n_active,max_k,best_α,multi_accepted))
                     if multi_accepted
                         @inbounds for (j, idx) in enumerate(unfrozen_idx)
@@ -3038,7 +3054,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 else
                     propose_planet_death(theta, trng, chosen_strategy; proposal_kw...)
                 end
-                record_move(loga, accepted) = push!(move_logs[task_idx],
+                record_move(loga, accepted) = _log_transdim_move(move_writer.mode,βs[t]) && push!(move_logs[task_idx],
                     _transdim_move(step,t,w,βs[t],step<=b_end,do_birth,n_active,max_k,loga,accepted))
                 if !isfinite(log_q)
                     record_move(-Inf,false)
@@ -3630,6 +3646,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             keep_idx > 0 || (stop_now = nothing)
         end
 
+        _flush_transdim_moves!(move_writer,move_logs)
         if ck_path !== nothing &&
            (step == n_steps || (convergence_stop && converged_at > 0) ||
             signal_stop || stop_now !== nothing || time() - last_ck >= checkpoint_interval)
@@ -3656,7 +3673,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 evidence = evidence_acc, windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
-                birth_proposals, move_logs,
+                birth_proposals, move_log = _transdim_move_checkpoint(move_writer),
                 evidence_blocks = ev_blocks,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold;
@@ -3688,6 +3705,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         n_done = cur_step - 1
         stop_reason = "interrupted"; stop_step = cur_step - 1
         halt[] = true; sleep(0.5)         # let straggler threads finish their walker
+        _rollback_transdim_moves!(move_writer,n_done)
     end
     stop_reason == "steps" && (stop_step = n_done)
     show_progress && finish!(pb)
@@ -3846,7 +3864,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
         copy(pj_proposed), copy(pj_accepted),
-        _finish_transdim_moves(move_logs,n_done,n_burnin_used),
+        _finish_transdim_moves(move_writer,n_done,n_burnin_used),
         _fixed_informed_context(first(birth_proposals)) ?
             deepcopy(first(birth_proposals).entries[:reference]) : nothing,
     )

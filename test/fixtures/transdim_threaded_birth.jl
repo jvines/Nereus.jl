@@ -59,7 +59,7 @@ function threaded_birth_run(dir, option; tries=1, posterior=true)
         TransDimConfig(max_kplanet=2)
     kw = (;td, n_temps=3, betas=[1.,0.6,0.2], n_walkers=32, n_burnin=16,
         seed=97344, show_progress=false, prune_stranded=false, adapt_ladder=false,
-        period_jump_prob=0., informed_context=option, n_birth_tries=tries)
+        period_jump_prob=0., informed_context=option, n_birth_tries=tries, move_log="all")
     ck = joinpath(dir,"checkpoint.jls")
     full = sample_transdim_pt_emcee(target,data;kw...,n_steps=64)
     # Resume both during cache training and immediately after freezing.

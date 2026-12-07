@@ -786,15 +786,33 @@ strategies retain their `beta > 0.3` gate. An explicit
 
 ## Acceptance-probability Bayes factors
 
-Every `transdim_pt_emcee` result includes `result.transdim_moves`; jobs write
-these attempts to `transdim_moves.csv` beside `chains.nc`. The CSV contains
+Every `transdim_pt_emcee` result includes `result.transdim_moves`, a file-backed
+vector read sequentially from CSV. The Julia keyword `move_log="cold"` (default)
+records only beta=1 attempts, which is all the BSM helper uses. `move_log="all"`
+opts into the old log at every temperature; `move_log="none"` records nothing.
+Jobs accept the equivalent `transdim.move_log` setting and export
+`transdim_moves.csv` beside `chains.nc` unless logging is disabled. The CSV contains
 step, temperature, walker, beta, burn-in flag, move, count before, **proposed**
 count after, `min(1, alpha)`, accepted flag and direction-selection probability.
 Rejected attempts have a proposed count after, even though the walker stayed
 put. Invalid proposals have acceptance probability zero. Burn-in initialization
 moves are flagged and excluded from evidence estimates; `birth_trial` rows
-record each multi-try candidate before the final selected `birth` decision. Checkpoints preserve
-the log when a run resumes.
+record each multi-try candidate before the final selected `birth` decision.
+Rows stream in complete-step blocks; at most
+`n_temps*n_walkers_eff*(n_birth_tries+1)` rows are buffered, regardless of the
+number of steps. Checkpoints contain only the CSV byte/row boundary. Keep
+`<checkpoint>.moves.csv` with the checkpoint: resume truncates rows beyond that
+boundary, including a torn final row, then appends without duplication. Old
+checkpoints containing move rows are migrated. Keep the logging mode on resume,
+or use `"none"` to recover the posterior without the move log.
+
+`save_transdim_moves` streams an atomic export with final burn-in flags;
+`collect(result.transdim_moves)` explicitly loads all rows. Without a checkpoint,
+the backing CSV is temporary and lives for the Julia session; export it to keep
+it. With a checkpoint, extending that run appends to the same backing CSV.
+Jobs atomically write `chains.nc` before exporting the log or producing other
+side outputs. If finishing fails, resume at the saved `n_steps` to regenerate
+outputs without taking another sampler step.
 
 ```julia
 save_transdim_moves("out/transdim_moves.csv", result.transdim_moves)
