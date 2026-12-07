@@ -1,6 +1,9 @@
 using Nereus, Test, Statistics, MCMCChains
 using NCDatasets: NCDataset
 
+_mass_label_text(label::AbstractString) = String(label)
+_mass_label_text(label::Nereus.Makie.RichText) = join(_mass_label_text.(label.children))
+
 # Four log-period bins with a deterministic true-mass distribution, extending
 # into stellar companions. Inclination and host mass vary draw by draw: neither
 # an edge-on conversion nor the small-companion approximation can pass.
@@ -72,6 +75,7 @@ end
         push!(results, res)
         implied = mode == AS_ONLY
         @test res.K_is_implied == implied
+        @test !occursin('_', _mass_label_text(Nereus._sci_ylabel("M_sec_k2", params)))
         fig = plot_detection_limits(res)
         @test startswith(fig.content[1].ylabel[], implied ? "Implied K upper limit" : "K upper limit")
         mktempdir() do dir
@@ -152,6 +156,11 @@ end
         @test only(entry.elements).attributes[:alpha][] == samples.alpha[]
         curves = filter(p -> p isa Nereus.Makie.Lines, ax.scene.plots)
         @test length(curves) == 2
+        @test all(p -> 0 < p.alpha[] < 1, curves)  # every occupied bin is sparse
+        for curve in curves
+            expected = curve.label[] == "95% upper limit" ? :dash : :solid
+            @test curve.linestyle[] == Nereus.Makie.to_linestyle(expected)
+        end
         @test all(p -> any(q -> isnan(q[2]), p[1][]), curves)
         # Each conditional quantile spans its WHOLE period bin, including an
         # isolated bin beside a missing bin. Centre-only lines lose that bin.
@@ -177,6 +186,22 @@ end
 @testset "detection_limits — astrometry-only post-fit companion slot 2" begin
     chains, params, data, _, _ = _mass_limit_chain(AS_ONLY; with_rv = false)
     @test !("P_k1" in params.layout.unfrozen_names)
+    res = detection_limits(chains, params; planet = 2, n_bins = 4)
+    @test res.K_is_implied
+    # Exercise the default axes and small scientific tick ranges through
+    # actual rendering; explicit RichText input is covered in test_plot_colour.
+    mktempdir() do dir
+        for quantity in (:K, :mass), scientific in (false, true)
+            path = joinpath(dir, "$(quantity)_$(scientific).png")
+            bounds = scientific ? (; K_min = 1e-8, K_max = 4e-8,
+                                     M_min = 1e-8, M_max = 4e-8) : (;)
+            fig = plot_detection_limits(res; quantity, filename = path, bounds...)
+            @test filesize(path) > 1000
+            if quantity === :K
+                @test startswith(fig.content[1].ylabel[], "Implied K upper limit")
+            end
+        end
+    end
     cfg = Dict("sampler" => Dict("name" => "pt_emcee"), "output" => Dict(
         "detection_limits" => true, "detection_limits_planet" => 2,
         "detection_limits_n_bins" => 4, "save_pdf" => true))

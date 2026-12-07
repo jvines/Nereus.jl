@@ -3,6 +3,8 @@
 using CairoMakie
 using Printf: @sprintf
 
+const _LIMIT_SPARSE_ALPHA = 0.35
+
 # A conditional quantile applies throughout its period bin. Both edges and
 # a NaN separator preserve isolated bins and leave unsampled periods empty.
 function _limit_steps(edges, limits, mask)
@@ -30,24 +32,25 @@ function _draw_limit_steps!(ax, edges, limits, counts; color, label,
                      color = (color, 0.12), label = excluded_label)
         push!(elements, area); push!(labels, excluded_label)
     end
-    # Already dashed curves (the mass 95% limit) need no occupancy split.
-    masks = linestyle === :dash || !any(sparse) || all(sparse[valid]) ?
-            (valid,) : (valid .& .!sparse, sparse)
-    for (j, mask) in enumerate(masks)
+    # Confidence controls style; occupancy changes only opacity for each curve.
+    labeled = false
+    for (mask, alpha) in ((valid .& .!sparse, 1.0), (sparse, _LIMIT_SPARSE_ALPHA))
+        any(mask) || continue
         x, y = _limit_steps(edges, limits, mask)
-        style = any(mask) && all(sparse[mask]) ? :dash : linestyle
-        lines!(ax, x, y; color, linewidth, linestyle = style,
-               label = j == 1 ? label : nothing)
+        lines!(ax, x, y; color, linewidth, linestyle, alpha,
+               label = labeled ? nothing : label)
+        labeled = true
     end
-    push!(elements, LineElement(; color, linewidth, linestyle))
+    push!(elements, LineElement(; color, linewidth, linestyle, alpha = 1.0))
     push!(labels, label)
     return (; elements, labels, sparse = any(sparse))
 end
 
 function _limit_legend!(ax, elements, labels, periods, values;
-                        sparse, sparse_threshold, color)
+                        sparse, sparse_threshold, color, linestyle = :solid)
     if sparse
-        push!(elements, LineElement(; color, linewidth = 2.5, linestyle = :dash))
+        push!(elements, LineElement(; color, linewidth = 2.5, linestyle,
+                                    alpha = _LIMIT_SPARSE_ALPHA))
         push!(labels, "limit from < $sparse_threshold posterior draws")
     end
     return _inside_legend!(ax, periods, values, elements, labels; labelsize = 13)
@@ -67,8 +70,10 @@ posterior upper limits in Jupiter masses, with pastel cool posterior samples
 and the region ABOVE the 99.7% curve shaded. At most `max_samples = 20_000`
 evenly spaced draws are displayed; all draws enter the quantiles.
 NaN bins (insufficient samples) break the curves and shading across gaps.
-Dashed steps flag bins with fewer than `sparse_threshold` posterior draws
-(default 50). All keys share one legend inside the least occupied corner.
+The 95% limit is dashed and the 99.7% limit solid. Lighter steps flag bins
+with fewer than `sparse_threshold` posterior draws (default 50), preserving
+each curve's style and colour. All keys share one legend inside the least
+occupied corner.
 """
 function plot_detection_limits(res::DetectionLimitResult;
                                 filename::Union{Nothing, AbstractString} = nothing,
@@ -113,13 +118,14 @@ function plot_detection_limits(res::DetectionLimitResult;
 
     (0 < K_lo_axis < K_hi_axis) || throw(ArgumentError("require 0 < K_min < K_max"))
     credible = @sprintf("%g", 100 * res.confidence)
+    linestyle = res.confidence == 0.95 ? :dash : :solid
     drawing = _draw_limit_steps!(ax, res.P_edges, res.K_limit, res.n_in_bin;
-        color, label = "$credible% upper limit", sparse_threshold, shade,
+        color, label = "$credible% upper limit", sparse_threshold, shade, linestyle,
         top = K_hi_axis, excluded_label = "Excluded ($credible% credible)")
     ylims!(ax, K_lo_axis, K_hi_axis)
     xlims!(ax, first(res.P_edges), last(res.P_edges))
     _limit_legend!(ax, drawing.elements, drawing.labels, res.P_centers, res.K_limit;
-        sparse = drawing.sparse, sparse_threshold, color)
+        sparse = drawing.sparse, sparse_threshold, color, linestyle)
 
     filename === nothing || _save_plot(filename, fig; save_pdf=save_pdf)
     return fig
@@ -135,7 +141,7 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
         xticks = _period_ticks, yticks = _log_ticks,
-        xlabel = "Period (d)", ylabel = "True companion mass (M_J)")
+        xlabel = "Period (d)", ylabel = rich("True companion mass (", _plot_unit("M_jup"), ")"))
     valid95 = isfinite.(res.M_limit_95) .& (res.M_limit_95 .> 0)
     valid997 = isfinite.(res.M_limit_997) .& (res.M_limit_997 .> 0)
     values = vcat(res.M_limit_95[valid95], res.M_limit_997[valid997], res.M_samples)
@@ -201,8 +207,8 @@ function plot_detectability(res::DetectabilityResult;
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
                xticks = _log_ticks, yticks = _log_ticks,
                xlabel = "Period (d)",
-               ylabel = res.quantity === :mass ?
-                        "Companion mass (M_sun)" : "M sin i (M_sun)",
+               ylabel = rich(res.quantity === :mass ? "Companion mass (" : "M sin i (",
+                             _plot_unit("M_sun"), ")"),
                title = @sprintf("Detection probability (%.0f%% threshold: Δχ² > %g)",
                                  100 * 0.5, res.threshold))
 
