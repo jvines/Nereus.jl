@@ -7,33 +7,28 @@ using Random: Random, randperm, MersenneTwister
 """
     _log_ticks(lo, hi)
 
-Readable, in-range major ticks for a base-10 log axis. Use 1-2-5 per decade,
-then denser mantissas when fewer than three ticks fit. Very narrow intervals
-need decimal spacing; wide intervals use powers of ten alone.
-Returns tick values and labels: decade-only ticks use superscript powers of
-ten, while mixed ticks keep Makie's readable numeric labels. Scientific
-labels for exact decades omit the redundant mantissa, even in mixed ticks.
+Readable, in-range major ticks for a base-10 log axis. When at least two
+decades are visible, label only those decades with rich-text powers of ten.
+Otherwise use plain 1-2-5 numbers, then denser mantissas or decimal spacing
+when needed to keep at least three labels. Never use scientific mantissas.
+Pair with `Makie.IntervalsBetween(9)` for unlabelled 2–9 minor ticks between
+decades.
 Pass this callback as `xticks` or `yticks` so zooming recomputes the ticks.
 """
 function _log_ticks(lo::Real, hi::Real)
     ticks = _log_tickvalues(lo, hi)
-    return ticks, _log_ticklabels(ticks, Makie.get_ticklabels(Makie.automatic, ticks))
+    return ticks, _log_ticklabels(ticks)
 end
 
-function _log_ticklabels(ticks, numeric_labels)
+function _log_ticklabels(ticks)
     exponents = round.(Int, log10.(ticks))
-    decades = ticks .== 10.0 .^ exponents
-    # Showoff's automatic scientific-format decision depends on numeric span.
-    # Labels can be String or RichText; their contents never determine format.
-    scientific = all(decades) || abs(log10(last(ticks) - first(ticks))) > 4
-    return map(eachindex(ticks)) do i
-        if decades[i] && scientific
-            exponent = replace(string(exponents[i]), "-" => Makie.MINUS_SIGN)
-            rich("10", superscript(exponent; offset = Makie.Vec2f(0.1f0, 0.0f0)))
-        else
-            numeric_labels[i]
-        end
+    if all(ticks .== 10.0 .^ exponents)
+        return [rich("10", superscript(replace(string(e), "-" => Makie.MINUS_SIGN);
+                     offset = Makie.Vec2f(0.1f0, 0.0f0))) for e in exponents]
     end
+    # Force plain formatting even at magnitudes where Makie's automatic
+    # formatter would switch to scientific notation. Format values, not text.
+    return Makie.Showoff.showoff(ticks, :plain)
 end
 
 # Subscripts match the astronomical units in science_tables.jl's _UNIT_FORMS.
@@ -52,13 +47,9 @@ function _log_tickvalues(lo::Real, hi::Real)
     (isfinite(lo) && isfinite(hi) && 0 < lo < hi) ||
         throw(ArgumentError("log ticks require finite limits with 0 < lo < hi"))
     loglo, loghi = log10(lo), log10(hi)
-    span = loghi - loglo
-    if span >= 3
-        step = max(1, ceil(Int, span / 5))
-        ticks = [10.0^e for e in ceil(Int, loglo):step:floor(Int, loghi)]
-        filter!(v -> lo <= v <= hi, ticks)
-        length(ticks) >= 3 && return ticks
-    end
+    ticks = [10.0^e for e in ceil(Int, loglo):floor(Int, loghi)]
+    filter!(v -> lo <= v <= hi, ticks)
+    length(ticks) >= 2 && return ticks
     for mantissas in ((1, 2, 5), (1, 2, 3, 5), 1:9)
         ticks = [m * 10.0^e for e in floor(Int, loglo):ceil(Int, loghi)
                  for m in mantissas if lo <= m * 10.0^e <= hi]
@@ -70,18 +61,8 @@ function _log_tickvalues(lo::Real, hi::Real)
     return length(ticks) >= 3 ? ticks : collect(range(Float64(lo), Float64(hi); length = 3))
 end
 
-# Period limits use decade labels alone. Retain readable numeric ticks when
-# zooming so far in that there is no power of ten in the visible interval.
-function _period_ticks(lo::Real, hi::Real)
-    (isfinite(lo) && isfinite(hi) && 0 < lo < hi) ||
-        throw(ArgumentError("period ticks require finite limits with 0 < lo < hi"))
-    stride = max(1, ceil(Int, (log10(hi) - log10(lo)) / 5))
-    exponents = ceil(Int, log10(lo)):stride:floor(Int, log10(hi))
-    isempty(exponents) && return _log_ticks(lo, hi)
-    labels = [rich("10", superscript(replace(string(e), "-" => Makie.MINUS_SIGN);
-                     offset = Makie.Vec2f(0.1f0, 0.0f0))) for e in exponents]
-    return 10.0 .^ exponents, labels
-end
+# Period axes follow the same visible-range rule as K, mass and ladder axes.
+_period_ticks(lo::Real, hi::Real) = _log_ticks(lo, hi)
 
 """
     _save_plot(filename, fig; save_pdf=false, save_kwargs...)

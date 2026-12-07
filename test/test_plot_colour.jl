@@ -29,18 +29,30 @@ end
 
 function _test_log_tick_labels(tickspec)
     for (lo, hi, expected_values, expected_labels) in (
-        (5., 2e6, [10., 1000., 100000.], ["10^{1}", "10^{3}", "10^{5}"]),
+        (300., 4e4, [1000., 10000.], ["10^{3}", "10^{4}"]),
+        (1e-3, 2., [0.001, 0.01, 0.1, 1.],
+         ["10^{−3}", "10^{−2}", "10^{−1}", "10^{0}"]),
+        (1., 10., [1., 10.], ["10^{0}", "10^{1}"]),
+        (9., 110., [10., 100.], ["10^{1}", "10^{2}"]),
+        (5., 2e6, 10. .^ (1:6), ["10^{$e}" for e in 1:6]),
         (4., 40., [5., 10., 20.], ["5", "10", "20"]),
         (15., 45., [20., 30., 40.], ["20", "30", "40"]),
-        (1e8, 3e8, [1e8, 2e8, 3e8], ["10^{8}", "2.0×10⁸", "3.0×10⁸"]),
+        (1e8, 3e8, [1e8, 2e8, 3e8], ["100000000", "200000000", "300000000"]),
         (0.01, 100., [0.01, 0.1, 1., 10., 100.],
          ["10^{−2}", "10^{−1}", "10^{0}", "10^{1}", "10^{2}"]),
         (0.8, 3.2, [1., 2., 3.], ["1", "2", "3"]),
-        (1e-8, 4e-8, [1e-8, 2e-8, 3e-8], ["10^{−8}", "2.0×10⁻⁸", "3.0×10⁻⁸"]))
+        (1e-8, 4e-8, [1e-8, 2e-8, 3e-8], ["0.00000001", "0.00000002", "0.00000003"]))
         values, labels = Nereus.Makie.get_ticks(tickspec, log10,
             Nereus.Makie.automatic, lo, hi)
-        @test values ≈ expected_values
+        @test length(values) == length(expected_values) && values ≈ expected_values
         @test _tick_label_text.(labels) == expected_labels
+        @test !any(occursin("×"), _tick_label_text.(labels))
+        ndecades = floor(Int, log10(hi)) - ceil(Int, log10(lo)) + 1
+        if ndecades >= 2
+            @test all(label -> label isa Nereus.Makie.RichText, labels)
+        else
+            @test all(label -> label isa AbstractString, labels)
+        end
     end
 end
 
@@ -48,31 +60,20 @@ end
     _test_log_tick_labels(Nereus._log_ticks)
 end
 
-@testset "log formatting accepts RichText without inspecting its text" begin
-    for ticks in ([1e-8, 2e-8, 3e-8], [1e8, 2e8, 3e8])
-        numeric = [Nereus.rich("tick ", Nereus.superscript(string(i))) for i in 1:3]
-        labels = Nereus._log_ticklabels(ticks, numeric)
-        @test _tick_label_text(first(labels)) ==
-            (first(ticks) < 1 ? "10^{−8}" : "10^{8}")
-        @test labels[2] === numeric[2]
-        @test labels[3] === numeric[3]
-    end
-    numeric = [Nereus.rich("label ", string(i)) for i in 1:3]
-    @test Nereus._log_ticklabels([5., 10., 20.], numeric) == numeric
+function _test_log_minor_ticks(ax, dimension)
+    tickspec = getproperty(ax, Symbol(dimension, :ticks))[]
+    minorspec = getproperty(ax, Symbol(dimension, :minorticks))[]
+    @test getproperty(ax, Symbol(dimension, :minorticksvisible))[]
+    lo, hi = 300., 4e4
+    major, _ = Nereus.Makie.get_ticks(tickspec, log10, Nereus.Makie.automatic, lo, hi)
+    minor = Nereus.Makie.get_minor_tickvalues(minorspec, log10, major, lo, hi)
+    expected = [m * 10.0^e for e in 2:4 for m in 2:9 if lo <= m * 10.0^e <= hi]
+    @test sort(minor) ≈ expected
+    @test isempty(intersect(major, minor))
 end
 
-@testset "period ticks use powers alone while narrow y ranges stay readable" begin
-    for (lo, hi, expected, labels) in (
-        (1., 100., [1., 10., 100.], ["10^{0}", "10^{1}", "10^{2}"]),
-        (0.01, 1., [0.01, 0.1, 1.], ["10^{−2}", "10^{−1}", "10^{0}"]),
-        (4., 40., [10.], ["10^{1}"]))
-        values, texts = Nereus.Makie.get_ticks(Nereus._period_ticks, log10,
-            Nereus.Makie.automatic, lo, hi)
-        @test values ≈ expected
-        @test _tick_label_text.(texts) == labels
-    end
-    # A zoom containing no decade retains useful ticks rather than going blank.
-    @test first(Nereus._period_ticks(15., 45.)) == [20., 30., 40.]
+@testset "period ticks follow the shared visible-decade rule" begin
+    _test_log_tick_labels(Nereus._period_ticks)
 end
 
 # Check the actual laid-out legend rectangle, not just an alignment attribute.
@@ -202,19 +203,29 @@ end
           ["90% upper limit"]
 end
 
-@testset "detection-limit y axes retain at least three readable values" begin
+@testset "K and mass detection-limit axes choose labels from visible decades" begin
     res = DetectionLimitResult([2., 20.], [1., 10., 100.], [5., 10.],
         [50, 50], 0.95, 1, 1., 100., [1., 2.], [2., 4.], [50, 50],
         Float64[], Float64[], 10)
-    for quantity in (:K, :mass), (lo, hi) in ((4., 40.), (1.2, 3.), (0.5, 500.), (10., 12.))
+    for quantity in (:K, :mass), (lo, hi) in
+        ((300., 4e4), (1e-3, 2.), (4., 40.), (1.2, 3.), (0.5, 500.), (10., 12.))
         fig = plot_detection_limits(res; quantity, K_min = lo, K_max = hi,
                                     M_min = lo, M_max = hi)
         ax = only(c for c in fig.content if c isa Axis)
-        for tickspec in (ax.yticks[],)
+        _test_log_minor_ticks(ax, :x)
+        _test_log_minor_ticks(ax, :y)
+        for dimension in (:x, :y)
+            tickspec = getproperty(ax, Symbol(dimension, :ticks))[]
             _test_log_tick_labels(tickspec)
+            _, labels = Nereus.Makie.get_ticks(tickspec, log10,
+                Nereus.Makie.automatic, lo, hi)
+            @test !any(occursin("×"), _tick_label_text.(labels))
+        end
+        for tickspec in (ax.yticks[],)
             values, labels = Nereus.Makie.get_ticks(tickspec, log10,
                 Nereus.Makie.automatic, lo, hi)
-            @test length(values) >= 3
+            ndecades = floor(Int, log10(hi)) - ceil(Int, log10(lo)) + 1
+            @test length(values) >= (ndecades >= 2 ? 2 : 3)
             @test length(labels) == length(values)
             @test all(!isempty ∘ string, labels)
             @test all(v -> lo <= v <= hi, values)
@@ -223,6 +234,12 @@ end
                 @test values == [5., 10., 20.]
             elseif (lo, hi) == (0.5, 500.)
                 @test values == [1., 10., 100.]
+            elseif (lo, hi) == (300., 4e4)
+                @test values == [1000., 10000.]
+                @test _tick_label_text.(labels) == ["10^{3}", "10^{4}"]
+            elseif (lo, hi) == (1e-3, 2.)
+                @test _tick_label_text.(labels) ==
+                    ["10^{−3}", "10^{−2}", "10^{−1}", "10^{0}"]
             end
         end
     end
@@ -232,7 +249,7 @@ end
     @test first(Nereus._log_ticks(0.8, 3.2)) == [1., 2., 3.]
     @test first(Nereus._log_ticks(3.5, 8.5)) == [4., 5., 6., 7., 8.]
     wide, _ = Nereus._log_ticks(1e-8, 1e8)
-    @test 3 <= length(wide) <= 6
+    @test wide == 10. .^ (-8:8)
     @test all(isinteger, log10.(wide))
     @test all(v -> 1e-8 <= v <= 1e8, wide)
 end
@@ -245,6 +262,8 @@ end
         fig = plot_detectability(res)
         ax = only(c for c in fig.content if c isa Axis)
         @test !occursin('_', _plot_label_text(ax.ylabel[]))
+        _test_log_minor_ticks(ax, :x)
+        _test_log_minor_ticks(ax, :y)
         for tickspec in (ax.xticks[], ax.yticks[])
             _test_log_tick_labels(tickspec)
             values, labels = Nereus.Makie.get_ticks(tickspec, log10,
@@ -295,6 +314,8 @@ end
                       fill(0.3, 3, 2), fill(0.1, 3, 2), [-1.0, -3.0, -8.0], 1)
     rates = plot_ladder_rates(L)
     for ax in (c for c in rates.content if c isa Axis)
+        _test_log_minor_ticks(ax, :x)
+        ax.yscale[] === log10 && _test_log_minor_ticks(ax, :y)
         for (scale, tickspec) in ((ax.xscale[], ax.xticks[]), (ax.yscale[], ax.yticks[]))
             scale === log10 || continue
             _test_log_tick_labels(tickspec)
