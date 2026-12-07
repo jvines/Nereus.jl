@@ -3226,7 +3226,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, b_end)
         # The spin-flip axis the saved walkers were canonicalised by (src/circular.jl).
         hasproperty(ck, :spin_axis) && (params.layout.spin_axis .= ck.spin_axis)
-        birth_proposals .= ck.birth_proposals
+        # Establish walker ownership even when a checkpoint contains aliased
+        # contexts, dictionaries or peak entries. Copy each walker separately:
+        # deepcopy of the whole vector would preserve cross-walker aliases.
+        for i in eachindex(birth_proposals)
+            birth_proposals[i] = deepcopy(ck.birth_proposals[i])
+        end
         if hasproperty(ck, :noise_state)
             copyto!(sp_props, ck.noise_state.props)
             merge!(sp_buf, ck.noise_state.buf); merge!(sp_n, ck.noise_state.n)

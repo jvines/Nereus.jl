@@ -5,6 +5,11 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Thread-safe informed trans-dimensional births.** Synchronize proposal-cache
+  lookup and refresh, including posterior-birth mixture scoring, and initialize
+  shared window caches under their lock. Resume restores walker-owned caches;
+  seeded chains and move logs remain bitwise identical across thread counts.
+
 - **Fixed reference contexts for informed trans-dimensional births (opt-in).**
   `informed_context=:reference` builds residual peaks once from a separate
   base fixed-k MAP fit before sampling; explicit period lists and fixed-k MAP
