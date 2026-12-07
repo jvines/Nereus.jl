@@ -99,8 +99,7 @@ function plot_posteriors_lp(chains, params;
             vlines!(ax, [vmean]; color = :black, linestyle = :dash,
                      linewidth = 1.6,
                      label = "mean = $(round(vmean, sigdigits = 7))")
-            axislegend(ax; position = _best_legend_corner(v, lps),
-                        framevisible = false, labelsize = 12)
+            _inside_legend!(ax, v, lps; framevisible = false, labelsize = 12)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
                 _save_plot(joinpath(outdir, "lp_$(nm).$fmt"), fig;

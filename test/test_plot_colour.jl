@@ -397,3 +397,169 @@ end
         @test p.color[] == only(Nereus.cool_pastel(1))
     end
 end
+
+# Independent rectangle/segment test in displayed coordinates. In particular,
+# endpoints outside the box must not hide a line crossing its interior.
+function _legend_test_segment_hit(box, a, b)
+    all(isfinite, a) && all(isfinite, b) || return false
+    tlo, thi = 0.0, 1.0
+    for d in 1:2
+        delta = b[d] - a[d]
+        if iszero(delta)
+            box[d][1] <= a[d] <= box[d][2] || return false
+        else
+            ts = sort([(box[d][1] - a[d]) / delta, (box[d][2] - a[d]) / delta])
+            tlo, thi = max(tlo, ts[1]), min(thi, ts[2])
+            tlo <= thi || return false
+        end
+    end
+    return true
+end
+
+function _test_legend_clear(fig, ax)
+    legend = _test_legend_inside(fig, ax)
+    bounds, viewport = legend.layoutobservables.computedbbox[], ax.scene.viewport[]
+    lim = ax.finallimits[]
+    scales = (ax.xscale[], ax.yscale[])
+    # Work in scaled data units, converting the actual legend pixel bounds.
+    box = ntuple(2) do d
+        lo, hi = scales[d](lim.origin[d]), scales[d](lim.origin[d] + lim.widths[d])
+        fractions = (bounds.origin[d] .+ (0, bounds.widths[d]) .- viewport.origin[d]) ./ viewport.widths[d]
+        getproperty(ax, d == 1 ? :xreversed : :yreversed)[] && (fractions = 1 .- fractions)
+        extrema(lo .+ fractions .* (hi - lo))
+    end
+    transform(q) = ntuple(d -> q[d] > 0 || scales[d] === identity ? scales[d](q[d]) : NaN, 2)
+    inside(q) = all(d -> box[d][1] <= q[d] <= box[d][2], 1:2)
+    for plot in ax.scene.plots
+        if plot isa Nereus.Makie.Scatter
+            @test !any(inside ∘ transform, plot[1][])
+        elseif plot isa Nereus.Makie.Lines
+            points = transform.(plot[1][])
+            @test !any(_legend_test_segment_hit(box, a, b) for (a, b) in zip(points, points[2:end]))
+        elseif plot isa Nereus.Makie.VLines || plot isa Nereus.Makie.HLines
+            points = plot.points[]  # these endpoints have already been scaled
+            @test !any(_legend_test_segment_hit(box, points[i], points[i+1])
+                       for i in 1:2:(length(points)-1))
+        elseif plot isa Nereus.Makie.Band
+            lower, upper = transform.(plot[1][]), transform.(plot[2][])
+            for points in (lower, upper)
+                @test !any(_legend_test_segment_hit(box, a, b) for (a, b) in zip(points, points[2:end]))
+            end
+            # Shared bin caps lie inside the filled union. At a shared edge,
+            # only the exposed step-height difference is a shading boundary.
+            finite = map(q -> all(isfinite, q), lower)
+            for i in eachindex(lower)
+                finite[i] || continue
+                if i == 1 || !finite[i-1]
+                    previous = findprev(identity, finite, i-1)
+                    shared = previous !== nothing && lower[previous][1] == lower[i][1]
+                    shared || @test !_legend_test_segment_hit(box, lower[i], upper[i])
+                end
+                if i == length(lower) || !finite[i+1]
+                    following = findnext(identity, finite, i+1)
+                    if following !== nothing && lower[following][1] == lower[i][1]
+                        @test !_legend_test_segment_hit(box, lower[i], lower[following])
+                        @test !_legend_test_segment_hit(box, upper[i], upper[following])
+                    else
+                        @test !_legend_test_segment_hit(box, lower[i], upper[i])
+                    end
+                end
+            end
+        end
+    end
+    return legend
+end
+
+@testset "legends clear short-period-high AS_ONLY and joint limits" begin
+    edges = [1., 3., 10., 30., 100., 1000., 10000.]
+    centers = sqrt.(edges[1:end-1] .* edges[2:end])
+    for implied in (true, false), variant in (:mass, :mass_zoom, :K)
+        outer = implied ? [90., 70., 25., 8., 4., 3.] : [3., 4., 8., 25., 70., 90.]
+        # Occupy the other three corners; short-period limits cross the old
+        # point-density choice in the upper left, including far from bin centres.
+        ps = vcat(fill(1.1, 80), fill(9000., 160))
+        ms = vcat(fill(0.15, 160), fill(100., 80))
+        res = DetectionLimitResult(centers, edges, outer, fill(60, 6),
+            0.997, 1, 1., 10000., 0.65 .* outer, outer, fill(60, 6), ps, ms, 10, implied)
+        bounds = variant === :mass_zoom ? (; M_min = 1., M_max = 110.) : (;)
+        fig = plot_detection_limits(res; quantity = variant === :K ? :K : :mass, bounds...)
+        ax = only(c for c in fig.content if c isa Axis)
+        _test_legend_clear(fig, ax)
+    end
+end
+
+@testset "inside legends avoid crossing lines and make room when necessary" begin
+    for reverse in (false, true)
+        fig = Nereus.Figure(size = (700, 450))
+        ax = Axis(fig[1, 1]; xscale = log10, yscale = log10, yreversed = reverse)
+        Nereus.xlims!(ax, 1., 100.)
+        Nereus.ylims!(ax, 1., 123.)
+        ax.yreversed[] = reverse
+        # These span every candidate box although no endpoint lies in a box.
+        for y in 10. .^ range(0, log10(123.); length = 40)
+            Nereus.lines!(ax, [1., 100.], [y, y]; label = y == 1 ? "Limit" : nothing)
+        end
+        Nereus.scatter!(ax, [1.1, 90.], [1.1, 90.]; label = "Samples")
+        # Clipped samples must not drag a deliberate zoom down to their scale
+        # merely to make legend room; neither outlier is visible in this view.
+        Nereus.scatter!(ax, [50., 1e8], [1e-12, 1e-20])
+        Nereus._inside_legend!(ax; labelsize = 13)
+        _test_legend_clear(fig, ax)
+        lim = ax.finallimits[]
+        @test lim.origin[2] < 1
+        @test lim.origin[2] > 0.05
+        @test ax.limits[][2][2] == 123.
+        @test ax.yreversed[] == reverse
+    end
+end
+
+@testset "inside legends try mid-edges before changing the range" begin
+    fig = Nereus.Figure(size = (700, 450))
+    ax = Axis(fig[1, 1]; xscale = log10, yscale = log10)
+    Nereus.xlims!(ax, 1., 100.)
+    Nereus.ylims!(ax, 1., 100.)
+    near, far = 10.0^0.12, 10.0^1.88
+    Nereus.scatter!(ax, [near, near, far, far], [near, far, near, far];
+                    label = "Posterior samples", markersize = 3)
+    legend = Nereus._inside_legend!(ax; labelsize = 13)
+    _test_legend_clear(fig, ax)
+    @test legend.halign[] === :center || legend.valign[] === :center
+    @test ax.limits[] == ((1., 100.), (1., 100.))
+    Nereus.resize!(fig.scene, 500, 400)
+    _test_legend_clear(fig, ax)
+    @test ax.limits[] == ((1., 100.), (1., 100.))
+end
+
+@testset "shading boundaries count even without a limit line" begin
+    fig = Nereus.Figure(size = (700, 450))
+    ax = Axis(fig[1, 1]; xscale = log10, yscale = log10)
+    Nereus.xlims!(ax, 1., 100.)
+    Nereus.ylims!(ax, 1., 100.)
+    Nereus.band!(ax, [1., 100.], [70., 70.], [100., 100.]; label = "Excluded region")
+    Nereus.scatter!(ax, [1.3, 75., 75.], [1.3, 1.3, 75.]; label = "Samples")
+    Nereus._inside_legend!(ax; labelsize = 13)
+    _test_legend_clear(fig, ax)
+end
+
+@testset "shared fill caps do not obstruct clear legend positions" begin
+    res = DetectionLimitResult([2., 20., 200., 2000.],
+        [1., 10., 100., 1000., 10000.], fill(5., 4), fill(60, 4),
+        0.997, 1, 1., 10000.)
+    fig = plot_detection_limits(res)
+    ax = only(c for c in fig.content if c isa Axis)
+    legend = _test_legend_clear(fig, ax)
+    @test legend.halign[] == :right && legend.valign[] == :top
+    @test ax.limits[][2] == (2.5, 10.)
+end
+
+@testset "inside legends include posterior reference lines" begin
+    fig = Nereus.Figure(size = (700, 450))
+    ax = Axis(fig[1, 1]; xscale = log10, yscale = log10)
+    Nereus.xlims!(ax, 1., 100.)
+    Nereus.ylims!(ax, 1., 100.)
+    Nereus.vlines!(ax, [75.]; label = "Mean")
+    Nereus.hlines!(ax, [75.]; label = "Reference")
+    Nereus.scatter!(ax, [1.3, 75.], [1.3, 1.3]; label = "Samples")
+    Nereus._inside_legend!(ax; labelsize = 13)
+    _test_legend_clear(fig, ax)
+end

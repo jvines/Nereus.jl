@@ -272,8 +272,6 @@ function plot_rv_timeseries(chains, params, data;
                  linestyle=:dash, linewidth=MODEL_LW)
 
         ax_r.xlabel = "Time (BJD - $(round(Int, tmin)))"
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
-
         # Y-frame from the data: the points of the instruments that set the
         # limits (not the Gaia RVS epoch RVs by default) with their error bars,
         # and only instruments within 10x the best median error, less any point
@@ -298,6 +296,7 @@ function plot_rv_timeseries(chains, params, data;
                               extra = vcat(frame_raw, frame_model), keep = keep)
         end
 
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if output !== nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "rv_timeseries.$fmt"), fig;
@@ -469,7 +468,6 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
         end
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line, linestyle=:dash, linewidth=MODEL_LW)
         ax_r.xlabel = "Time (BJD - $(round(Int, tmin)))"
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if robust_ylim
             _tight_ylims_rv!(ax, ax_r, data.rv .- g_at, residuals;
                              errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
@@ -478,6 +476,7 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
             _frame_all_ylims!(ax, ax_r, (data.rv .- g_at)[drawn], residuals[drawn],
                               data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if output !== nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "rv_sb2_timeseries.$fmt"), fig;
@@ -544,7 +543,6 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
                      strokewidth=1.5, strokecolor=:black)
         end
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line, linestyle=:dash, linewidth=MODEL_LW)
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if robust_ylim
             _tight_ylims_rv!(ax, ax_r, rv_folded, residuals;
                              errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
@@ -553,6 +551,7 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
             _frame_all_ylims!(ax, ax_r, rv_folded[drawn], residuals[drawn],
                               data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if output !== nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "rv_sb2_binary_fold_K$binary_k.$fmt"), fig;
@@ -885,20 +884,11 @@ function plot_rv_phasefold(chains, params, data;
             xlims!(ax_r, ph_lo - ph_pad, ph_hi + ph_pad)
         end
 
-        # In-axis legend; corner chosen by data density so the box
-        # parks over the emptiest quadrant of the phase-fold. The
-        # semi-transparent white background still keeps any stray
-        # marker readable through it.
-        corner = _best_legend_corner(phases_data, rv_folded)
+        # Keep the measured legend clear of observations, model curves and bands.
         n_inst = length(inst_names)
-        axislegend(ax, leg_elems, leg_names;
-                    position = corner,
-                    framevisible = true,
-                    framecolor = (:black, 0.3),
-                    backgroundcolor = (:white, 0.85),
+        _inside_legend!(ax, phases_data, rv_folded, leg_elems, leg_names;
                     labelsize = 12,
                     patchsize = (18, 12),
-                    margin = (10, 10, 10, 10),
                     nbanks = n_inst > 4 ? 2 : 1)
 
         if output !== nothing && _into === nothing

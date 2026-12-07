@@ -383,66 +383,192 @@ function _save_png(path::AbstractString, fig; px_per_unit = nothing)
     return path
 end
 
-"""
-    _best_legend_corner(xs, ys; frac=0.35) -> Symbol
-
-Pick the axis corner (`:lt`, `:rt`, `:lb`, `:rb`) with the fewest data
-points inside a `frac × frac` box of the axis area — used for in-axis
-legend placement that doesn't sit on top of data. Falls back to `:rt`
-if `xs` / `ys` are empty or non-finite.
-"""
-function _best_legend_corner(xs::AbstractVector, ys::AbstractVector;
-                              frac::Real = 0.35)
-    isempty(xs) && return :rt
-    xs_f = filter(isfinite, xs)
-    ys_f = filter(isfinite, ys)
-    (isempty(xs_f) || isempty(ys_f)) && return :rt
-    xlo, xhi = extrema(xs_f)
-    ylo, yhi = extrema(ys_f)
-    xw, yw = xhi - xlo, yhi - ylo
-    (xw <= 0 || yw <= 0) && return :rt
-    xL = xlo + frac * xw
-    xR = xhi - frac * xw
-    yB = ylo + frac * yw
-    yT = yhi - frac * yw
-    cnt = Dict{Symbol,Int}(:lt => 0, :rt => 0, :lb => 0, :rb => 0)
-    @inbounds for i in eachindex(xs)
-        x, y = xs[i], ys[i]
-        (isfinite(x) && isfinite(y)) || continue
-        if x <= xL && y >= yT
-            cnt[:lt] += 1
-        elseif x >= xR && y >= yT
-            cnt[:rt] += 1
-        elseif x <= xL && y <= yB
-            cnt[:lb] += 1
-        elseif x >= xR && y <= yB
-            cnt[:rb] += 1
+# All geometry is expressed in viewport fractions after the axis scales and
+# reversals. Thus a rectangle intersection is also an intersection in the
+# displayed (e.g. log-log) data coordinates, without assuming linear axes.
+function _legend_geometry(ax, xs, ys)
+    lim = ax.finallimits[]
+    scales = (ax.xscale[], ax.yscale[])
+    reversed = (ax.xreversed[], ax.yreversed[])
+    lo = ntuple(d -> scales[d](lim.origin[d]), 2)
+    span = ntuple(d -> scales[d](lim.origin[d] + lim.widths[d]) - lo[d], 2)
+    normalized(q) = ntuple(2) do d
+        v = (q[d] - lo[d]) / span[d]
+        reversed[d] ? 1 - v : v
+    end
+    function transform(q)
+        all(isfinite, q) || return (NaN, NaN)
+        any(d -> scales[d] === log10 && q[d] <= 0, 1:2) && return (NaN, NaN)
+        return normalized(ntuple(d -> scales[d](q[d]), 2))
+    end
+    points = Tuple{Float64, Float64}[transform(q) for q in zip(xs, ys)]
+    segments = Tuple{Tuple{Float64, Float64}, Tuple{Float64, Float64}}[]
+    function add_segments(qs; step = 1)
+        for i in 1:step:(length(qs)-1)
+            a, b = qs[i], qs[i+1]
+            all(isfinite, a) && all(isfinite, b) && push!(segments, (a, b))
         end
     end
-    return argmin(cnt)
+    function collect_plot(p)
+        p.visible[] || return
+        if p isa Makie.Scatter || p isa Makie.Hexbin
+            append!(points, transform.(p[1][]))
+        elseif p isa Makie.Lines || p isa Makie.LineSegments
+            add_segments(transform.(p[1][]); step = p isa Makie.LineSegments ? 2 : 1)
+        elseif p isa Makie.Band
+            lower, upper = transform.(p[1][]), transform.(p[2][])
+            add_segments(lower); add_segments(upper)
+            # Cancel shared caps between adjacent polygons. Only the exposed
+            # step-height difference bounds the union of the shaded bins.
+            caps = Dict{Float64, Vector{Tuple{Float64, Int}}}()
+            for i in eachindex(lower)
+                all(isfinite, lower[i]) && all(isfinite, upper[i]) || continue
+                start = i == 1 || !all(isfinite, lower[i-1])
+                stop = i == length(lower) || !all(isfinite, lower[i+1])
+                for (edge, sign) in ((start, 1), (stop, -1))
+                    edge || continue
+                    events = get!(caps, lower[i][1], Tuple{Float64, Int}[])
+                    a, b = minmax(lower[i][2], upper[i][2])
+                    push!(events, (a, sign), (b, -sign))
+                end
+            end
+            for (x, events) in caps
+                sort!(events)
+                winding = 0
+                for i in 1:(length(events)-1)
+                    winding += events[i][2]
+                    a, b = events[i][1], events[i+1][1]
+                    if winding != 0 && a < b
+                        push!(segments, ((x, a), (x, b)))
+                    end
+                end
+            end
+        elseif p isa Makie.HLines || p isa Makie.VLines
+            # Makie's reference-line endpoints have already been axis-scaled.
+            add_segments(normalized.(p.points[]); step = 2)
+        else
+            # Recipes such as stairs and error bars contain the drawn segments.
+            foreach(collect_plot, p.plots)
+        end
+    end
+    foreach(collect_plot, ax.scene.plots)
+    filter!(q -> all(isfinite, q), points)
+    return (; points, segments)
 end
 
-# Use displayed coordinates for corner density on logarithmic/reversed axes.
-# All entries stay in one box, anchored to the axis viewport by axislegend.
+# Slab clipping detects a crossing even when both endpoints lie outside the box.
+function _legend_segment_overlap(box, a, b)
+    tmin, tmax = 0.0, 1.0
+    for d in 1:2
+        delta = b[d] - a[d]
+        if iszero(delta)
+            box[d][1] <= a[d] <= box[d][2] || return false
+        else
+            t1, t2 = minmax((box[d][1] - a[d]) / delta, (box[d][2] - a[d]) / delta)
+            tmin, tmax = max(tmin, t1), min(tmax, t2)
+            tmin <= tmax || return false
+        end
+    end
+    return true
+end
+
+function _legend_box(ax, legend; clearance = 4)
+    area, box = ax.scene.viewport[], legend.layoutobservables.computedbbox[]
+    return ntuple(2) do d
+        ((box.origin[d] - clearance - area.origin[d]) / area.widths[d],
+         (box.origin[d] + box.widths[d] + clearance - area.origin[d]) / area.widths[d])
+    end
+end
+
+function _legend_align!(legend, position)
+    aligns = Makie.legend_position_to_aligns(position)
+    legend.halign[] = aligns.halign
+    legend.valign[] = aligns.valign
+    return nothing
+end
+
+"""
+    _best_legend_corner(ax, legend, geometry) -> (position, overlaps)
+
+Score the measured legend box against every point, line segment and shading
+boundary. Try the four corners first, then the four mid-edges. The first clear
+position wins; otherwise return the least obstructed position.
+"""
+function _best_legend_corner(ax, legend, geometry)
+    best, overlaps = :rt, typemax(Int)
+    for position in (:rt, :lt, :rb, :lb, :ct, :cb, :lc, :rc)
+        _legend_align!(legend, position)
+        box = _legend_box(ax, legend)
+        score = count(q -> all(d -> box[d][1] <= q[d] <= box[d][2], 1:2), geometry.points)
+        score += count(s -> _legend_segment_overlap(box, s...), geometry.segments)
+        score < overlaps && ((best, overlaps) = (position, score))
+        iszero(score) && break
+    end
+    _legend_align!(legend, best)
+    return best, overlaps
+end
+
+function _place_inside_legend!(ax, legend, xs, ys)
+    geometry = _legend_geometry(ax, xs, ys)
+    _, overlaps = _best_legend_corner(ax, legend, geometry)
+    iszero(overlaps) && return legend
+
+    # Make just enough space below the data for the measured legend height.
+    # This leaves upper excluded-region fills attached to the top of the axis.
+    # On a reversed y axis this free space appears along the upper edge.
+    scale = ax.yscale[]
+    lim = ax.finallimits[]
+    upper = lim.origin[2] + lim.widths[2]
+    lo, hi = scale(lim.origin[2]), scale(upper)
+    reversed = ax.yreversed[]
+    _legend_align!(legend, reversed ? :rt : :rb)
+    box = _legend_box(ax, legend)
+    fraction = reversed ? 1 - box[2][1] : box[2][2]
+    if 0 < fraction < 1
+        inverse = Makie.inverse_transform(scale)
+        # Pad from the visible frame, not the global minimum: zoomed-out
+        # samples or clipped model/error-bar outliers must not set this range.
+        # Rescore any newly exposed data, with a bounded amount of extra room.
+        growth = fraction / (1 - fraction) + 0.02
+        for extra in (0.0, 0.1, 0.2, 0.3)
+            newlo = inverse(lo - (growth + extra) * (hi - lo))
+            isfinite(newlo) && newlo < upper || break
+            reversed ? ylims!(ax, upper, newlo) : ylims!(ax, newlo, upper)
+            Makie.update_state_before_display!(ax)
+            _, overlaps = _best_legend_corner(ax, legend, _legend_geometry(ax, xs, ys))
+            iszero(overlaps) && break
+        end
+    end
+    return legend
+end
+
+# An explicit inset with zero legend margin makes computedbbox the actual
+# visible frame, rather than a box including invisible margins at the axis edge.
 function _inside_legend!(ax, xs, ys, entries...; kw...)
-    xscale, yscale = ax.xscale[], ax.yscale[]
-    valid = [isfinite(x) && isfinite(y) &&
-             (xscale !== log10 || x > 0) && (yscale !== log10 || y > 0)
-             for (x, y) in zip(xs, ys)]
-    x = xscale.(xs[valid]) .* (ax.xreversed[] ? -1 : 1)
-    y = yscale.(ys[valid]) .* (ax.yreversed[] ? -1 : 1)
-    return axislegend(ax, entries...; position = _best_legend_corner(x, y),
-        framevisible = true, framecolor = (:black, 0.3),
-        backgroundcolor = (:white, 0.85), margin = (10, 10, 10, 10), kw...)
+    bbox = Makie.lift(ax.scene.viewport) do area
+        Makie.Rect2f(area.origin .+ (10, 10), max.(area.widths .- (20, 20), 0))
+    end
+    options = (; framevisible = true, framecolor = (:black, 0.3),
+                 backgroundcolor = (:white, 0.85), kw...)
+    legend = axislegend(ax, entries...; position = :rt, bbox,
+                        margin = (0, 0, 0, 0), options...)
+    Makie.update_state_before_display!(ax)
+    _place_inside_legend!(ax, legend, xs, ys)
+    # Combined figures can resize an earlier panel when later panels are added.
+    busy = Ref(false)
+    Makie.on(ax.scene.viewport) do _
+        busy[] && return
+        busy[] = true
+        try
+            _place_inside_legend!(ax, legend, xs, ys)
+        finally
+            busy[] = false
+        end
+    end
+    return legend
 end
 
-function _inside_legend!(ax; kw...)
-    # Observations determine the corner; fall back to curves for model-only axes.
-    plots = filter(p -> p isa Makie.Scatter, ax.scene.plots)
-    isempty(plots) && (plots = filter(p -> p isa Makie.Lines, ax.scene.plots))
-    points = [q for p in plots for q in p[1][]]
-    return _inside_legend!(ax, first.(points), last.(points); kw...)
-end
+_inside_legend!(ax; kw...) = _inside_legend!(ax, Float64[], Float64[]; kw...)
 
 """
     _fold_inliers(res; k=5) -> BitVector

@@ -72,8 +72,9 @@ evenly spaced draws are displayed; all draws enter the quantiles.
 NaN bins (insufficient samples) break the curves and shading across gaps.
 The 95% limit is dashed and the 99.7% limit solid. Lighter steps flag bins
 with fewer than `sparse_threshold` posterior draws (default 50), preserving
-each curve's style and colour. All keys share one legend inside the least
-occupied corner.
+each curve's style and colour. All keys share one legend inside the axes,
+clear of samples, limit segments and shading boundaries. Corners and mid-edges
+are tried before adding y-axis space below the data when necessary.
 """
 function plot_detection_limits(res::DetectionLimitResult;
                                 filename::Union{Nothing, AbstractString} = nothing,
