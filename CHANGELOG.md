@@ -9,7 +9,10 @@ git history (`git log --first-parent develop`).
   detection-limit samples, occupancy bars, time-axis astrometric residuals and
   beta-ladder points. Label the remaining density, noise-state, ladder-rung and
   time colour scales, and match sample and time-coloured instrument legends to
-  their plotted markers.
+  their plotted markers. Sparse detection-limit bins use crosses in the limit
+  colour, with the posterior-sample threshold in the legend. Logarithmic
+  detection-limit, detectability and ladder axes label at least three in-range
+  ticks, with denser spacing for narrow ranges and decade spacing for wide ranges.
 
 - **Phase-fold bands resolve every posterior periastron.** RV draws are sampled
   adaptively in true anomaly and registered to the reference periastron without

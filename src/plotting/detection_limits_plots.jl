@@ -3,6 +3,16 @@
 using CairoMakie
 using Printf: @sprintf
 
+# Shape alone flags marginal occupancy, with a legend that uses the same
+# threshold as the mask. Counts and colours come from the displayed quantity.
+function _mark_sparse_limit_bins!(ax, periods, limits, counts; color, threshold = 50)
+    sparse = (counts .< threshold) .& isfinite.(limits) .& (limits .> 0)
+    any(sparse) || return nothing
+    return scatter!(ax, periods[sparse], limits[sparse];
+        color, marker = :xcross, markersize = 10, strokewidth = 0,
+        label = "< $threshold posterior samples in bin")
+end
+
 """
     plot_detection_limits(res::DetectionLimitResult;
                            filename=nothing, figsize=(900, 500),
@@ -17,6 +27,8 @@ posterior upper limits in Jupiter masses, with pastel cool posterior samples
 and the region ABOVE the 99.7% curve shaded. At most `max_samples = 20_000`
 evenly spaced draws are displayed; all draws enter the quantiles.
 NaN bins (insufficient samples) break the curves and shading across gaps.
+Cross markers flag bins with fewer than 50 posterior samples; their colour
+matches the corresponding upper limit and their meaning appears in the legend.
 """
 function plot_detection_limits(res::DetectionLimitResult;
                                 filename::Union{Nothing, AbstractString} = nothing,
@@ -43,7 +55,7 @@ function plot_detection_limits(res::DetectionLimitResult;
                xlabel = "Period (d)",
                ylabel = @sprintf("%sK upper limit (%g%% credible) (m/s)",
                                   res.K_is_implied ? "Implied " : "", 100 * res.confidence),
-               yticks = Makie.WilkinsonTicks(5))
+               xticks = _log_ticks, yticks = _log_ticks)
 
     valid = isfinite.(res.K_limit) .& (res.K_limit .> 0)
     P_v   = res.P_centers[valid]
@@ -69,12 +81,9 @@ function plot_detection_limits(res::DetectionLimitResult;
     scatter!(ax, P_v, K_v; color = color, markersize = 6,
               strokewidth = 0.4, strokecolor = color)
 
-    # Mark bins with marginal sample count for caller awareness.
-    sparse = (res.n_in_bin .< 50) .& valid
-    if any(sparse)
-        scatter!(ax, res.P_centers[sparse], res.K_limit[sparse];
-                  color = first(cool_pastel(3)), marker = :xcross,
-                  markersize = 10, strokewidth = 0)
+    if _mark_sparse_limit_bins!(ax, res.P_centers, res.K_limit, res.n_in_bin; color) !== nothing
+        Legend(fig[0, 1], ax; orientation = :horizontal, framevisible = false,
+               labelsize = 13, tellwidth = false)
     end
 
     ylims!(ax, K_lo_axis, K_hi_axis)
@@ -93,6 +102,7 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
     set_theme!(nereus_theme())
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
+        xticks = _log_ticks, yticks = _log_ticks,
         xlabel = "Period (d)", ylabel = "True companion mass (M_J)")
     valid95 = isfinite.(res.M_limit_95) .& (res.M_limit_95 .> 0)
     valid997 = isfinite.(res.M_limit_997) .& (res.M_limit_997 .> 0)
@@ -134,6 +144,8 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
            label = "99.7% upper limit")
     lines!(ax, P_steps, curve95; color = colors[2], linewidth = 2.0,
            linestyle = :dash, label = "95% upper limit")
+    _mark_sparse_limit_bins!(ax, res.P_centers, res.M_limit_997, res.n_mass_in_bin;
+                             color = colors[end])
     ylims!(ax, lo, hi)
     xlims!(ax, first(res.P_edges), last(res.P_edges))
     Legend(fig[0, 1], ax; orientation = :horizontal, nbanks = 2,
@@ -163,6 +175,7 @@ function plot_detectability(res::DetectabilityResult;
     set_theme!(nereus_theme())
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
+               xticks = _log_ticks, yticks = _log_ticks,
                xlabel = "Period (d)",
                ylabel = res.quantity === :mass ?
                         "Companion mass (M_sun)" : "M sin i (M_sun)",

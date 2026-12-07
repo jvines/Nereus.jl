@@ -5,6 +5,36 @@ import CodecZlib                  # `_save_png`'s image data
 using Random: Random, randperm, MersenneTwister
 
 """
+    _log_ticks(lo, hi)
+
+Readable, in-range major ticks for a base-10 log axis. Use 1-2-5 per decade,
+then denser mantissas when fewer than three ticks fit. Very narrow intervals
+need decimal spacing; wide intervals use powers of ten alone.
+Pass this callback as `xticks` or `yticks` so zooming recomputes the ticks.
+"""
+function _log_ticks(lo::Real, hi::Real)
+    (isfinite(lo) && isfinite(hi) && 0 < lo < hi) ||
+        throw(ArgumentError("log ticks require finite limits with 0 < lo < hi"))
+    loglo, loghi = log10(lo), log10(hi)
+    span = loghi - loglo
+    if span >= 3
+        step = max(1, ceil(Int, span / 5))
+        ticks = [10.0^e for e in ceil(Int, loglo):step:floor(Int, loghi)]
+        filter!(v -> lo <= v <= hi, ticks)
+        length(ticks) >= 3 && return ticks
+    end
+    for mantissas in ((1, 2, 5), (1, 2, 3, 5), 1:9)
+        ticks = [m * 10.0^e for e in floor(Int, loglo):ceil(Int, loghi)
+                 for m in mantissas if lo <= m * 10.0^e <= hi]
+        length(ticks) >= 3 && return ticks
+    end
+    # Integer mantissas cannot supply three values in e.g. [10, 12].
+    ticks = Makie.get_tickvalues(Makie.WilkinsonTicks(4; k_min = 3), Float64(lo), Float64(hi))
+    filter!(v -> lo <= v <= hi, ticks)
+    return length(ticks) >= 3 ? ticks : collect(range(Float64(lo), Float64(hi); length = 3))
+end
+
+"""
     _save_plot(filename, fig; save_pdf=false, save_kwargs...)
 
 Save `fig` to `filename`. If `save_pdf` is `true` AND `filename` ends
