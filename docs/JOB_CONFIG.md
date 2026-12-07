@@ -1883,13 +1883,46 @@ For `transdim_pt_emcee`, the server-built `noise_menu` accepts:
 `state_posterior` maps the summary's member labels to fixed-fit posterior chain
 paths (NetCDF, JSON draw columns, or CSV). It enables joint incoming-noise,
 shared jitter/offset/trend and planet proposals using the posterior-birth mixture
-machinery. Every unfrozen planet coordinate and each member's own/shared block
-must have internal-coordinate draw columns; inactive planets are marginalised.
-The reverse density is the outgoing fit, with exact normalization, support
-transforms and Jacobians. `state_posterior_weight` is the fixed share versus
+machinery. Each member's own/shared noise block must have internal-coordinate
+draw columns. A planet slot is included in that member's fit only when all of
+its unfrozen coordinates have draw columns; fixed chains may have fewer planets
+than the menu's `max_kplanet` and may cover different numbers of planets.
+For a selected pair A ↔ B, the switch moves only planet slots that are active
+in the current state **and covered by both fixed chains**, plus the own/shared
+noise, jitter, offset and trend block. Inactive or uncovered planets keep their
+values. Each fit is marginalised onto this set by taking the corresponding
+mean and covariance submatrix of every Gaussian mixture component, retaining
+the component weights. Both directions therefore move the same planet
+coordinates, with exact marginal densities, normalization, wrapped angles,
+support transforms and Jacobians. The reverse density is the outgoing marginal.
+`state_posterior_weight` is the fixed share versus
 existing switches, in [0, 1], default 0.5. Untrained pairs reject this component.
 Julia/sampler keywords: `noise_state_posterior`, `noise_state_posterior_weight`.
 Omitting the posterior preserves existing chain random streams bit for bit.
+
+The explicit `noise_models` + `transdim.toggleable` route accepts the equivalent
+**`transdim.noise_state_posterior`** and
+**`transdim.noise_state_posterior_weight`** settings. The member keys use the
+same summary labels as `init_state`, including instrument scopes and duplicate
+suffixes. For example:
+
+```json
+{
+  "transdim": {
+    "max_kplanet": 2,
+    "toggleable": [1, 2],
+    "noise_exclusion_groups": [[1, 2]],
+    "noise_state_posterior": {
+      "GP-Rot": "fixed_gp/chains.nc",
+      "AD": "fixed_ad/chains.nc"
+    },
+    "noise_state_posterior_weight": 0.5
+  }
+}
+```
+
+Setting the same posterior or weight through both `noise_menu` and `transdim`
+is an error, as with the initial-state setting.
 
 For the explicit `noise_models` + `transdim.toggleable` route, the initial-state
 key is **`transdim.noise_init_state`**. It has the same meaning as

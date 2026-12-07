@@ -5,6 +5,12 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Posterior noise switches for explicit and joint planet/noise menus.**
+  `transdim.noise_state_posterior` and `noise_state_posterior_weight` mirror the
+  noise-menu settings. Fixed chains may cover fewer planet slots than the menu;
+  each switch uses exact mixture marginals on the active slots covered by both
+  members, leaving all other planets untouched in both directions.
+
 - **Posterior-informed joint noise-state switches and explicit starts.** Fixed-fit
   mixtures jointly redraw noise, shared nuisance and planet parameters with exact
   paired densities. `noise_menu.state_posterior` configures the fixed-weight

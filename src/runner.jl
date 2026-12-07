@@ -659,6 +659,11 @@ function _validate_config(cfg::AbstractDict)
             td = _get(cfg, :transdim)
             _has(nm,:init_state) && _has(td,:noise_init_state) && push!(errs,
                 "set noise_menu.init_state or transdim.noise_init_state, not both")
+            for key in (:state_posterior, :state_posterior_weight)
+                tdkey=Symbol("noise_",key)
+                _has(nm,key) && _has(td,tdkey) && push!(errs,
+                    "set noise_menu.$key or transdim.$tdkey, not both")
+            end
             (isempty(_get(td, :toggleable; default = [])) &&
              isempty(_get(td, :noise_exclusion_groups; default = []))) || push!(errs,
                 "transdim.toggleable/noise_exclusion_groups cannot be set with `noise_menu` (the menu defines both)")
@@ -2777,12 +2782,18 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
     ti = _get(td_cfg,:noise_init_state;default=nothing)
     mi !== nothing && ti !== nothing && throw(ArgumentError(
         "set noise_menu.init_state or transdim.noise_init_state, not both"))
+    posterior_settings=map((:state_posterior,:state_posterior_weight),(nothing,0.5)) do key,default
+        tdkey=Symbol("noise_",key)
+        mv=menu_cfg === nothing ? nothing : _get(menu_cfg,key;default=nothing)
+        tv=_get(td_cfg,tdkey;default=nothing)
+        mv !== nothing && tv !== nothing && throw(ArgumentError(
+            "set noise_menu.$key or transdim.$tdkey, not both"))
+        mv === nothing ? (tv === nothing ? default : tv) : mv
+    end
     td = TransDimConfig(
         noise_init_state = mi === nothing ? ti : mi,
-        noise_state_posterior = menu_cfg === nothing ? nothing :
-            _get(menu_cfg,:state_posterior;default=nothing),
-        noise_state_posterior_weight = menu_cfg === nothing ? 0.5 :
-            _get(menu_cfg,:state_posterior_weight;default=0.5),
+        noise_state_posterior = posterior_settings[1],
+        noise_state_posterior_weight = posterior_settings[2],
         max_kplanet       = Int(_get(td_cfg, :max_kplanet; required = true)),
         birth_strategies  = strategies,
         birth_weights     = weights,

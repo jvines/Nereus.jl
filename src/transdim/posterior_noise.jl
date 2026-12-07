@@ -48,8 +48,10 @@ end
 Fit fixed per-member mixtures with the PosteriorInformedBirth coordinate maps,
 normalized wrapped densities and exact product-support transformations. `sources`
 is a mapping from summary model labels to fixed-fit draw columns or chain paths.
-All unfrozen planet coordinates and the group's shared state block are required.
-Inactive planet coordinates are integrated out of the fitted mixture at use time.
+The group's own/shared state block is required. A planet slot is fitted only
+when its unfrozen coordinates are all present in that member's fixed chain.
+At use time both fits are marginalized onto the active planet slots covered by
+both members of the selected pair, plus their own/shared noise state blocks.
 """
 function _fit_noise_state_posteriors(params,td,sources)
     models=params.config.noise_models
@@ -68,7 +70,13 @@ function _fit_noise_state_posteriors(params,td,sources)
         gs=findall(g->models[j] in g,td.noise_exclusion_groups)
         length(gs)==1 || throw(ArgumentError("state_posterior member $label must belong to exactly one exclusion group"))
         members=Int[findfirst(==(m),models) for m in td.noise_exclusion_groups[only(gs)]]
-        ids=sort!(unique!([noise_state_group_slots(params,members,toggle)[j];planet]))
+        columns=_posterior_columns(source)
+        hascolumn(name)=columns isa MCMCChains.Chains ? Symbol(name) in names(columns,:parameters) :
+            haskey(columns,name) || haskey(columns,Symbol(name))
+        covered=Set(k for k in unique(collect(values(owners))) if
+            all(i->hascolumn(layout.names[i]),filter(i->owners[i]==k,planet)))
+        ids=sort!(unique!([noise_state_group_slots(params,members,toggle)[j];
+            filter(i->owners[i] in covered,planet)]))
         if isempty(ids)
             props[j]=_PosteriorNoiseProposal(Int[],Int[],nothing)
             continue
@@ -88,7 +96,6 @@ function _fit_noise_state_posteriors(params,td,sources)
                 throw(ArgumentError("upper-only state posterior support is unsupported"))
             end
         end
-        columns=_posterior_columns(source)
         cols=[_posterior_column(columns,layout.names[i]) for i in ids]
         length(unique(length.(cols)))==1 || throw(ArgumentError("state posterior columns have unequal lengths"))
         p=_fit_posterior_slot(hcat(cols...),pt,wrapped;
@@ -98,8 +105,8 @@ function _fit_noise_state_posteriors(params,td,sources)
     return props
 end
 
-function _noise_posterior_active(p::_PosteriorNoiseProposal,td)
-    keep=findall(k->k==0 || td.planet_active[k],p.owner)
+function _noise_posterior_active(p::_PosteriorNoiseProposal,td,covered=nothing)
+    keep=findall(k->k==0 || (td.planet_active[k] && (covered===nothing || k in covered)),p.owner)
     length(keep)==length(p.slots) && return p
     isempty(keep) && return _PosteriorNoiseProposal(Int[],Int[],nothing)
     q=p.density; t=q.transform
@@ -107,6 +114,14 @@ function _noise_posterior_active(p::_PosteriorNoiseProposal,td)
     cs=MvNormal[MvNormal(mean(c)[keep],Symmetric(Matrix(cov(c))[keep,keep])) for c in q.components]
     density=_PosteriorSlotProposal(pt,q.wrapped[keep],q.centers[keep],cs,q.weights)
     return _PosteriorNoiseProposal(p.slots[keep],p.owner[keep],density)
+end
+
+function _noise_state_pair(pA::_PosteriorNoiseProposal,pB::_PosteriorNoiseProposal,td)
+    # Symmetric in A and B: neither direction may redraw a planet that the
+    # other member's chain does not cover. Marginalize each Gaussian component,
+    # preserving weights, exact support maps, Jacobians and wrapped densities.
+    covered=intersect(Set(pA.owner),Set(pB.owner))
+    return _noise_posterior_active(pA,td,covered),_noise_posterior_active(pB,td,covered)
 end
 noise_state_logq(p::_PosteriorNoiseProposal,vals::AbstractVector)=
     p.density===nothing ? 0. : _posterior_logpdf(p.density,vals[p.slots])
@@ -125,7 +140,8 @@ function propose_noise_swap_posterior(theta,rng,group,toggleable,props)
     candidate,ratio=propose_noise_swap_state(theta,rng,group,toggleable,active)
     isfinite(ratio) || return candidate,ratio
     incoming=findfirst(j->candidate.td.noise_active[j] && !theta.td.noise_active[j],eachindex(active))
-    p=active[incoming]
+    outgoing=findfirst(j->theta.td.noise_active[j] && !candidate.td.noise_active[j],eachindex(active))
+    _,p=_noise_state_pair(active[outgoing],active[incoming],theta.td)
     oldq=noise_state_logq(p,candidate.values)
     layout=theta.params.layout
     if p.density !== nothing
