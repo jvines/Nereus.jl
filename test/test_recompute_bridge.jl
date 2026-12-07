@@ -62,3 +62,70 @@ end
         end
     end
 end
+
+@testset "saved circular charts and posterior identity" begin
+    mktempdir() do dir
+        times = 2459000.0 .+ collect(1.0:12.0)
+        cfg = Dict{String,Any}(
+            "star" => Dict("M_s" => 1.0, "R_s" => 1.0),
+            "model" => Dict("max_kplanet" => 1, "planet_modes" => ["RV_ONLY"],
+                            "parametrization" => Dict("time" => "phic")),
+            "priors" => Dict(
+                "P_k1" => Dict("type" => "FixedPrior", "args" => [3.0]),
+                "K_k1" => Dict("type" => "FixedPrior", "args" => [1.0]),
+                "sesinw_k1" => Dict("type" => "FixedPrior", "args" => [0.0]),
+                "secosw_k1" => Dict("type" => "FixedPrior", "args" => [0.0]),
+                "gamma_A" => Dict("type" => "FixedPrior", "args" => [0.0]),
+                "sigma_A" => Dict("type" => "FixedPrior", "args" => [0.0]),
+                "phic_k1" => Dict("type" => "UniformPrior", "args" => [-pi, pi])),
+            "data" => Dict("rv" => Dict("values" => Dict(
+                "bjd" => times, "rv" => zeros(12), "rv_err" => ones(12),
+                "instrument" => fill("A", 12)))))
+        open(io -> JSON3.write(io, cfg), joinpath(dir, "job_config.json"), "w")
+        data, irv, ipm, ias, iiad, _ = Nereus._build_data(cfg["data"])
+        p, _, _ = Nereus._build_model(cfg, data, Nereus._build_star(cfg["star"]),
+                                     irv, ipm, ias, iiad)
+        @test p.layout.unfrozen_names == ["phic_k1"]
+        Nereus.set_circular_window!(p, 1, 0.0)
+        tg = Nereus.NereusTarget(p, data; unconstrained = true)
+        x = pi .+ 0.03randn(MersenneTwister(721), 2000)
+        lp = [Nereus.logdensity_bounded(tg, [v]) for v in x]
+        ch = Chains(reshape(hcat(x, lp), 2000, 2, 1), [:phic_k1, :lp])
+        Nereus.save_chains(joinpath(dir, "chains.nc"), ch, p; data)
+        before = Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+        replay = Nereus._replay(Dict("output_dir" => dir))
+        @test all(isfinite(Nereus.logdensity_bounded(replay.target, [v]))
+                  for v in Nereus._draws(replay.chains, :phic_k1))
+        replay_x = Nereus._draws(replay.chains, :phic_k1)
+        @test Nereus.logdensity_bounded(replay.target, [replay_x[1]]) ≈ lp[1] atol = 1e-8
+        rt = Nereus.NereusTarget(replay.target.params, replay.target.data)
+        y = Nereus.transform_forward([replay_x[1]], rt.transform)
+        @test Nereus.transform_inverse(y, rt.transform) ≈ [replay_x[1]] atol = 1e-12
+        @test _recompute_check_lp(rt, replay.chains) === nothing
+        Nereus.recenter_circular!(ch, tg.params; transforms = (tg.transform,))
+        timings = Dict{String,Any}()
+        reference = bridge_evidence(tg, ch; n_proposal = 400, seed = 42,
+                                    n_bootstrap = 10, timings)
+        @test timings["lp_reused"]
+        replayed = recompute_bridge([dir, "400", "42", "10"]; io = IOBuffer())
+        @test replayed.log_z ≈ reference.log_z atol = 1e-9
+        @test replayed.se ≈ reference.se atol = 1e-9
+        @test before == Dict(name => read(joinpath(dir, name)) for name in readdir(dir))
+
+        # A different prior or likelihood means these are no longer draws of
+        # the target being bridged, even if every evaluation is finite.
+        cfg["data"]["rv"]["values"]["rv_err"] .= 2.0
+        open(io -> JSON3.write(io, cfg), joinpath(dir, "job_config.json"), "w")
+        output = IOBuffer()
+        err = try
+            recompute_bridge([dir, "100", "42", "2"]; io = output)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("stored log posterior", sprint(showerror, err))
+        @test occursin("original", sprint(showerror, err))
+        @test isempty(take!(output))
+    end
+end

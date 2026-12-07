@@ -5,6 +5,27 @@
 using Nereus
 using Printf
 
+# A general bridge can fall back when :lp uses another sampler's convention.
+# This CLI replays a saved posterior: a different density means the saved draws
+# are not samples of the reconstructed target, so that fallback is invalid.
+function _recompute_check_lp(target, chains)
+    D = Nereus._BridgeDraws(chains, target.params.layout.unfrozen_names, target.transform;
+                           cinc = Nereus.cyclic_inclination_indices(target.params),
+                           sc = Nereus.spin_canon(target.params))
+    D.lp === nothing && return
+    mom = Nereus._bridge_moments(D)
+    checks = Dict{String,Any}()
+    col = Nereus._bridge_stored_lp(target, D, mom.keep, mom.n,
+        Nereus._BridgeEvaluator(target), zeros(length(D.cols)), checks)
+    discrepancy = get(checks, "lp_check_max_abs", NaN)
+    col === nothing && throw(ArgumentError(
+        "reconstructed target does not match the stored log posterior " *
+        "(checked log-density discrepancy $discrepancy). " *
+        "Use the original resolved priors, data and compatible Nereus revision; " *
+        "changed defaults require a new posterior sample before recomputing ln Z."))
+    return nothing
+end
+
 function recompute_bridge(args = ARGS; io::IO = stdout)
     1 <= length(args) <= 4 || throw(ArgumentError(
         "usage: recompute_bridge.jl RUN_DIR [N_PROPOSAL [SEED [N_BOOTSTRAP]]]"))
@@ -23,6 +44,7 @@ function recompute_bridge(args = ARGS; io::IO = stdout)
     end
     target = Nereus.NereusTarget(replay.target.params, replay.target.data;
                                  unconstrained = true)
+    _recompute_check_lp(target, replay.chains)
     timings = Dict{String, Any}()
     b = bridge_evidence(target, replay.chains; n_proposal, seed, n_bootstrap, timings)
     b.converged && isfinite(b.log_z) && isfinite(b.se) ||

@@ -326,3 +326,38 @@ end
         @test all(>(0), fit.labels)
     end
 end
+
+@testset "component ESS explains missing conditional observations" begin
+    tg = _bm_offset_target()
+    rng = MersenneTwister(882)
+    # Every component is globally well populated, but one walker has no
+    # observations of the rare component. Global ESS cannot fill that gap.
+    cube = randn(rng, 1000, 1, 2)
+    ch = Chains(cube, Symbol.(tg.params.layout.unfrozen_names))
+    D = _BridgeDraws(ch, tg.params.layout.unfrozen_names, tg.transform)
+    labels = vcat(fill(UInt8(1), 900), fill(UInt8(2), 100), fill(UInt8(1), 1000))
+    fit = (; labels, logq = (; weights = [0.95, 0.05]))
+    guard = Nereus._bridge_guard(ch, tg.params; mixture_fit = fit)
+    @test !guard.ok
+    @test occursin("component 2", guard.why)
+    @test occursin("0 conditional draws", guard.why)
+    @test occursin("10", guard.why)
+    @test occursin("run longer", guard.why)
+    @test !occursin("ESS ?", guard.why)
+end
+
+@testset "component ESS explains degenerate conditional columns" begin
+    tg = _bm_offset_target(2)
+    x = Float64.(isodd.(1:2000))
+    cube = randn(MersenneTwister(883), 1000, 2, 2)
+    cube[:, 1, :] .= reshape(x, 1000, 2)
+    ch = Chains(cube, Symbol.(tg.params.layout.unfrozen_names))
+    D = _BridgeDraws(ch, tg.params.layout.unfrozen_names, tg.transform)
+    fit = (; labels = UInt8.(1 .+ x), logq = (; weights = [0.5, 0.5]))
+    guard = Nereus._bridge_guard(ch, tg.params; mixture_fit = fit)
+    @test !guard.ok
+    @test occursin("conditional ESS", guard.why)
+    @test occursin("constant", guard.why)
+    @test occursin("run longer", guard.why)
+    @test !occursin("ESS ?", guard.why)
+end

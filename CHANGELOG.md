@@ -5,6 +5,12 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Saved-run bridge replay.** Restore circular angle charts before transforming
+  saved draws, and refuse CLI recomputation when the reconstructed posterior
+  disagrees with stored `lp` (for example after prior-default changes). Component
+  ESS failures now explain insufficient per-walker observations or degenerate
+  conditional diagnostics and recommend how to obtain a reportable estimate.
+
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and
