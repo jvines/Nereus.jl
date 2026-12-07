@@ -5,7 +5,8 @@ const MA = Nereus
 function ma_fixture(; mass=:M_sec_driven, modes=[RVAS, RVAS], stability=:mardling_aarseth,
                     periods=[3845.,10462.], masses=[0.25,0.21], ecc=[0.061,0.476],
                     inc=deg2rad.([57.2,56.3]), nodes=deg2rad.([289.,359.6]), mpri=1.007,
-                    config_mass=mpri, primary_override=true, prior_overrides=Dict{String,PriorSpec}())
+                    config_mass=mpri, primary_override=true, prior_overrides=Dict{String,PriorSpec}(),
+                    companion_light=nothing)
     rel = any(MA.has_as,modes) ? RelAstromData(t=[50000.,50100.],ra_off=[0.,0.],
         dec_off=[0.,0.],ra_err=[1000.,1000.],dec_err=[1000.,1000.]) : nothing
     hgca = any(m -> MA.has_as(m) && !MA.has_rv(m),modes) ?
@@ -26,6 +27,7 @@ function ma_fixture(; mass=:M_sec_driven, modes=[RVAS, RVAS], stability=:mardlin
     merge!(pri,prior_overrides)
     p = Params(max_kplanet=length(modes), planet_modes=modes, stability=stability,
         M_s=config_mass, instruments=InstrumentConfig(rv=["X"]), data=d, priors=pri,
+        companion_light=companion_light,
         parametrization=ParametrizationConfig(time=:Mo,mass=mass))
     th = Theta{Float64}(p)
     MA.set_unfrozen!(th, [MA.prior_centre(ps) for ps in p.layout.unfrozen_priors])
@@ -55,6 +57,71 @@ function ma_chain(th; n=80, masks=nothing)
     Chains(arr,nm)
 end
 
+# Input Jacobi axes directly; convert to periods with Kepler's third law,
+# enclosing the primary + inner companion for the inner orbit, all three for outer.
+function ma_axes_fixture(a_in, a_out; i_mut_deg=57.7, kwargs...)
+    mpri, masses = 1.007, [0.25, 0.21]
+    period(a, m) = 2π * sqrt((a * MA.AU_CM)^3 / (MA.GM_SUN_CGS * m)) / MA.DAY_SECONDS
+    ma_fixture(; mpri, masses,
+        periods=[period(a_in, mpri+masses[1]), period(a_out, mpri+sum(masses))],
+        inc=[π/2, π/2], nodes=[0., deg2rad(i_mut_deg)], kwargs...)
+end
+
+@testset "MA01 eq. 90 hand-computed thresholds" begin
+    # Eq. 90: Rp_crit/a_in = 2.8 * [(1+q)*(1+e)/sqrt(1-e)]^(2/5).
+    # Multiply by (1-0.3*i/180), then divide by (1-e) for a_out/a_in.
+    # q=0, e=0, i=0: 2.8 * 1^0.4 * 1 / 1 = 2.8.
+    # q=1, e=0, i=60: 2^0.4=1.319507910773;
+    #   2.8 * 1.319507910773 * 0.9 / 1 = 3.325159935148.
+    # q=0.25, e=0.5, i=90: 1.25*1.5/sqrt(0.5)=2.651650429450;
+    #   2.651650429450^0.4=1.477088469532;
+    #   2.8 * 1.477088469532 * 0.85 / 0.5 = 7.030941114969.
+    for (q, e, i, expected) in ((0.,0.,0.,2.8), (1.,0.,60.,3.325159935148),
+                               (0.25,0.5,90.,7.030941114969))
+        pair = MA._ma_pair(100.,10000.,1.,q,0.2,e,i)
+        @test pair.critical ≈ expected rtol=1e-12
+    end
+end
+
+@testset "HD 158783 axes and hierarchical dark/luminous triples" begin
+    for mass in (:M_sec_driven, :K_driven),
+        light in (:dark, :ms, Dict("k1"=>Dict("beta"=>0.1), "k2"=>Dict("beta"=>"free")))
+        for (a_in, a_out, stable) in ((5.18,9.99,false), (5.18,103.6,true))
+            th,d = ma_axes_fixture(a_in,a_out; mass, ecc=[0.061,0.476], companion_light=light)
+            pair = only(MA._ma_pairs(th))
+            @test pair.a_ratio ≈ a_out/a_in rtol=1e-12
+            @test pair.i_mut_deg ≈ 57.7
+            @test [planet_M_sec(th,k) for k in 1:2] ≈ [0.25,0.21] rtol=1e-12
+            @test all(k -> (MA.companion_beta(th,k,1.007,planet_M_sec(th,k)) > 0) ==
+                           (light !== :dark), 1:2)
+            dark,_ = ma_axes_fixture(a_in,a_out; mass, companion_light=:dark)
+            @test pair == only(MA._ma_pairs(dark))
+            @test pair.non_crossing == stable
+            @test MA._ma_stable(th) == stable
+            @test (pair.ratio > 1) == stable
+            for ll in (rv_log_likelihood(th,d),
+                       rv_log_likelihood(th,d,MA.PTWorkspace(th.params,2;n_obs=length(d.t_rv))))
+                @test stable ? isfinite(ll) : ll == -Inf
+            end
+        end
+    end
+end
+
+@testset "MA01 job configuration alias" begin
+    @test "ma01" in MA._KNOWN_STABILITY
+    @test get(MA._STAB,"ma01",nothing) === :mardling_aarseth
+    th,d = ma_axes_fixture(5.18,103.6)
+    configs = [Dict("output_dir"=>"unused", "data"=>Dict("rv"=>Dict("csv"=>"unused")),
+        "sampler"=>Dict("name"=>"ensemble"), "model"=>Dict("max_kplanet"=>2,
+        "planet_modes"=>["RVAS","RVAS"], "stability"=>name))
+        for name in ("mardling_aarseth","ma01")]
+    for cfg in configs
+        @test MA._validate_config(cfg) === nothing
+        built,_,_ = MA._build_model(cfg,d,(M_s=1.007,R_s=nothing),["X"],String[])
+        @test built.config.stability === :mardling_aarseth
+    end
+end
+
 # Baseline fingerprints obtained before the new mode is implemented.
 @testset "legacy stability bit patterns" begin
     for stab in (:none,:amd,:gladman)
@@ -65,6 +132,18 @@ end
         @test isfinite(ll)
         ws=MA.PTWorkspace(th.params,2;n_obs=length(d.t_rv))
         @test reinterpret(UInt64,rv_log_likelihood(th,d,ws)) == reinterpret(UInt64,ll)
+    end
+    for stab in (:amd,:gladman)
+        for (periods,ecc,stable) in (([100.,10000.],[0.01,0.01],true),
+                                   ([100.,100.01],[0.8,0.8],false))
+            th,d = ma_fixture(stability=stab,modes=[RV_ONLY,RV_ONLY],mass=:K_driven,
+                periods=periods,ecc=ecc,masses=[0.001,0.001],inc=[π/2,π/2])
+            @test check_stability(periods,[planet_K(th,k) for k in 1:2],ecc,1.007,stab) == stable
+            for ll in (rv_log_likelihood(th,d),
+                       rv_log_likelihood(th,d,MA.PTWorkspace(th.params,2;n_obs=length(d.t_rv))))
+                @test stable ? isfinite(ll) : ll == -Inf
+            end
+        end
     end
 end
 

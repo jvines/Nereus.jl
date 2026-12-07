@@ -335,7 +335,7 @@ rather than a single number trusted.
                                            //   instrument, or {"PEST": 1, "TESS": 0} per instrument
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
-    "stability": "none",                   // none | amd | gladman | mardling_aarseth
+    "stability": "none",                   // none | amd | gladman | mardling_aarseth | ma01
     // companion_light: light of a single-lined astrometric companion in the photocentre
     //   (absolute astrometry only; see "Luminous single-lined companions" below).
     //   "ms" (default) | "dark" | one entry per planet | {"k1": entry}; entry =
@@ -1118,7 +1118,8 @@ jitter. An unknown series, or one in two groups of the same category, is an
 error.
 
 ### `model.stability`
-`none | amd | gladman | mardling_aarseth`. The default remains `none`.
+`none | amd | gladman | mardling_aarseth | ma01`. The default remains `none`.
+`ma01` is an alias for `mardling_aarseth`, with identical prior and reporting.
 AMD/Gladman use minimum RV masses and need `M_s`.
 
 `mardling_aarseth` is a per-draw hard hierarchical-triple prior for multiple
@@ -1128,6 +1129,8 @@ true `M_sec_kN` and `M_pri` (fixed `M_s` when there is no primary-mass slot).
 The model derives the same true masses in `M_sec_driven`, `a_driven`, and
 `K_driven` with inclination; it never substitutes `msini`. Without an
 inclination constraint, the existing RV mass-function convention is edge-on.
+The criterion applies equally to dark and luminous companions: companion light
+affects photocentre astrometry, while stability uses the sampled true masses.
 
 For inner body k, `M_in = M_pri + Σ(j≤k) M_j`. Kepler III gives `a_in` from
 `P_k, M_in` and the Jacobi `a_out` from `P_(k+1), M_in + M_(k+1)`, using the

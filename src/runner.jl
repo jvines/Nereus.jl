@@ -379,7 +379,7 @@ const _KNOWN_PARAMETRIZATIONS = (
     ew   = ("sesinw", "ew"),
     geom = ("b_rr", "b_r"),
 )
-const _KNOWN_STABILITY      = ("none", "amd", "gladman", "mardling_aarseth")
+const _KNOWN_STABILITY      = ("none", "amd", "gladman", "mardling_aarseth", "ma01")
 # Prior `type` names are checked with `is_prior_name`, against PRIOR_ALIASES
 # (src/priors.jl): "NormalPrior", "normal", "gaussian", "norm" are one prior.
 _unknown_prior_hint() =
@@ -1814,7 +1814,8 @@ const _TIME_ANCHOR = Dict("Tp" => :Tp, "Tc" => :Tc, "Mo" => :Mo, "phic" => :phic
 const _EW_PARAM   = Dict("sesinw" => :sesinw, "ew" => :ew)
 const _GEOM_PARAM = Dict("b_rr" => :b_rr, "b_r" => :b_r)
 const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman,
-                         "mardling_aarseth" => :mardling_aarseth)
+                         "mardling_aarseth" => :mardling_aarseth,
+                         "ma01" => :mardling_aarseth)
 const _PLANET_MODES = Dict(
     "RV_ONLY" => RV_ONLY, "PM_ONLY" => PM_ONLY,
     "RVPM" => RVPM, "RVAS" => RVAS, "AS_ONLY" => AS_ONLY, "RVPMAS" => RVPMAS,
