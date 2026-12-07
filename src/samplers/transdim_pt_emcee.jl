@@ -98,6 +98,7 @@ struct TransDimPTemceeResult
     # Period jumps: raw counts by (temperature, planet slot), including burn-in.
     period_jump_proposed::Matrix{Int}
     period_jump_accepted::Matrix{Int}
+    transdim_moves::Vector{TransDimMove}
 end
 
 # ------------------------------------------------------------------
@@ -781,6 +782,11 @@ selection on planet count.
   or to MoMS if there are none. The default is equal shares of `PriorBirth`
   and RV-only `InformedBirth`. If both informed types are configured, their
   informed share is split according to their relative weights.
+  `PosteriorInformedBirth(params, draws)` adds a fixed-k posterior Gaussian
+  mixture, available at all temperatures. When present, the Hastings ratio
+  evaluates the full configured proposal mixture in both directions.
+  Every attempt is returned in `transdim_moves`; `save_transdim_moves` writes
+  CSV and `transdim_bsm` estimates adjacent-model ln B with batch uncertainty.
 - `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
   informed share of `td.birth_weights` (the rest then goes to the config's
   other strategies, or to MoMS). `nothing` keeps the config's weights.
@@ -1041,14 +1047,14 @@ function _td_birth_mix(td, frac)
             "transdim_pt_emcee: birth weights must be finite and nonnegative"))
         if s isa Union{InformedBirth, JointInformedBirth}
             wi > 0 && (push!(informed, s); push!(iw, wi))
-        elseif s isa Union{PriorBirth, MoMSBirth}
+        elseif s isa Union{PriorBirth, MoMSBirth, PosteriorInformedBirth}
             if wi > 0
                 push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
             end
         else
             throw(ArgumentError("transdim_pt_emcee: birth strategy " *
                 "$(typeof(s)) is not supported (PriorBirth, MoMSBirth, " *
-                "InformedBirth, JointInformedBirth)"))
+                "InformedBirth, JointInformedBirth, PosteriorInformedBirth)"))
         end
     end
     winf = sum(iw; init = 0.0)
@@ -2397,6 +2403,13 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # Each (t, w) attempts one trans-dim move with probability
     # `td.transdim_fraction`. With `do_noise` active, half the moves
     # toggle a noise indicator; the rest do MoMS planet birth/death.
+    posterior_mix = any(s -> s isa PosteriorInformedBirth, blind_births)
+    move_logs = [TransDimMove[] for _ in 1:(n_temps*n_walkers_eff)]
+    if ck !== nothing && hasproperty(ck, :move_logs)
+        for j in eachindex(move_logs)
+            append!(move_logs[j],ck.move_logs[j])
+        end
+    end
     # Tempered M-H acceptance: β·Δlog_L + Δlog_π + log_q.
     function do_transdim_step!(step::Int)
         in_burnin = step <= n_burnin
@@ -2914,24 +2927,44 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 if do_birth && n_birth_tries > 1 && in_burnin && β > 0.3
                     best_α = -Inf; best_nt = nothing; best_lp = -Inf
                     best_ll = -Inf; best_k = 0
+                    trial_record(loga) = push!(move_logs[task_idx],
+                        TransDimMove(step,t,w,β,true,:birth_trial,n_active,n_active+1,
+                            isnan(loga) ? 0. : exp(min(0.,loga)),false,p_birth))
                     for _ in 1:n_birth_tries
                         cand, lqc = propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
-                        isfinite(lqc) || continue
+                        if !isfinite(lqc)
+                            trial_record(-Inf)
+                            continue
+                        end
                         kc = 0
                         for k in 1:max_k
                             if theta.td.planet_active[k] != cand.td.planet_active[k]
                                 kc = k; break
                             end
                         end
-                        kc == 0 && continue
+                        if kc == 0
+                            trial_record(-Inf)
+                            continue
+                        end
+                        if posterior_mix
+                            lqc=_posterior_mix_ratio(theta,cand,kc,true,
+                                blind_births,blind_w,informed_birth_fraction,informed_births,informed_w,
+                                strategy,data,trng,birth_proposals[task_idx],β)
+                        end
                         # the sort may have moved the newborn off the bit-flip slot
                         kc = _newborn_slot(theta, cand, kc)
                         offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0)
                         lpc = spike_slab_log_prior(cand, strategy, inclusion_prior)
-                        isfinite(lpc) || continue
+                        if !isfinite(lpc)
+                            trial_record(-Inf)
+                            continue
+                        end
                         lpc, llc = split_ref(lpc, cand, slot)
                         Threads.atomic_add!(n_evals_atomic, 1)
-                        isfinite(llc) || continue
+                        if !isfinite(llc)
+                            trial_record(-Inf)
+                            continue
+                        end
                         if td_debug
                             _td_debug!(true, step, t, planet_P(cand, kc), 4,
                                         llc - logL_arr[t, w])
@@ -2946,6 +2979,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                             end
                         end
                         αc = β * (llc - logL_arr[t, w]) + (lpc - logπ_arr[t, w]) + lqc
+                        trial_record(αc)
                         if αc > best_α
                             best_α = αc; best_nt = cand; best_lp = lpc
                             best_ll = llc; best_k = kc
@@ -2956,7 +2990,10 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     Threads.atomic_add!(propose_pb[t], 1)   # multi-try is birth-only
                     td_debug && _td_debug!(true, step, t, planet_P(best_nt, best_k), 3,
                                             best_ll - logL_arr[t, w])
-                    if log(rand(trng)) < best_α
+                    multi_accepted = log(rand(trng)) < best_α
+                    push!(move_logs[task_idx],_transdim_move(step,t,w,βs[t],true,true,
+                        n_active,max_k,best_α,multi_accepted))
+                    if multi_accepted
                         @inbounds for (j, idx) in enumerate(unfrozen_idx)
                             state[t, w, j] = best_nt.values[idx]
                         end
@@ -2977,10 +3014,20 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 # that birth's density at the killed values.
                 new_theta, log_q = if do_birth
                     propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
+                elseif posterior_mix
+                    # Every mixture component has the same uniform death
+                    # kernel. A selected component may have zero reverse q;
+                    # the marginal mixture can still have positive density.
+                    propose_planet_death(theta, trng; data)
                 else
                     propose_planet_death(theta, trng, chosen_strategy; proposal_kw...)
                 end
-                isfinite(log_q) || continue
+                record_move(loga, accepted) = push!(move_logs[task_idx],
+                    _transdim_move(step,t,w,βs[t],step<=b_end,do_birth,n_active,max_k,loga,accepted))
+                if !isfinite(log_q)
+                    record_move(-Inf,false)
+                    continue
+                end
 
                 # Identify touched planet slot. For births the insertion sort may
                 # have moved the newborn's params off the bit-flip slot; deaths
@@ -2993,6 +3040,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     end
                 end
                 k_touched == 0 && continue
+                if posterior_mix
+                    log_q = _posterior_mix_ratio(do_birth ? theta : new_theta,
+                        do_birth ? new_theta : theta,k_touched,do_birth,
+                        blind_births,blind_w,informed_birth_fraction,informed_births,informed_w,
+                        strategy,data,trng,birth_proposals[task_idx],βs[t])
+                end
                 do_birth && (k_touched = _newborn_slot(theta, new_theta, k_touched))
                 offset_shift && _td_shift_rv_offsets!(new_theta,
                     do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0)
@@ -3002,6 +3055,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 if !isfinite(new_log_pi)
                     Threads.atomic_add!(propose_td[k_touched], 1)
                     Threads.atomic_add!((do_birth ? propose_pb : propose_pd)[t], 1)
+                    record_move(-Inf,false)
                     continue
                 end
 
@@ -3009,12 +3063,17 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 Threads.atomic_add!(n_evals_atomic, 1)
                 Threads.atomic_add!(propose_td[k_touched], 1)
                 Threads.atomic_add!((do_birth ? propose_pb : propose_pd)[t], 1)
-                isfinite(new_log_L) || continue
+                if !isfinite(new_log_L)
+                    record_move(-Inf,false)
+                    continue
+                end
 
                 β = βs[t]
                 log_α = β * (new_log_L - logL_arr[t, w]) +
                         (new_log_pi - logπ_arr[t, w]) + log_q
-                if log(rand(trng)) < log_α
+                move_accepted = log(rand(trng)) < log_α
+                record_move(log_α,move_accepted)
+                if move_accepted
                     # Accept — copy new_theta into walker storage
                     @inbounds for (j, idx) in enumerate(unfrozen_idx)
                         state[t, w, j] = new_theta.values[idx]
@@ -3576,7 +3635,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 evidence = evidence_acc, windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
-                birth_proposals,
+                birth_proposals, move_logs,
                 evidence_blocks = ev_blocks,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold;
@@ -3766,6 +3825,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
         copy(pj_proposed), copy(pj_accepted),
+        _finish_transdim_moves(move_logs,n_done,n_burnin_used),
     )
 end
 

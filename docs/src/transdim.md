@@ -736,3 +736,87 @@ find weak / arbitrary-period planets, and thread with
 `threadid()` under `@threads :static`). For the production
 noise-model-selection recipe see the HD 18599 worked example in
 [Worked examples](examples.md).
+
+## Fixed-k posterior pseudo-priors
+
+`PosteriorInformedBirth` is an opt-in independence birth proposal for
+`transdim_pt_emcee`, following the pseudo-prior idea of Carlin & Chib (1995).
+Use a separate fixed-k posterior to train the proposal before the run:
+
+```julia
+proposal = PosteriorInformedBirth(params,
+    Dict(2 => "fixed_two_planets/chains.nc");
+    mapping = Dict("P_k2" => "P_k2", "K_k2" => "K_k2"),
+    max_components = 4, inflate = 1.15, tail_weight = 0.05, tail_scale = 3.0)
+td = TransDimConfig(max_kplanet = 2,
+    birth_strategies = [PriorBirth(), proposal], birth_weights = [0.1, 0.9])
+result = sample_transdim_pt_emcee(target, data; td)
+```
+
+The map runs from destination slot names to fixed-k draw column names; omitted
+entries use the same name. Supply every **unfrozen** parameter in each fitted
+slot in the trans-dimensional model's internal parameterization (for example
+`Tp_k2`, or `Mo_k2`, and `sesinw_k2`/`secosw_k2` when sampled). Physical derived
+columns are not converted into different parameterizations. Fixed parameters
+need no draw column. Sources may also be Julia `Chains`, dictionaries of draw
+columns, JSON draw columns (optionally inside `{"draws": ...}`), or a headered
+CSV. Summary medians/quantiles alone cannot define a posterior proposal.
+
+The fit uses full-covariance Gaussian mixtures in the sampler's unconstrained
+coordinates, chooses component count by BIC (default cap 4; Julia cap up to 16),
+inflates covariance by `inflate^2`, and adds broad Gaussian components with
+`tail_weight` and `tail_scale`. Training is deterministic, subsamples at most
+5,000 draws, and never consumes the run's RNG or adapts during sampling.
+Interchangeable slots pool supplied draws and share one fit so period sorting
+preserves detailed balance. Groups with no supplied draws use their priors.
+
+Finite bounds use the sampler's logit/log-logit map, lower bounds its log map;
+the exact inverse Jacobian converts q back to slot coordinates. Circular
+coordinates use identity charts and the full periodized multivariate Gaussian
+(sum of images to Float64 precision). Thus q is normalized on the product of
+slot prior supports without an estimated truncation constant. Model restrictions
+such as `e < 1`, stability and ordering remain ordinary MH rejection gates;
+there is no redraw conditioned on passing them. Out-of-support floating-point
+endpoint draws are also rejected. The sampler evaluates the **full configured
+mixture density** in the birth and paired death Hastings ratios whenever this
+strategy is selected, retaining the existing RV-offset compensation. The
+posterior proposal is available at every temperature; the existing LS/BLS
+strategies retain their `beta > 0.3` gate. An explicit
+`informed_birth_fraction` still overrides the LS/BLS share only.
+
+## Acceptance-probability Bayes factors
+
+Every `transdim_pt_emcee` result includes `result.transdim_moves`; jobs write
+these attempts to `transdim_moves.csv` beside `chains.nc`. The CSV contains
+step, temperature, walker, beta, burn-in flag, move, count before, **proposed**
+count after, `min(1, alpha)`, accepted flag and direction-selection probability.
+Rejected attempts have a proposed count after, even though the walker stayed
+put. Invalid proposals have acceptance probability zero. Burn-in initialization
+moves are flagged and excluded from evidence estimates; `birth_trial` rows
+record each multi-try candidate before the final selected `birth` decision. Checkpoints preserve
+the log when a run resumes.
+
+```julia
+save_transdim_moves("out/transdim_moves.csv", result.transdim_moves)
+# The prior convention must match the fixed-k evidences being compared:
+pk = transdim_k_prior(2; inclusion_prior = 0.5, slab_fraction = 1.0)
+bsm = transdim_bsm("out/transdim_moves.csv", 1; prior_odds = pk[3]/pk[2])
+println((bsm.lnB, bsm.se)) # ln B(2:1), temporal-batch Monte Carlo SE
+```
+
+`transdim_bsm` implements the acceptance-probability estimator of
+[Bartolucci, Scaccia & Mira (2006)](https://doi.org/10.1093/biomet/93.1.41).
+It averages edge acceptance probabilities, padded with zeros for other
+birth/death directions, over **all** planet proposals from each source k.
+This includes the boundary direction-selection factors automatically. It
+uses only retained proposals at beta 1 and subtracts `log(prior_odds)`.
+Pass the actual prior odds, including group ordering/slab masses under the
+chosen evidence convention; a specific fixed-base edge can have different
+odds from a marginal all-configurations count prior. For another temperature,
+the helper still requires beta exactly 1.
+
+The error uses temporal batches across all walkers together, including their
+covariance (`nbatches=20`). Check error stability with longer batches than the
+mixing time. Missing source counts or zero flux return `NaN` with infinite
+error. As with occupancy, conditional-posterior tails must actually be sampled:
+BSM does not turn a frozen or nonstationary run into an evidence measurement.

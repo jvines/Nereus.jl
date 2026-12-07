@@ -5,6 +5,16 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Fixed-k posterior pseudo-priors for trans-dimensional births.** Add
+  `PosteriorInformedBirth`, a frozen BIC-selected Gaussian mixture in internal
+  unconstrained coordinates with broadened tails, analytic Jacobians and
+  wrapped-angle densities. Job configuration accepts fixed-k draw files and
+  parameter mappings; birth/death Hastings ratios score the full configured
+  mixture and retain RV-offset compensation. Existing strategy defaults keep
+  their RNG sequence. All `transdim_pt_emcee` runs record move acceptance
+  probabilities, including rejected attempts, with CSV job output and a BSM
+  adjacent-model ln Bayes factor helper with temporal-batch uncertainty.
+
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

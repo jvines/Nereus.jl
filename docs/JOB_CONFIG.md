@@ -507,6 +507,11 @@ rather than a single number trusted.
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
     "birth_strategies": ["PriorBirth", "InformedBirth"],
     "birth_weights":    [0.5, 0.5],        // must match birth_strategies length; sum to 1
+    // Optional fixed-k posterior strategy (explicitly include it in birth_strategies):
+    // "birth_strategies": ["PriorBirth", "PosteriorInformedBirth"],
+    // "birth_weights": [0.1, 0.9],
+    // "birth_posterior": {"2": "fixed_k2/chains.nc"},
+    // "birth_posterior_mapping": {"P_k2": "P_k2", "K_k2": "K_k2", "Tp_k2": "Tp_k2"},
     "transdim_fraction": 0.3,              // fraction of steps that jump dimension (default 0.3)
     "planets": true,                       // toggle planet-count dimension (default true)
     "noise":   false,                      // toggle noise-model dimension (default false)
@@ -1749,3 +1754,26 @@ block:
 - **Auto-fetch** — HIP IAD bundles and GOST scan plans are fetched on demand
   from `hip_id` / `ra_deg,dec_deg`.
 ```
+
+### Posterior-informed trans-dimensional births
+
+For `transdim_pt_emcee`, select `PosteriorInformedBirth` in
+`transdim.birth_strategies` with matching `birth_weights`, and supply
+`transdim.birth_posterior = {"<slot>": "<path>"}`. Paths are resolved from the
+job's working directory, like other file paths. Each file must contain actual
+fixed-k posterior draws: Nereus `chains.nc`, headered CSV draw columns, or
+JSON columns (optionally under `draws`). Summary quantiles are insufficient.
+`transdim.birth_posterior_mapping` maps destination parameter names to source
+draw column names; names not mapped are used unchanged. Every unfrozen parameter
+in each supplied slot is required, in the sampler's internal parameterization.
+Identical-prior slots share pooled fits; unconfigured groups use prior draws.
+The deterministic fit uses BIC with at most four fitted Gaussian components plus their broad tail
+components, covariance
+inflation 1.15 and a 5% broad tail mixture. Julia constructors expose fit tuning.
+
+All `transdim_pt_emcee` jobs write `transdim_moves.csv` alongside `chains.nc`,
+including acceptance probabilities and rejected attempts. Use
+`transdim_bsm(path, k; prior_odds=P_kplus1/P_k)` for a retained cold-chain
+acceptance-probability ln Bayes factor and temporal-batch standard error. See
+[trans-dimensional sampling](src/transdim.md) for the prior convention,
+complete log schema and limitations for rare counts/tails.

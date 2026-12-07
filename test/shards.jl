@@ -35,6 +35,8 @@ end
 _in_tier(name) = !(_FAST_TIER && name in SLOW_UNITS)
 
 const TEST_UNITS = [
+    (name = "test_posterior_birth_balance.jl", seconds = 190, files = ["test_posterior_birth_balance.jl"]),
+    (name = "test_posterior_informed_birth.jl", seconds = 120, files = ["test_posterior_informed_birth.jl"]),
     (name = "test_halfcauchy.jl", seconds = 3, files = ["test_halfcauchy.jl"]),
     (name = "inline: foundation + trans-dim state/config/likelihood", seconds = 141, files = String[]),
     (name = "inline: photometry detrending", seconds = 159, files = String[]),

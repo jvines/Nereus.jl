@@ -140,6 +140,9 @@ function run_job(cfg::AbstractDict)
         chains isa MCMCChains.Chains &&
             recenter_circular!(chains, params; transforms = (target.transform,))
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
+        if hasproperty(result,:transdim_moves)
+            save_transdim_moves(joinpath(out_dir,"transdim_moves.csv"),result.transdim_moves)
+        end
 
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
@@ -405,7 +408,7 @@ const _KNOWN_SAMPLERS       = Tuple(sort!(collect(setdiff(keys(ENGINES), _RUNNER
 const _SAMPLERS_REQUIRE_TD  = Set(("transdim_pt_emcee", "rjmcmc", "moms",
                                     "daedalus"))
 const _KNOWN_BIRTH_STRATEGIES = ("PriorBirth", "InformedBirth",
-                                  "JointInformedBirth", "DonorBirth",
+                                  "JointInformedBirth", "PosteriorInformedBirth", "DonorBirth",
                                   "MoMSBirth")
 # Plot names that no longer exist, with what replaces them: a config asking for
 # one fails validation with this message rather than as an unknown name.
@@ -2344,7 +2347,8 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
     nm_cfg = _get(cfg, :noise_models; default = nothing)
     td = (td_block === nothing || td_off) ? nothing :
          _build_transdim(td_block; menu = menu, noise_models = nm_run,
-                         noise_models_cfg = nm_cfg)
+                         noise_models_cfg = nm_cfg,
+                         params = name == "transdim_pt_emcee" ? without_density_reparam(target).params : target.params)
     # Naming the trans-dim sampler is trans-dim mode: max_kplanet is the model's,
     # unless `"transdim": false` contradicts it.
     if name in _SAMPLERS_REQUIRE_TD && td === nothing
@@ -2673,7 +2677,7 @@ The sampler's `informed_birth_fraction` kwarg overrides the informed share.
 to preserve the weighted RV means during planet births and deaths.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
-                         noise_models_cfg = nothing)
+                         noise_models_cfg = nothing, params = nothing)
     _transdim_offset_shift(td_cfg)
     informed_weight = _has(td_cfg, :informed_weight) ?
         _get(td_cfg, :informed_weight) : 0.5
@@ -2682,7 +2686,19 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
     explicit_births = _has(td_cfg, :birth_strategies)
     bstr = String.(_get(td_cfg, :birth_strategies;
                        default = ["PriorBirth", "InformedBirth"]))
-    strategies = [_BIRTH_TYPES[s]() for s in bstr]
+    strategies = BirthStrategy[]
+    for s in bstr
+        if s == "PosteriorInformedBirth"
+            params === nothing && throw(ArgumentError("birth posterior fitting requires params"))
+            sources = _get(td_cfg,:birth_posterior;default=nothing)
+            sources === nothing && throw(ArgumentError("PosteriorInformedBirth requires transdim.birth_posterior"))
+            mapping = Dict(String(k)=>String(v) for (k,v) in pairs(
+                _get(td_cfg,:birth_posterior_mapping;default=Dict())))
+            push!(strategies,PosteriorInformedBirth(params,Dict(pairs(sources));mapping))
+        else
+            push!(strategies,_BIRTH_TYPES[s]())
+        end
+    end
     weights = explicit_births ?
         Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies)))) :
         Float64[1 - informed_weight, informed_weight]

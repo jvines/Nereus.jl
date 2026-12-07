@@ -20,6 +20,7 @@ include(joinpath(@__DIR__, "fixtures", "easy_rv_target.jl"))
             "sampler" => Dict("name" => "transdim_pt_emcee",
                               "kwargs" => Dict("show_progress" => false))))
         s = Nereus.run_job(tcfg)
+        @test isfile(joinpath(tcfg["output_dir"], "transdim_moves.csv"))
         ch, _ = Nereus.load_chains(joinpath(tcfg["output_dir"], "chains.nc"))
         np = vec(Array(ch[:n_planets]))
         @test mean(np .== 1) > 0.95
