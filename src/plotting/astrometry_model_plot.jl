@@ -274,9 +274,7 @@ function _am_sky_axis(pos; kw...)
     return ax
 end
 
-_am_legend!(pos, ax; kw...) =
-    Legend(pos, ax; framevisible = false, labelsize = 16, orientation = :horizontal,
-           tellheight = true, tellwidth = false, kw...)
+_am_legend!(ax; kw...) = _inside_legend!(ax; labelsize = 13, kw...)
 
 """
 Draw a sky panel into `ax`: the orbit, and for each instrument in `insts` its
@@ -506,14 +504,14 @@ function plot_astrometry_model(chains, params, data;
                 ax = _am_sky_axis(fig[1, 1])
                 _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                               linewidth = wide_lw)
-                _am_legend!(fig[2, 1], ax; nbanks = 2)
+                _am_legend!(ax; nbanks = 2)
                 save_fig(fig, "_sky")
             end
             if S.zoom != 0
                 fig = Figure(; size = (1000, 1100))
                 ax = _am_sky_axis(fig[1, 1])
                 _am_draw_sky!(ax, S, [S.zoom]; frame = frame_zoom)
-                _am_legend!(fig[2, 1], ax; nbanks = 2)
+                _am_legend!(ax; nbanks = 2)
                 save_fig(fig, "_sky_" * _mission_slug(S.names[S.zoom]))
             end
             for m in insts
@@ -528,18 +526,18 @@ function plot_astrometry_model(chains, params, data;
         tag(extra = "") = "(" * string(popfirst!(letters)) * ")" *
                           (isempty(extra) ? "" : " " * extra)
         fig = Figure(; size = something(figsize, S.zoom == 0 ? (1000, 1350) : (1650, 1080)))
-        # Row 1 is the legend, row 2 the panels.
-        ax_a = _am_sky_axis(fig[2, 1])
+        # The legend shares the sky panel; all layout rows contain data.
+        ax_a = _am_sky_axis(fig[1, 1])
         _am_draw_sky!(ax_a, S, insts; frame = frame_all, box = frame_zoom,
                       tag = tag(), linewidth = wide_lw)
         if S.zoom == 0
             # One mission: its O−C under the orbit.
-            _am_draw_oc!(oc_axis(fig[3, 1]), S, 1; tag = tag(S.names[1]))
-            rowsize!(fig.layout, 3, Makie.Relative(0.24))
-            _am_legend!(fig[1, 1], ax_a)
+            _am_draw_oc!(oc_axis(fig[2, 1]), S, 1; tag = tag(S.names[1]))
+            rowsize!(fig.layout, 2, Makie.Relative(0.24))
+            _am_legend!(ax_a)
         else
             # Left: the wide view, square. Right: the zoom over the O−C panels.
-            gr = fig[2, 2] = GridLayout()
+            gr = fig[1, 2] = GridLayout()
             ax_b = _am_sky_axis(gr[1, 1]; yaxisposition = :right)
             _am_draw_sky!(ax_b, S, [S.zoom]; frame = frame_zoom,
                           tag = tag(S.names[S.zoom]))
@@ -548,8 +546,8 @@ function plot_astrometry_model(chains, params, data;
                 _am_draw_oc!(oc_axis(gr[1 + i, 1]; yaxisposition = :right), S, m;
                              tag = tag(S.names[m]))
             end
-            colsize!(fig.layout, 1, Makie.Aspect(2, 1.0))
-            _am_legend!(fig[1, 1:2], ax_a)
+            colsize!(fig.layout, 1, Makie.Aspect(1, 1.0))
+            _am_legend!(ax_a)
         end
         save_fig(fig, "")
         fig
@@ -635,7 +633,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         ax = _am_sky_axis(fig[2, 1])
         _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                       linewidth = _am_wide_linewidth(S))
-        leg = _am_legend!(fig[3, 1], ax; nbanks = 2)
+        _am_legend!(ax; nbanks = 2)
         rowsize!(fig.layout, 1, Makie.Relative(0.40))
         save_fig(fig, "")
         if S.zoom != 0 && base !== nothing
@@ -648,7 +646,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                               bin, gaia_rv_alpha, _into = (fz, fz[1, 1]))
             axz = _am_sky_axis(fz[2, 1])
             _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
-            _am_legend!(fz[3, 1], axz; nbanks = 2)
+            _am_legend!(axz; nbanks = 2)
             rowsize!(fz.layout, 1, Makie.Relative(0.40))
             save_fig(fz, "_" * _mission_slug(S.names[S.zoom]))
         end
@@ -733,21 +731,21 @@ function plot_epoch_astrometry_orbit(chains, params, data;
         # Room on the right for the last phase tick label, which sits on the edge.
         fig = Figure(; size = something(figsize, (1000, 1130 + strip_h * S.n_inst)),
                      figure_padding = (10, 30, 10, 10))
-        # Row 1 is the legend, row 2 the sky panel, then one strip per mission.
-        ax = _am_sky_axis(fig[2, 1])
+        # The sky panel contains its legend, followed by one strip per mission.
+        ax = _am_sky_axis(fig[1, 1])
         _am_draw_sky!(ax, S, insts; frame = _am_wide_frame(S, orbit_frame),
                       linewidth = _am_wide_linewidth(S))
         for (i, m) in enumerate(insts)
             last = i == length(insts)
-            ax_r = Axis(fig[2 + i, 1]; xlabel = "Orbital phase", ylabel = _am_oc_label("mas"),
+            ax_r = Axis(fig[1 + i, 1]; xlabel = "Orbital phase", ylabel = _am_oc_label("mas"),
                         xlabelvisible = last, xticklabelsvisible = last)
             _am_draw_oc!(ax_r, S, m; x = :phase, tag = S.names[m])
-            rowsize!(fig.layout, 2 + i, strip_h - (last ? 0 : 50))
+            rowsize!(fig.layout, 1 + i, strip_h - (last ? 0 : 50))
         end
-        _am_legend!(fig[1, 1], ax)
+        _am_legend!(ax)
         # The sky frame is square: give it a square cell, and let the figure
         # take the height that leaves, rather than float the panel in slack.
-        rowsize!(fig.layout, 2, Makie.Aspect(1, 1.0))
+        rowsize!(fig.layout, 1, Makie.Aspect(1, 1.0))
         figsize === nothing && resize_to_layout!(fig)
 
         if output !== nothing

@@ -2,43 +2,142 @@ using Test, Nereus, MCMCChains
 using Nereus: plot_transdim_occupancy
 using CairoMakie: Axis, Colorbar, BarPlot, Heatmap, Scatter, LineSegments
 
-@testset "sparse detection bins use a labelled shape in the limit colour" begin
-    counts = [49, 50, 0, 20]
-    res = DetectionLimitResult([2., 20., 200., 2000.], [1., 10., 100., 1000., 10000.],
-        [5., 10., NaN, 20.], counts, 0.95, 1, 1., 10000.,
-        [1., 2., NaN, 4.], [2., 4., NaN, 8.], [50, 49, 0, 20],
-        Float64[], Float64[], 10)
-    for quantity in (:K, :mass)
-        fig = plot_detection_limits(res; quantity, color = :orange)
-        ax = only(c for c in fig.content if c isa Axis)
-        cross = Nereus.Makie.to_spritemarker(:xcross)
-        markers = [p for p in ax.scene.plots if p isa Scatter && p.marker[] == cross]
-        @test length(markers) == 1
-        if length(markers) == 1
-            sparse = only(markers)
-            main = only(p for p in ax.scene.plots if quantity === :K ?
-                        (p isa Scatter && p.marker[] != cross) :
-                        (p isa Nereus.Makie.Lines && p.label[] == "99.7% upper limit"))
-            @test sparse.color[] == main.color[]
-            @test haskey(sparse, :label)
-            if haskey(sparse, :label)
-                @test sparse.label[] == "< 50 posterior samples in bin"
-            end
-            expected = quantity === :K ? [1, 4] : [2, 4]
-            @test first.(sparse[1][]) ≈ res.P_centers[expected]
-            legends = [c for c in fig.content if c isa Nereus.Makie.Legend]
-            @test length(legends) == 1
-            if length(legends) == 1
-                entry = only(e for (_, entries) in only(legends).entrygroups[] for e in entries
-                             if e.attributes[:label][] == sparse.label[])
-                @test only(entry.elements).attributes[:markercolor][] == main.color[]
-                @test only(entry.elements).attributes[:marker][] == sparse.marker[]
-            end
-        end
+# Preserve superscript structure when inspecting the labels handed to Makie.
+_tick_label_text(label::AbstractString) = String(label)
+function _tick_label_text(label::Nereus.Makie.RichText)
+    text = join(_tick_label_text.(label.children))
+    return label.type === :sup ? "^{" * text * "}" : text
+end
+
+function _test_log_tick_labels(tickspec)
+    for (lo, hi, expected_values, expected_labels) in (
+        (5., 2e6, [10., 1000., 100000.], ["10^{1}", "10^{3}", "10^{5}"]),
+        (4., 40., [5., 10., 20.], ["5", "10", "20"]),
+        (15., 45., [20., 30., 40.], ["20", "30", "40"]),
+        (1e8, 3e8, [1e8, 2e8, 3e8], ["10^{8}", "2.0×10⁸", "3.0×10⁸"]),
+        (0.01, 100., [0.01, 0.1, 1., 10., 100.],
+         ["10^{−2}", "10^{−1}", "10^{0}", "10^{1}", "10^{2}"]),
+        (0.8, 3.2, [1., 2., 3.], ["1", "2", "3"]))
+        values, labels = Nereus.Makie.get_ticks(tickspec, log10,
+            Nereus.Makie.automatic, lo, hi)
+        @test values ≈ expected_values
+        @test _tick_label_text.(labels) == expected_labels
     end
 end
 
-@testset "log axes label at least three in-range values" begin
+@testset "shared log tick labels preserve powers and readable numbers" begin
+    _test_log_tick_labels(Nereus._log_ticks)
+end
+
+@testset "period ticks use powers alone while narrow y ranges stay readable" begin
+    for (lo, hi, expected, labels) in (
+        (1., 100., [1., 10., 100.], ["10^{0}", "10^{1}", "10^{2}"]),
+        (0.01, 1., [0.01, 0.1, 1.], ["10^{−2}", "10^{−1}", "10^{0}"]),
+        (4., 40., [10.], ["10^{1}"]))
+        values, texts = Nereus.Makie.get_ticks(Nereus._period_ticks, log10,
+            Nereus.Makie.automatic, lo, hi)
+        @test values ≈ expected
+        @test _tick_label_text.(texts) == labels
+    end
+    # A zoom containing no decade retains useful ticks rather than going blank.
+    @test first(Nereus._period_ticks(15., 45.)) == [20., 30., 40.]
+end
+
+# Check the actual laid-out legend rectangle, not just an alignment attribute.
+function _test_legend_inside(fig, ax)
+    Nereus.Makie.update_state_before_display!(fig)
+    legend = only(c for c in fig.content if c isa Nereus.Makie.Legend)
+    box = legend.layoutobservables.computedbbox[]
+    area = ax.scene.viewport[]
+    @test all(box.origin .>= area.origin)
+    @test all(box.origin .+ box.widths .<= area.origin .+ area.widths)
+    return legend
+end
+
+@testset "inside legends choose the empty corner in displayed coordinates" begin
+    for logarithmic in (false, true), reversed in (false, true)
+        fig = Nereus.Figure()
+        scale = logarithmic ? log10 : identity
+        ax = Axis(fig[1, 1]; xscale = scale, yscale = scale, xreversed = reversed)
+        xs, ys = logarithmic ? ([1., 1., 100.], [1., 100., 1.]) :
+                              ([0., 0., 1.], [0., 1., 0.])
+        Nereus.scatter!(ax, xs, ys; label = "Observations")
+        legend = Nereus._inside_legend!(ax; labelsize = 13)
+        @test legend.halign[] == (reversed ? :left : :right)
+        @test legend.valign[] == :top
+        _test_legend_inside(fig, ax)
+    end
+end
+
+@testset "detection limits share bin steps, upper shading and one inside legend" begin
+    # A non-default credible level must survive in both the curve and fill labels.
+    counts = [49, 50, 0, 20]
+    res = DetectionLimitResult([2., 20., 200., 2000.], [1., 10., 100., 1000., 10000.],
+        [5., 10., NaN, 20.], counts, 0.9, 1, 1., 10000.,
+        [1., 2., NaN, 4.], [2., 4., NaN, 8.], [50, 49, 0, 20],
+        Float64[], Float64[], 10)
+    for quantity in (:K, :mass), threshold in (50, 30)
+        # The 50 case checks the default, the 30 case checks the keyword.
+        kw = threshold == 50 ? (;) : (; sparse_threshold = threshold)
+        fig = plot_detection_limits(res; quantity, kw...)
+        ax = only(c for c in fig.content if c isa Axis)
+        @test !any(p -> p isa Scatter, ax.scene.plots)
+        legend = _test_legend_inside(fig, ax)
+        entries = [e for (_, group) in legend.entrygroups[] for e in group]
+        labels = [e.attributes[:label][] for e in entries]
+        credible = quantity === :K ? "90" : "99.7"
+        @test "Excluded ($credible% credible)" in labels
+        @test "$credible% upper limit" in labels
+        sparse_label = "limit from < $threshold posterior draws"
+        @test sparse_label in labels
+        sparse_entry = only(e for e in entries if e.attributes[:label][] == sparse_label)
+        @test only(sparse_entry.elements) isa Nereus.Makie.LineElement
+        @test only(sparse_entry.elements).attributes[:linestyle][] == :dash
+        @test only(sparse_entry.elements).attributes[:linecolor][] ==
+              last(Nereus.cool_pastel(4; strength = 0.15))
+        limits = quantity === :K ? res.K_limit : res.M_limit_997
+        occupancy = quantity === :K ? res.n_in_bin : res.n_mass_in_bin
+        # Every bin is exactly one horizontal edge-to-edge segment, with gaps
+        # retained and no connecting line across the missing bin.
+        curves = [p for p in ax.scene.plots if p isa Nereus.Makie.Lines &&
+                  p.color[] == last(Nereus.cool_pastel(4; strength = 0.15))]
+        @test !isempty(curves)
+        segments = [(p, xy[j], xy[j+1]) for p in curves for xy in (p[1][],)
+                    for j in 1:3:length(xy) if isfinite(xy[j][2])]
+        @test length(segments) == 3
+        for i in (1, 2, 4)
+            p, left, right = only(t for t in segments if t[2][1] == res.P_edges[i])
+            @test [left[1], right[1]] == res.P_edges[i:i+1]
+            @test [left[2], right[2]] == fill(limits[i], 2)
+            style = occupancy[i] < threshold ? :dash : :solid
+            @test p.linestyle[] == Nereus.Makie.to_linestyle(style)
+        end
+        band = only(p for p in ax.scene.plots if p isa Nereus.Makie.Band)
+        lower, upper = band[1][], band[2][]
+        top = ax.limits[][2][2]
+        for i in (1, 2, 4), j in (3i-2, 3i-1)
+            @test lower[j][2] == limits[i]
+            @test upper[j][2] == top
+            @test upper[j][2] > lower[j][2]
+        end
+        @test all(q -> isnan(q[2]), lower[4*3-5:4*3-3])
+        values, ticklabels = Nereus.Makie.get_ticks(ax.xticks[], log10,
+            Nereus.Makie.automatic, 1., 10000.)
+        @test values == [1., 10., 100., 1000., 10000.]
+        @test _tick_label_text.(ticklabels) == ["10^{0}", "10^{1}", "10^{2}", "10^{3}", "10^{4}"]
+        @test !any(occursin("×"), _tick_label_text.(ticklabels))
+    end
+    # No sparse key when all occupied bins reach the threshold; shade=false
+    # omits only the excluded-region key and polygon.
+    fig = plot_detection_limits(res; sparse_threshold = 20, shade = false)
+    ax = only(c for c in fig.content if c isa Axis)
+    legend = _test_legend_inside(fig, ax)
+    @test !any(p -> p isa Nereus.Makie.Band, ax.scene.plots)
+    @test [e.attributes[:label][] for (_, group) in legend.entrygroups[] for e in group] ==
+          ["90% upper limit"]
+end
+
+@testset "detection-limit y axes retain at least three readable values" begin
     res = DetectionLimitResult([2., 20.], [1., 10., 100.], [5., 10.],
         [50, 50], 0.95, 1, 1., 100., [1., 2.], [2., 4.], [50, 50],
         Float64[], Float64[], 10)
@@ -46,7 +145,8 @@ end
         fig = plot_detection_limits(res; quantity, K_min = lo, K_max = hi,
                                     M_min = lo, M_max = hi)
         ax = only(c for c in fig.content if c isa Axis)
-        for tickspec in (ax.xticks[], ax.yticks[])
+        for tickspec in (ax.yticks[],)
+            _test_log_tick_labels(tickspec)
             values, labels = Nereus.Makie.get_ticks(tickspec, log10,
                 Nereus.Makie.automatic, lo, hi)
             @test length(values) >= 3
@@ -64,9 +164,9 @@ end
 end
 
 @testset "log tick density follows the visible span" begin
-    @test Nereus._log_ticks(0.8, 3.2) == [1., 2., 3.]
-    @test Nereus._log_ticks(3.5, 8.5) == [4., 5., 6., 7., 8.]
-    wide = Nereus._log_ticks(1e-8, 1e8)
+    @test first(Nereus._log_ticks(0.8, 3.2)) == [1., 2., 3.]
+    @test first(Nereus._log_ticks(3.5, 8.5)) == [4., 5., 6., 7., 8.]
+    wide, _ = Nereus._log_ticks(1e-8, 1e8)
     @test 3 <= length(wide) <= 6
     @test all(isinteger, log10.(wide))
     @test all(v -> 1e-8 <= v <= 1e8, wide)
@@ -80,6 +180,7 @@ end
         fig = plot_detectability(res)
         ax = only(c for c in fig.content if c isa Axis)
         for tickspec in (ax.xticks[], ax.yticks[])
+            _test_log_tick_labels(tickspec)
             values, labels = Nereus.Makie.get_ticks(tickspec, log10,
                 Nereus.Makie.automatic, 4., 40.)
             @test values == [5., 10., 20.]
@@ -130,6 +231,7 @@ end
     for ax in (c for c in rates.content if c isa Axis)
         for (scale, tickspec) in ((ax.xscale[], ax.xticks[]), (ax.yscale[], ax.yticks[]))
             scale === log10 || continue
+            _test_log_tick_labels(tickspec)
             values, labels = Nereus.Makie.get_ticks(tickspec, log10,
                 Nereus.Makie.automatic, 4., 40.)
             @test values == [5., 10., 20.]

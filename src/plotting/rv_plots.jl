@@ -272,13 +272,7 @@ function plot_rv_timeseries(chains, params, data;
                  linestyle=:dash, linewidth=MODEL_LW)
 
         ax_r.xlabel = "Time (BJD - $(round(Int, tmin)))"
-        # Legend below the panels — never overlaps the data, regardless
-        # of orbit phase coverage or scatter range.
-        Legend(ga[3, 1], ax;
-                framevisible=false, labelsize=16,
-                orientation=:horizontal,
-                tellheight=true, tellwidth=false,
-                nbanks=2)
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
 
         # Y-frame from the data: the points of the instruments that set the
         # limits (not the Gaia RVS epoch RVs by default) with their error bars,
@@ -475,8 +469,7 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
         end
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line, linestyle=:dash, linewidth=MODEL_LW)
         ax_r.xlabel = "Time (BJD - $(round(Int, tmin)))"
-        Legend(ga[3, 1], ax; framevisible=false, labelsize=16, orientation=:horizontal,
-               tellheight=true, tellwidth=false, nbanks=2)
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if robust_ylim
             _tight_ylims_rv!(ax, ax_r, data.rv .- g_at, residuals;
                              errs = data.rv_err, extra = vcat(curve_pri, curve_sec))
@@ -549,8 +542,7 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
                      strokewidth=1.5, strokecolor=:black)
         end
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line, linestyle=:dash, linewidth=MODEL_LW)
-        Legend(ga[3, 1], ax; framevisible=false, labelsize=16, orientation=:horizontal,
-               tellheight=true, tellwidth=false, nbanks=2)
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
         if robust_ylim
             _tight_ylims_rv!(ax, ax_r, rv_folded, residuals;
                              errs = data.rv_err, extra = vcat(curve_pri, curve_sec))

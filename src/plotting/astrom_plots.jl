@@ -528,19 +528,13 @@ function plot_orbit_skyplane(chains, params, data;
                   strokecolor = :black,
                   label = reflex ? "Barycentre" : "Host star")
 
-        # Legend below the axis to keep the orbit/markers unobscured
-        # regardless of orientation.
-        Legend(ga[2, 1], ax;
-                framevisible = false, labelsize = 14,
-                orientation = :horizontal,
-                tellheight = true, tellwidth = false,
-                nbanks = 2)
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
 
         # The sky-plane axis uses DataAspect() (equal RA/Dec so the orbit is
         # geometrically true); on a wide-short orbit a square frame then wastes
         # vertical space and stretches the colorbar. Size the figure to the
         # orbit's own aspect so the panel fills the frame. Colorbar (~190 px) and
-        # the bottom legend (~150 px) add fixed margins.
+        # the axis decorations add fixed margins.
         if orbit_xspan > 0 && orbit_yspan > 0
             pw = 720.0
             ph = clamp(pw * orbit_yspan / orbit_xspan, 200.0, 720.0)

@@ -3,32 +3,72 @@
 using CairoMakie
 using Printf: @sprintf
 
-# Shape alone flags marginal occupancy, with a legend that uses the same
-# threshold as the mask. Counts and colours come from the displayed quantity.
-function _mark_sparse_limit_bins!(ax, periods, limits, counts; color, threshold = 50)
-    sparse = (counts .< threshold) .& isfinite.(limits) .& (limits .> 0)
-    any(sparse) || return nothing
-    return scatter!(ax, periods[sparse], limits[sparse];
-        color, marker = :xcross, markersize = 10, strokewidth = 0,
-        label = "< $threshold posterior samples in bin")
+# A conditional quantile applies throughout its period bin. Both edges and
+# a NaN separator preserve isolated bins and leave unsampled periods empty.
+function _limit_steps(edges, limits, mask)
+    periods, curve = Float64[], Float64[]
+    for i in eachindex(limits)
+        append!(periods, (edges[i], edges[i+1], NaN))
+        value = mask[i] ? limits[i] : NaN
+        append!(curve, (value, value, NaN))
+    end
+    return periods, curve
+end
+
+# Shared by K and mass: identical bin geometry, excluded side and sparse style.
+# Legend proxies keep a single curve key even when occupancy splits the line.
+function _draw_limit_steps!(ax, edges, limits, counts; color, label,
+                             sparse_threshold, linewidth = 2.5,
+                             linestyle = :solid, shade = false, top = nothing,
+                             excluded_label = nothing)
+    valid = isfinite.(limits) .& (limits .> 0)
+    sparse = valid .& (counts .< sparse_threshold)
+    periods, curve = _limit_steps(edges, limits, valid)
+    elements, labels = Any[], String[]
+    if shade && any(valid)
+        area = band!(ax, periods, curve, fill(top, length(curve));
+                     color = (color, 0.12), label = excluded_label)
+        push!(elements, area); push!(labels, excluded_label)
+    end
+    # Already dashed curves (the mass 95% limit) need no occupancy split.
+    masks = linestyle === :dash || !any(sparse) || all(sparse[valid]) ?
+            (valid,) : (valid .& .!sparse, sparse)
+    for (j, mask) in enumerate(masks)
+        x, y = _limit_steps(edges, limits, mask)
+        style = any(mask) && all(sparse[mask]) ? :dash : linestyle
+        lines!(ax, x, y; color, linewidth, linestyle = style,
+               label = j == 1 ? label : nothing)
+    end
+    push!(elements, LineElement(; color, linewidth, linestyle))
+    push!(labels, label)
+    return (; elements, labels, sparse = any(sparse))
+end
+
+function _limit_legend!(ax, elements, labels, periods, values;
+                        sparse, sparse_threshold, color)
+    if sparse
+        push!(elements, LineElement(; color, linewidth = 2.5, linestyle = :dash))
+        push!(labels, "limit from < $sparse_threshold posterior draws")
+    end
+    return _inside_legend!(ax, periods, values, elements, labels; labelsize = 13)
 end
 
 """
     plot_detection_limits(res::DetectionLimitResult;
                            filename=nothing, figsize=(900, 500),
                            K_min=nothing, K_max=nothing,
-                           quantity=:K, color=last(cool_pastel(3)),
-                           shade=true) -> Figure
+                           quantity=:K, color=last(cool_pastel(4; strength=0.15)),
+                           shade=true, sparse_threshold=50) -> Figure
 
-Plot `K_lim(P)` from a `DetectionLimitResult`. Log-log axes, shaded
-below the curve (when `shade = true`).
+Plot `K_lim(P)` from a `DetectionLimitResult` as steps over the period-bin
+edges. Log-log axes, shaded ABOVE the curve (when `shade = true`).
 With `quantity = :mass`, plot the true-mass 95% and 99.7% conditional
 posterior upper limits in Jupiter masses, with pastel cool posterior samples
 and the region ABOVE the 99.7% curve shaded. At most `max_samples = 20_000`
 evenly spaced draws are displayed; all draws enter the quantiles.
 NaN bins (insufficient samples) break the curves and shading across gaps.
-Cross markers flag bins with fewer than 50 posterior samples; their colour
-matches the corresponding upper limit and their meaning appears in the legend.
+Dashed steps flag bins with fewer than `sparse_threshold` posterior draws
+(default 50). All keys share one legend inside the least occupied corner.
 """
 function plot_detection_limits(res::DetectionLimitResult;
                                 filename::Union{Nothing, AbstractString} = nothing,
@@ -36,16 +76,18 @@ function plot_detection_limits(res::DetectionLimitResult;
                                 figsize::Tuple{Int, Int} = (900, 500),
                                 K_min::Union{Nothing, Real} = nothing,
                                 K_max::Union{Nothing, Real} = nothing,
-                                color = last(cool_pastel(3)),
+                                color = last(cool_pastel(4; strength = 0.15)),
                                 shade::Bool = true,
                                 quantity::Symbol = :K,
                                 M_min::Union{Nothing, Real} = nothing,
                                 M_max::Union{Nothing, Real} = nothing,
-                                max_samples::Int = 20_000)
+                                max_samples::Int = 20_000,
+                                sparse_threshold::Int = 50)
     quantity in (:K, :mass) || throw(ArgumentError("quantity must be :K or :mass"))
+    sparse_threshold >= 1 || throw(ArgumentError("sparse_threshold must be ≥ 1"))
     if quantity === :mass
         return _plot_detection_mass_limits(res; filename, save_pdf, figsize,
-                                           M_min, M_max, shade, max_samples)
+                                           M_min, M_max, shade, max_samples, sparse_threshold)
     end
     set_theme!(nereus_theme())
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
@@ -55,10 +97,9 @@ function plot_detection_limits(res::DetectionLimitResult;
                xlabel = "Period (d)",
                ylabel = @sprintf("%sK upper limit (%g%% credible) (m/s)",
                                   res.K_is_implied ? "Implied " : "", 100 * res.confidence),
-               xticks = _log_ticks, yticks = _log_ticks)
+               xticks = _period_ticks, yticks = _log_ticks)
 
     valid = isfinite.(res.K_limit) .& (res.K_limit .> 0)
-    P_v   = res.P_centers[valid]
     K_v   = res.K_limit[valid]
 
     if isempty(K_v)
@@ -70,24 +111,15 @@ function plot_detection_limits(res::DetectionLimitResult;
     K_lo_axis = K_min === nothing ? max(minimum(K_v) * 0.5, 1e-3) : Float64(K_min)
     K_hi_axis = K_max === nothing ? maximum(K_v) * 2.0 : Float64(K_max)
 
-    # Preserve NaNs rather than joining valid bins across unsampled periods.
-    curve = [valid[i] ? res.K_limit[i] : NaN for i in eachindex(valid)]
-    if shade
-        band!(ax, res.P_centers, fill(K_lo_axis, length(curve)), curve;
-               color = (color, 0.15))
-    end
-
-    lines!(ax, res.P_centers, curve; color = color, linewidth = 2.0)
-    scatter!(ax, P_v, K_v; color = color, markersize = 6,
-              strokewidth = 0.4, strokecolor = color)
-
-    if _mark_sparse_limit_bins!(ax, res.P_centers, res.K_limit, res.n_in_bin; color) !== nothing
-        Legend(fig[0, 1], ax; orientation = :horizontal, framevisible = false,
-               labelsize = 13, tellwidth = false)
-    end
-
+    (0 < K_lo_axis < K_hi_axis) || throw(ArgumentError("require 0 < K_min < K_max"))
+    credible = @sprintf("%g", 100 * res.confidence)
+    drawing = _draw_limit_steps!(ax, res.P_edges, res.K_limit, res.n_in_bin;
+        color, label = "$credible% upper limit", sparse_threshold, shade,
+        top = K_hi_axis, excluded_label = "Excluded ($credible% credible)")
     ylims!(ax, K_lo_axis, K_hi_axis)
-    xlims!(ax, minimum(P_v) * 0.9, maximum(P_v) * 1.1)
+    xlims!(ax, first(res.P_edges), last(res.P_edges))
+    _limit_legend!(ax, drawing.elements, drawing.labels, res.P_centers, res.K_limit;
+        sparse = drawing.sparse, sparse_threshold, color)
 
     filename === nothing || _save_plot(filename, fig; save_pdf=save_pdf)
     return fig
@@ -95,14 +127,14 @@ end
 
 function _plot_detection_mass_limits(res::DetectionLimitResult;
                                       filename, save_pdf, figsize,
-                                      M_min, M_max, shade, max_samples)
+                                      M_min, M_max, shade, max_samples, sparse_threshold)
     res.M_limit_95 === nothing && throw(ArgumentError(
         "true-mass limits require an astrometric companion slot"))
     max_samples >= 1 || throw(ArgumentError("max_samples must be ≥ 1"))
     set_theme!(nereus_theme())
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
-        xticks = _log_ticks, yticks = _log_ticks,
+        xticks = _period_ticks, yticks = _log_ticks,
         xlabel = "Period (d)", ylabel = "True companion mass (M_J)")
     valid95 = isfinite.(res.M_limit_95) .& (res.M_limit_95 .> 0)
     valid997 = isfinite.(res.M_limit_997) .& (res.M_limit_997 .> 0)
@@ -116,40 +148,32 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
     hi = M_max === nothing ? maximum(values) * 2.0 : Float64(M_max)
     (0 < lo < hi) || throw(ArgumentError("require 0 < M_min < M_max"))
     colors = cool_pastel(4; strength = 0.15)
+    elements, labels = Any[], String[]
+    rows = Int[]
     if !isempty(res.M_samples)
         n = length(res.M_samples)
         rows = n <= max_samples ? collect(1:n) :
                round.(Int, range(1, n; length = max_samples))
-        scatter!(ax, res.P_samples[rows], res.M_samples[rows];
+        samples = scatter!(ax, res.P_samples[rows], res.M_samples[rows];
             color = only(cool_pastel(1)),
             alpha = 0.22, markersize = 3, strokewidth = 0,
             label = "Posterior samples")
+        push!(elements, samples); push!(labels, "Posterior samples")
     end
-    # A conditional quantile applies throughout its period bin. Give each
-    # bin both edges and a NaN separator so isolated bins remain visible and
-    # missing bins never acquire an interpolated boundary or excluded region.
-    P_steps, curve95, curve997 = Float64[], Float64[], Float64[]
-    for i in eachindex(valid95)
-        append!(P_steps, (res.P_edges[i], res.P_edges[i+1], NaN))
-        v95 = valid95[i] ? res.M_limit_95[i] : NaN
-        v997 = valid997[i] ? res.M_limit_997[i] : NaN
-        append!(curve95, (v95, v95, NaN))
-        append!(curve997, (v997, v997, NaN))
-    end
-    if shade && any(valid997)
-        band!(ax, P_steps, curve997, fill(hi, length(curve997));
-              color = (colors[end], 0.12), label = "Excluded (99.7% credible)")
-    end
-    lines!(ax, P_steps, curve997; color = colors[end], linewidth = 2.5,
-           label = "99.7% upper limit")
-    lines!(ax, P_steps, curve95; color = colors[2], linewidth = 2.0,
-           linestyle = :dash, label = "95% upper limit")
-    _mark_sparse_limit_bins!(ax, res.P_centers, res.M_limit_997, res.n_mass_in_bin;
-                             color = colors[end])
+    outer = _draw_limit_steps!(ax, res.P_edges, res.M_limit_997, res.n_mass_in_bin;
+        color = colors[end], label = "99.7% upper limit", sparse_threshold,
+        shade, top = hi, excluded_label = "Excluded (99.7% credible)")
+    inner = _draw_limit_steps!(ax, res.P_edges, res.M_limit_95, res.n_mass_in_bin;
+        color = colors[2], label = "95% upper limit", sparse_threshold,
+        linewidth = 2.0, linestyle = :dash)
+    append!(elements, outer.elements); append!(labels, outer.labels)
+    append!(elements, inner.elements); append!(labels, inner.labels)
     ylims!(ax, lo, hi)
     xlims!(ax, first(res.P_edges), last(res.P_edges))
-    Legend(fig[0, 1], ax; orientation = :horizontal, nbanks = 2,
-           framevisible = false, labelsize = 13, tellwidth = false)
+    _limit_legend!(ax, elements, labels,
+        vcat(res.P_samples[rows], res.P_centers, res.P_centers),
+        vcat(res.M_samples[rows], res.M_limit_95, res.M_limit_997);
+        sparse = outer.sparse || inner.sparse, sparse_threshold, color = colors[end])
     filename === nothing || _save_plot(filename, fig; save_pdf)
     return fig
 end
