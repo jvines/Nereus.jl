@@ -5,6 +5,11 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Bounded posterior noise-switch work for narrow transit phases.** Frozen
+  member-pair marginals, Gaussian normalizers and draw weights are prepared once.
+  Wrapped densities skip image sums only when floating-point bounds prove the
+  original density bits, avoiding the large Cartesian sums in CoRoT-7 menus.
+
 - **Discrete fit-health verdicts respect decisive model preference.** Noise-menu
   and planet-count checks report `mixing`, `decisive`, `stuck` or `unverified`
   from initial states, switches across the ladder and swap arrivals. Zero cold

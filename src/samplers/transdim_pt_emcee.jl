@@ -1343,6 +1343,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
               noise_state_posterior_weight=Float64(noise_state_posterior_weight)))...,
         (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
+    posterior_noise_on && _prepare_noise_state_posteriors!(posterior_noise,td)
     fixed_birth_context = ck === nothing ?
         _build_fixed_informed_context(target, data, context_spec; seed, max_kplanet=max_k,
             joint = any(s -> s isa JointInformedBirth, informed_births)) : nothing

@@ -1,10 +1,40 @@
 # Frozen fixed-fit pseudo-priors for joint noise/planet state switches.
-# Every marginal is built locally: shared mixture fits are never mutated.
+# Fits and pair marginals are frozen before sampling and shared by all walkers.
+include("posterior_lattice.jl")
+
+struct _PreparedNoiseDensity
+    wrapped::Vector{Int}
+    periods::Vector{Float64}
+    normalizers::Vector{Float64}
+    cumulative_weights::Vector{Float64}
+    lattice::Vector{Union{Nothing,_PosteriorLatticeGeometry}}
+end
+
+function _PreparedNoiseDensity(q::_PosteriorSlotProposal)
+    W=findall(q.wrapped); N=findall(.!q.wrapped)
+    geometry=Union{Nothing,_PosteriorLatticeGeometry}[]
+    for (h,c) in enumerate(q.components)
+        C=Matrix(cov(c)); conditional=C[W,W]
+        isempty(W) || isempty(N) || (conditional-=q.conditional_gains[h][W,N]*C[N,W])
+        push!(geometry,_posterior_lattice_geometry(q.transform,W,conditional))
+    end
+    return _PreparedNoiseDensity(W,q.transform.uppers[W]-q.transform.lowers[W],
+        Distributions.mvnormal_c0.(q.components),cumsum(q.weights),geometry)
+end
+
 struct _PosteriorNoiseProposal
     slots::Vector{Int}
     owner::Vector{Int}
     density::Union{Nothing,_PosteriorSlotProposal}
+    prepared::Union{Nothing,_PreparedNoiseDensity}
+    active::Dict{Tuple{Vararg{Bool}},_PosteriorNoiseProposal}
+    pairs::IdDict{_PosteriorNoiseProposal,Tuple{_PosteriorNoiseProposal,_PosteriorNoiseProposal}}
 end
+
+_PosteriorNoiseProposal(slots,owner,density)=_PosteriorNoiseProposal(slots,owner,density,
+    density===nothing ? nothing : _PreparedNoiseDensity(density),
+    Dict{Tuple{Vararg{Bool}},_PosteriorNoiseProposal}(),
+    IdDict{_PosteriorNoiseProposal,Tuple{_PosteriorNoiseProposal,_PosteriorNoiseProposal}}())
 
 function _noise_initial_members(td::TransDimConfig, models)
     spec=td.noise_init_state
@@ -105,7 +135,14 @@ function _fit_noise_state_posteriors(params,td,sources)
     return props
 end
 
+_noise_posterior_mask(p::_PosteriorNoiseProposal,td)=
+    Tuple(td.planet_active[k] for k in p.owner if k>0)
+
 function _noise_posterior_active(p::_PosteriorNoiseProposal,td,covered=nothing)
+    if covered===nothing && !isempty(p.active)
+        cached=get(p.active,_noise_posterior_mask(p,td),nothing)
+        cached===nothing || return cached
+    end
     keep=findall(k->k==0 || (td.planet_active[k] && (covered===nothing || k in covered)),p.owner)
     length(keep)==length(p.slots) && return p
     isempty(keep) && return _PosteriorNoiseProposal(Int[],Int[],nothing)
@@ -117,23 +154,84 @@ function _noise_posterior_active(p::_PosteriorNoiseProposal,td,covered=nothing)
 end
 
 function _noise_state_pair(pA::_PosteriorNoiseProposal,pB::_PosteriorNoiseProposal,td)
+    if all(k->k==0 || td.planet_active[k],pA.owner) &&
+       all(k->k==0 || td.planet_active[k],pB.owner)
+        cached=get(pA.pairs,pB,nothing)
+        cached===nothing || return cached
+    end
     # Symmetric in A and B: neither direction may redraw a planet that the
     # other member's chain does not cover. Marginalize each Gaussian component,
     # preserving weights, exact support maps, Jacobians and wrapped densities.
     covered=intersect(Set(pA.owner),Set(pB.owner))
     return _noise_posterior_active(pA,td,covered),_noise_posterior_active(pB,td,covered)
 end
+
+# Build exactly the same two-stage marginals as the original proposal: first
+# remove inactive planets, then restrict to the pair's common covered planets.
+# No RNG is used and none of these dictionaries is written during sampling.
+function _prepare_noise_state_posteriors!(props,td)
+    all(isnothing,props) && return props
+    K=td.max_kplanet
+    owners=Int[]
+    for p in props
+        p===nothing || append!(owners,filter(>(0),p.owner))
+    end
+    sort!(unique!(owners))
+    # Uncovered slots cannot affect any marginal. Do not enumerate their bits
+    # or retain duplicate fits when the menu allows more planets than its files.
+    masks=td.planets ? Iterators.product(ntuple(_->(false,true),length(owners))...) :
+        (Tuple(trues(length(owners))),)
+    state=TransDimState(max_planets=K)
+    for mask in masks
+        state.planet_active[owners].=mask
+        state.n_planets_active=count(mask)
+        active=[p===nothing ? nothing : _noise_posterior_active(p,state) for p in props]
+        for j in eachindex(props)
+            props[j]===nothing && continue
+            props[j].active[_noise_posterior_mask(props[j],state)]=active[j]
+        end
+        for a in eachindex(active), b in a+1:length(active)
+            pA=active[a]; pB=active[b]
+            (pA===nothing || pB===nothing) && continue
+            pair=_noise_state_pair(pA,pB,state)
+            pA.pairs[pB]=pair
+            pB.pairs[pA]=reverse(pair)
+        end
+    end
+    return props
+end
+
+function _noise_posterior_logpdf(q::_PosteriorSlotProposal,p::_PreparedNoiseDensity,x)
+    # The zero/one-angle paths are already small; keep their arithmetic intact.
+    length(p.wrapped)>1 || return _posterior_logpdf(q,x)
+    y=_posterior_forward(x,q.transform)
+    y===nothing && return -Inf
+    terms=Float64[]
+    for (h,(c,w)) in enumerate(zip(q.components,q.weights))
+        mu=mean(c)+q.conditional_gains[h]*(y-mean(c))
+        g=p.lattice[h]
+        value=g===nothing ?
+            _posterior_lattice_streaming_logpdf(c,y,p.wrapped,mu,p.periods,
+                q.conditional_envelope_sd[h],p.normalizers[h]) :
+            _posterior_sparse_lattice_logpdf(c,y,p.wrapped,mu,p.periods,
+                q.conditional_envelope_sd[h],g,p.normalizers[h])
+        push!(terms,log(w)+value)
+    end
+    return LogExpFunctions.logsumexp(terms)-_posterior_logjac(x,q.transform)
+end
 noise_state_logq(p::_PosteriorNoiseProposal,vals::AbstractVector)=
-    p.density===nothing ? 0. : _posterior_logpdf(p.density,vals[p.slots])
+    p.density===nothing ? 0. : _noise_posterior_logpdf(p.density,p.prepared,vals[p.slots])
 function noise_state_draw!(vals::AbstractVector,p::_PosteriorNoiseProposal,rng::AbstractRNG)
     p.density===nothing && return 0.
-    x=_posterior_draw(p.density,rng)
+    h=searchsortedfirst(p.prepared.cumulative_weights,rand(rng))
+    y=rand(rng,p.density.components[min(h,length(p.density.weights))])
+    x=transform_inverse(y,p.density.transform)
     for j in eachindex(x)
         p.density.wrapped[j] || continue
         x[j]=circular_relabel(x[j],p.density.transform.lowers[j],p.density.transform.uppers[j])
     end
     vals[p.slots].=x
-    return _posterior_logpdf(p.density,x)
+    return _noise_posterior_logpdf(p.density,p.prepared,x)
 end
 function propose_noise_swap_posterior(theta,rng,group,toggleable,props)
     active=[p===nothing ? nothing : _noise_posterior_active(p,theta.td) for p in props]
@@ -142,17 +240,24 @@ function propose_noise_swap_posterior(theta,rng,group,toggleable,props)
     incoming=findfirst(j->candidate.td.noise_active[j] && !theta.td.noise_active[j],eachindex(active))
     outgoing=findfirst(j->theta.td.noise_active[j] && !candidate.td.noise_active[j],eachindex(active))
     _,p=_noise_state_pair(active[outgoing],active[incoming],theta.td)
-    oldq=noise_state_logq(p,candidate.values)
     layout=theta.params.layout
+    changed=false; oldq=0.
     if p.density !== nothing
         for a in eachindex(p.slots)
             p.density.wrapped[a] || continue
             slot=p.slots[a]; uf=findfirst(==(slot),layout.unfrozen_idx)
             lo,hi=bounds(layout.unfrozen_priors[uf])
-            candidate.values[slot]=circular_relabel(candidate.values[slot],lo,hi)
+            v=circular_relabel(candidate.values[slot],lo,hi)
+            if !isequal(v,candidate.values[slot]) && !changed
+                oldq=noise_state_logq(p,candidate.values)
+                changed=true
+            end
+            candidate.values[slot]=v
         end
     end
     # Burn-in can move circular charts after fitting. The periodized frozen
     # density is unchanged, but the returned coordinates must use today's chart.
+    # An unchanged vector gave exactly oldq-oldq in the original expression.
+    changed || return candidate,ratio+0.
     return candidate,ratio+(oldq-noise_state_logq(p,candidate.values))
 end
