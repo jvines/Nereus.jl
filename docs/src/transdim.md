@@ -777,12 +777,55 @@ coordinates use identity charts and the full periodized multivariate Gaussian
 slot prior supports without an estimated truncation constant. Model restrictions
 such as `e < 1`, stability and ordering remain ordinary MH rejection gates;
 there is no redraw conditioned on passing them. Out-of-support floating-point
-endpoint draws are also rejected. The sampler evaluates the **full configured
-mixture density** in the birth and paired death Hastings ratios whenever this
+endpoint draws are also rejected. The sampler evaluates the **configured
+mixture density on the same changed block** in the birth and paired death Hastings ratios whenever this
 strategy is selected, retaining the existing RV-offset compensation. The
 posterior proposal is available at every temperature; the existing LS/BLS
 strategies retain their `beta > 0.3` gate. An explicit
 `informed_birth_fraction` still overrides the LS/BLS share only.
+
+### Joint nuisance birth and death proposals
+
+When the lower-k jitters absorb a missing planet, a slot-only birth can die
+before its jitters relax. Supply a separate lower-k posterior to draw the slot
+and a declared nuisance block jointly at birth, and replace that same block at
+death:
+
+```julia
+proposal = PosteriorInformedBirth(params,
+    Dict(2 => "fixed_k2/chains.nc");
+    nuisance = "jitter", death_posterior = "fixed_k1/chains.nc")
+# Explicit names may also include offsets and trend coefficients:
+# nuisance = ["sigma_ELODIE", "sigma_APF", "gamma_ELODIE", "dvdt"]
+```
+
+With `death_posterior` present, omitted `nuisance` and `nuisance="jitter"` both
+select all unfrozen jitters, in layout order. An explicit list selects exactly
+those unfrozen, nonplanet parameters. Unknown, frozen or duplicate names are
+errors. Each higher-k source must contain the slot columns **and** every
+selected nuisance column from the same draws, preserving their correlations;
+the lower-k source needs the nuisance columns. Both use `mapping` and accept
+the same file/column formats. Without either option, existing chains and their
+random stream are unchanged. A group without a fitted birth uses the prior and
+leaves nuisance values untouched.
+
+Both fits are frozen mixtures in the sampler's internal transformed
+coordinates. Their exact normalized raw-coordinate densities include all
+support-transform Jacobians; no approximate truncation constants or
+support-conditioned redraws are used. For a low state `(x, a)` and high state
+`(x, planet, b)`, the birth Hastings factor includes
+`q_death(a) / q_birth(planet, b)` and death includes its reciprocal, evaluated
+at that move's actual endpoints. The likelihood and prior score every replaced
+nuisance value. No additional prior cancellation is assumed.
+
+Strategy weights remain valid at every temperature. Densities are summed over
+strategies that propose the **same nuisance block**, with their configured
+weights in both directions; strategies that hold different coordinates fixed
+have distinct transition measures. Slot-only strategies continue to leave the
+nuisance block fixed. RV-offset compensation still applies to offsets outside
+the declared block; directly proposed offsets are already drawn in the target
+chart and receive no further shift. Proposal fits are read-only during sampling
+and consume only the walker's RNG when drawing, including on checkpoint resume.
 
 ## Acceptance-probability Bayes factors
 

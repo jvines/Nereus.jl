@@ -5,6 +5,14 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Joint nuisance proposals for posterior-informed planet births/deaths.**
+  Fit the newborn slot and declared jitters (optionally offsets/trend) jointly
+  from the higher-k posterior, and draw the paired death block from a separate
+  lower-k posterior. Exact forward/reverse densities, transform Jacobians and
+  block-specific strategy mixtures preserve balance; existing configurations
+  retain their random streams. Configure through Julia `nuisance` /
+  `death_posterior` or the corresponding `transdim.birth_posterior` fields.
+
 - **Bounded trans-dimensional move logging and recoverable outputs.** Default
   `move_log="cold"` records beta=1 attempts; `"all"` opts into all temperatures
   and `"none"` disables logging. Stream move rows to CSV instead of retaining

@@ -35,6 +35,7 @@ end
 _in_tier(name) = !(_FAST_TIER && name in SLOW_UNITS)
 
 const TEST_UNITS = [
+    (name = "test_posterior_nuisance_birth.jl", seconds = 180, files = ["test_posterior_nuisance_birth.jl"]),
     (name = "test_transdim_move_log.jl", seconds = 40, files = ["test_transdim_move_log.jl"]),
     (name = "test_transdim_threaded_birth.jl", seconds = 120, files = ["test_transdim_threaded_birth.jl"]),
     (name = "test_informed_reference_context.jl", seconds = 90, files = ["test_informed_reference_context.jl"]),

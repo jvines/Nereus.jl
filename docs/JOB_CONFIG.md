@@ -1772,6 +1772,35 @@ The deterministic fit uses BIC with at most four fitted Gaussian components plus
 components, covariance
 inflation 1.15 and a 5% broad tail mixture. Julia constructors expose fit tuning.
 
+To replace jitters jointly with a planet birth/death, add the lower-k posterior:
+
+```json
+"birth_posterior": {
+  "2": "fixed_k2/chains.nc",
+  "nuisance": "jitter",
+  "death_posterior": "fixed_k1/chains.nc"
+}
+```
+
+`"nuisance"` may instead be an explicit list such as
+`["sigma_ELODIE", "sigma_APF", "gamma_ELODIE", "dvdt"]` to include offsets
+and trend. With `"death_posterior"` present, omitting `"nuisance"` selects all
+unfrozen jitters, just like `"jitter"`. An explicit block requires a
+`"death_posterior"`; frozen, unknown, duplicate and planet-coordinate names are
+rejected. Higher-k files need all slot and selected nuisance columns jointly;
+the lower-k file needs the selected nuisance columns. The same
+`birth_posterior_mapping` applies to both. Paths follow the job working directory.
+
+Birth draws the slot and block jointly from the higher-k mixture; death draws
+the block from the lower-k mixture. The Hastings ratio uses both normalized
+proposal densities, their exact support-transform Jacobians, and the full
+nuisance likelihood/prior change. Mixture weights apply within each declared
+changed block; other strategies retain their own unchanged nuisance values.
+Declared offsets bypass the usual deterministic offset compensation. Existing
+configurations without a nuisance/death posterior keep bitwise-identical chains.
+Python forwards the `transdim` dictionary unchanged, so the same nested fields
+are available without an additional Python configuration type.
+
 `transdim_pt_emcee` jobs default to `transdim.move_log = "cold"`: write beta=1
 birth/death attempts to `transdim_moves.csv` alongside `chains.nc`, including
 acceptance probabilities and rejected attempts. `"all"` opts into the previous

@@ -254,13 +254,13 @@ end
 # planet, before a MoMS death resets its slots. Delta depends only on that
 # planet and the data: this triangular map has unit Jacobian, so log_q is unchanged.
 function _td_shift_rv_offsets!(proposal::Theta, source::Theta, k::Int,
-                                data::Data, sign::Float64)
+                                data::Data, sign::Float64; exclude=())
     source.params.config.parametrization.marginalize_gamma && return proposal
     has_rv(source.params.config.planet_modes[k]) || return proposal
     isempty(data.t_rv) && return proposal
     layout = proposal.params.layout
     gamma = layout.systemic.rv_gamma
-    sampled = filter(j -> j in layout.unfrozen_idx, unique(gamma))
+    sampled = filter(j -> j in layout.unfrozen_idx && j ∉ exclude, unique(gamma))
     isempty(sampled) && return proposal
     # Prior births can fall outside the eccentricity disk. Leave those for the
     # likelihood's hard rejection without evaluating a non-elliptic RV orbit.
@@ -2981,11 +2981,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         if posterior_mix
                             lqc=_posterior_mix_ratio(theta,cand,kc,true,
                                 blind_births,blind_w,informed_birth_fraction,informed_births,informed_w,
-                                strategy,data,trng,birth_proposals[task_idx],β)
+                                strategy,data,trng,birth_proposals[task_idx],β;chosen_strategy)
                         end
                         # the sort may have moved the newborn off the bit-flip slot
+                        nuisance_ids=_birth_nuisance_ids(chosen_strategy,kc)
                         kc = _newborn_slot(theta, cand, kc)
-                        offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0)
+                        offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0;exclude=nuisance_ids)
                         lpc = spike_slab_log_prior(cand, strategy, inclusion_prior)
                         if !isfinite(lpc)
                             trial_record(-Inf)
@@ -3047,10 +3048,14 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 new_theta, log_q = if do_birth
                     propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
                 elseif posterior_mix
-                    # Every mixture component has the same uniform death
-                    # kernel. A selected component may have zero reverse q;
-                    # the marginal mixture can still have positive density.
-                    propose_planet_death(theta, trng; data)
+                    # Slot-only components share the generic uniform death.
+                    # A joint component additionally replaces its nuisance
+                    # block; the ratio below sums densities on that same block.
+                    if chosen_strategy isa PosteriorInformedBirth && !isempty(chosen_strategy.nuisance_indices)
+                        propose_planet_death(theta,trng,chosen_strategy;data)
+                    else
+                        propose_planet_death(theta, trng; data)
+                    end
                 else
                     propose_planet_death(theta, trng, chosen_strategy; proposal_kw...)
                 end
@@ -3076,11 +3081,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     log_q = _posterior_mix_ratio(do_birth ? theta : new_theta,
                         do_birth ? new_theta : theta,k_touched,do_birth,
                         blind_births,blind_w,informed_birth_fraction,informed_births,informed_w,
-                        strategy,data,trng,birth_proposals[task_idx],βs[t])
+                        strategy,data,trng,birth_proposals[task_idx],βs[t];chosen_strategy)
                 end
+                nuisance_ids=_birth_nuisance_ids(chosen_strategy,k_touched)
                 do_birth && (k_touched = _newborn_slot(theta, new_theta, k_touched))
                 offset_shift && _td_shift_rv_offsets!(new_theta,
-                    do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0)
+                    do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0;exclude=nuisance_ids)
 
                 new_log_pi = spike_slab_log_prior(new_theta, strategy,
                                                     inclusion_prior)

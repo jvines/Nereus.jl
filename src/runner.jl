@@ -2716,7 +2716,11 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
             sources === nothing && throw(ArgumentError("PosteriorInformedBirth requires transdim.birth_posterior"))
             mapping = Dict(String(k)=>String(v) for (k,v) in pairs(
                 _get(td_cfg,:birth_posterior_mapping;default=Dict())))
-            push!(strategies,PosteriorInformedBirth(params,Dict(pairs(sources));mapping))
+            draws=Dict(k=>v for (k,v) in pairs(sources)
+                if string(k) ∉ ("nuisance","death_posterior"))
+            nuisance=_get(sources,:nuisance;default=nothing)
+            death_posterior=_get(sources,:death_posterior;default=nothing)
+            push!(strategies,PosteriorInformedBirth(params,draws;mapping,nuisance,death_posterior))
         else
             push!(strategies,_BIRTH_TYPES[s]())
         end

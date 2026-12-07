@@ -35,7 +35,8 @@ end
 
 """
     PosteriorInformedBirth(params, draws; mapping=Dict(), max_components=4,
-                            inflate=1.15, tail_weight=0.05, tail_scale=3.0)
+                            inflate=1.15, tail_weight=0.05, tail_scale=3.0,
+                            nuisance=nothing, death_posterior=nothing)
 
 Fit a frozen Gaussian mixture to fixed-k posterior draws. `draws` maps planet
 slot numbers to a Chains, a dictionary of equal-length draw columns, or a path
@@ -47,10 +48,17 @@ slots fall back to the prior. BIC selects the component count, capped by
 `max_components`. Covariance inflation and a broad Gaussian mixture cover tails.
 The proposal is normalized on the product prior support, including wrapped
 angles. Physical cuts (e.g. e < 1) are ordinary MH rejections, never redraws.
+With `death_posterior`, the birth mixture also draws a declared nuisance block;
+the paired death independently draws that block from the lower-k posterior.
+`nuisance="jitter"` (also the default with `death_posterior`) selects all unfrozen
+jitters; an explicit name list can include offsets and trend. Both sources use
+`mapping`. Ratios include both normalized densities and their Jacobians.
 """
 struct PosteriorInformedBirth <: BirthStrategy
     proposals::Vector{Union{Nothing,_PosteriorSlotProposal}}
     parameter_names::Vector{String}
+    nuisance_indices::Vector{Int}
+    death_proposals::Vector{Union{Nothing,_PosteriorSlotProposal}}
 end
 
 function _posterior_columns(source)
@@ -196,12 +204,32 @@ end
 
 function PosteriorInformedBirth(params::Params, draws::AbstractDict;
         mapping=Dict(), max_components::Int=4, inflate::Real=1.15,
-        tail_weight::Real=0.05, tail_scale::Real=3.)
+        tail_weight::Real=0.05, tail_scale::Real=3., nuisance=nothing,
+        death_posterior=nothing)
     1 <= max_components <= 16 || throw(ArgumentError("max_components must be in 1:16"))
     isfinite(inflate) && inflate >= 1 || throw(ArgumentError("inflate must be finite and >= 1"))
     0 <= tail_weight < 1 || throw(ArgumentError("tail_weight must be in [0,1)"))
     isfinite(tail_scale) && tail_scale >= 1 || throw(ArgumentError("tail_scale must be finite and >= 1"))
     layout=params.layout; allpt=build_transform(params)
+    nuisance === nothing && death_posterior !== nothing && (nuisance="jitter")
+    nuisance !== nothing && death_posterior === nothing && throw(ArgumentError(
+        "a birth nuisance block requires death_posterior"))
+    names = nuisance === nothing ? String[] : nuisance == "jitter" ?
+        filter(n->n in jitter_names(params),layout.unfrozen_names) :
+        nuisance isa AbstractVector ? String.(nuisance) : throw(ArgumentError(
+            "nuisance must be jitter or a list of parameter names"))
+    length(unique(names)) == length(names) || throw(ArgumentError("duplicate nuisance names"))
+    nuisance_ids=Int[]
+    planet_ids=Set(vcat([planet_slot_indices(b) for b in layout.planet_blocks]...))
+    for name in names
+        i=get(layout.name_to_idx,name,0)
+        i in layout.unfrozen_idx || throw(ArgumentError("nuisance $name is unknown or frozen"))
+        i in planet_ids && throw(ArgumentError("nuisance $name is a planet coordinate"))
+        push!(nuisance_ids,i)
+    end
+    sort!(nuisance_ids)
+    death_posterior !== nothing && isempty(nuisance_ids) && throw(ArgumentError(
+        "death_posterior requires a nonempty unfrozen nuisance block"))
     # The sampler unifies circular charts before forming birth groups. A reused
     # target can therefore gain interchangeable slots. Pool those fits now,
     # without changing the caller's model or its default sampling stream.
@@ -210,11 +238,13 @@ function PosteriorInformedBirth(params::Params, draws::AbstractDict;
     groups=birth_group_keys(canonical)
     K=length(layout.planet_blocks)
     props=Union{Nothing,_PosteriorSlotProposal}[nothing for _ in 1:K]
+    deaths=Union{Nothing,_PosteriorSlotProposal}[nothing for _ in 1:K]
     training=Dict{Int,Matrix{Float64}}()
     for (key,source) in pairs(draws)
         k = key isa Integer ? Int(key) : parse(Int,String(key))
         1 <= k <= K || throw(ArgumentError("invalid birth posterior slot $k"))
         ids=[i for i in planet_slot_indices(layout.planet_blocks[k]) if i in layout.unfrozen_idx]
+        append!(ids,nuisance_ids)
         isempty(ids) && throw(ArgumentError("birth posterior slot $k has no unfrozen parameters"))
         columns=_posterior_columns(source)
         cols=[_posterior_column(columns,get(mapping,layout.names[i],layout.names[i])) for i in ids]
@@ -228,6 +258,7 @@ function PosteriorInformedBirth(params::Params, draws::AbstractDict;
         isempty(supplied) && continue
         k=first(members)
         uf=[findfirst(==(i),layout.unfrozen_idx) for i in planet_slot_indices(layout.planet_blocks[k]) if i in layout.unfrozen_idx]
+        append!(uf,[findfirst(==(i),layout.unfrozen_idx) for i in nuisance_ids])
         pt=PackedTransforms(allpt.type_ids[uf],allpt.lowers[uf],allpt.uppers[uf])
         wrapped=BitVector(is_wrapped(layout.unfrozen_priors[i]) ||
             is_circular(layout.unfrozen_names[i],layout.unfrozen_priors[i],params.config) for i in uf)
@@ -249,7 +280,22 @@ function PosteriorInformedBirth(params::Params, draws::AbstractDict;
             props[j]=p
         end
     end
-    return PosteriorInformedBirth(props,copy(layout.names))
+    if !isempty(nuisance_ids)
+        uf=[findfirst(==(i),layout.unfrozen_idx) for i in nuisance_ids]
+        pt=PackedTransforms(allpt.type_ids[uf],allpt.lowers[uf],allpt.uppers[uf])
+        any(j->pt.type_ids[j]==TRANSFORM_IDENTITY &&
+            isfinite(last(bounds(layout.unfrozen_priors[uf[j]]))),eachindex(uf)) &&
+            throw(ArgumentError("upper-only nuisance support is not supported by the sampler transforms"))
+        columns=_posterior_columns(death_posterior)
+        cols=[_posterior_column(columns,get(mapping,layout.names[i],layout.names[i])) for i in nuisance_ids]
+        length(unique(length.(cols)))==1 || throw(ArgumentError("death posterior columns have unequal lengths"))
+        p=_fit_posterior_slot(hcat(cols...),pt,falses(length(uf));
+            max_components,inflate,tail_weight,tail_scale)
+        for k in eachindex(props)
+            props[k]===nothing || (deaths[k]=p)
+        end
+    end
+    return PosteriorInformedBirth(props,copy(layout.names),nuisance_ids,deaths)
 end
 
 # Periodize the full multivariate density, preserving correlations. Single
@@ -327,8 +373,25 @@ function _posterior_slot_log_q(theta, k, vals, strategy::PosteriorInformedBirth)
     p=strategy.proposals[k]; block=theta.params.layout.planet_blocks[k]
     p===nothing && return _prior_slot_log_q(theta,block,vals)
     ids=[i for i in planet_slot_indices(block) if i in theta.params.layout.unfrozen_idx]
+    append!(ids,strategy.nuisance_indices)
     return _posterior_logpdf(p,vals[ids])
 end
+
+_birth_nuisance_ids(s,k) = Int[]
+_birth_nuisance_ids(s::PosteriorInformedBirth,k) =
+    s.proposals[k]===nothing ? Int[] : s.nuisance_indices
+
+function _posterior_draw(p, rng)
+    h=searchsortedfirst(cumsum(p.weights),rand(rng))
+    y=rand(rng,p.components[min(h,length(p.weights))])
+    return transform_inverse(y,p.transform)
+end
+
+function _death_nuisance_log_q(theta,k,vals,s::PosteriorInformedBirth)
+    p=s.death_proposals[k]
+    return p===nothing ? 0. : _posterior_logpdf(p,vals[s.nuisance_indices])
+end
+_death_nuisance_log_q(theta,k,vals,s) = 0.
 
 function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG, strategy::PosteriorInformedBirth;
         data=nothing, population=nothing, scratch=nothing, proposal_cache=nothing) where T
@@ -344,6 +407,7 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG, strategy::Poste
         y=rand(rng,p.components[min(h,length(p.weights))])
         x=transform_inverse(y,p.transform)
         ids=[i for i in planet_slot_indices(block) if i in theta.params.layout.unfrozen_idx]
+        append!(ids,strategy.nuisance_indices)
         for j in eachindex(x)
             if p.wrapped[j]
                 u=findfirst(==(ids[j]),theta.params.layout.unfrozen_idx)
@@ -360,6 +424,8 @@ function propose_planet_birth(theta::Theta{T}, rng::AbstractRNG, strategy::Poste
     n=theta.td.n_planets_active; K=length(td.planet_active)
     pb,_=_birth_death_probs(n,K); _,pd=_birth_death_probs(n+1,K)
     ratio=log(pd)-log(n+1)-log(pb)+log(length(candidates))-lq
+    strategy.death_proposals[k]===nothing ||
+        (ratio+=_death_nuisance_log_q(theta,k,theta.values,strategy))
     _sort_group_periods!(born)
     if scratch!==nothing
         scratch.values.=born.values; copy_into!(scratch.td,born.td); born=scratch
@@ -369,11 +435,20 @@ end
 
 function propose_planet_death(theta::Theta{T},rng::AbstractRNG,strategy::PosteriorInformedBirth;
         data=nothing,population=nothing,scratch=nothing,proposal_cache=nothing) where T
+    strategy.parameter_names==theta.params.layout.names || throw(ArgumentError("birth posterior parameter layout differs"))
     n=theta.td.n_planets_active; n>0 || return theta,convert(T,-Inf)
     k=rand(rng,active_planets(theta.td))
     lq=_posterior_slot_log_q(theta,k,theta.values,strategy)
     td=copy(theta.td); deactivate_planet!(td,k)
     dead=Theta{T}(theta.params,copy(theta.values);td)
+    p=strategy.death_proposals[k]
+    if p!==nothing
+        x=_posterior_draw(p,rng)
+        dead.values[strategy.nuisance_indices].=x
+        ld=_posterior_logpdf(p,x)
+        isfinite(ld) || return theta,convert(T,-Inf)
+        lq-=ld
+    end
     K=length(td.planet_active); _,pd=_birth_death_probs(n,K); pb,_=_birth_death_probs(n-1,K)
     G=length(group_first_inactive(td,birth_group_keys(theta.params)))
     ratio=log(pb)+log(n)-log(pd)-log(G)+lq
@@ -409,7 +484,8 @@ function _birth_component_log_q(theta,k,vals,s::MoMSBirth,data,rng,cache)
     return lq
 end
 
-function _posterior_mix_ratio(lo,hi,k,do_birth,blind,bw,f,informed,iw,moms,data,rng,cache,beta)
+function _posterior_mix_ratio(lo,hi,k,do_birth,blind,bw,f,informed,iw,moms,data,rng,cache,beta;
+        chosen_strategy=nothing)
     f=beta>0.3 ? f : 0.
     vals=hi.values
     # The newborn may have been inserted into a different ordered slot. The
@@ -424,19 +500,31 @@ function _posterior_mix_ratio(lo,hi,k,do_birth,blind,bw,f,informed,iw,moms,data,
         end
     end
     terms=Float64[]
+    # Holding a coordinate fixed is a delta measure, not a continuous density
+    # that can be added to a strategy replacing that coordinate. Marginalize
+    # only over identical blocks, in both directions with the same weights.
+    # Keep the original slot-only arithmetic when no joint fit is configured.
+    joint=chosen_strategy!==nothing && (any(s->!isempty(_birth_nuisance_ids(s,k)),blind))
+    block=joint ? _birth_nuisance_ids(chosen_strategy,k) : Int[]
+    reverse_terms=Float64[]
+    function component(s,lw)
+        joint && _birth_nuisance_ids(s,k)!=block && return
+        push!(terms,lw+_birth_component_log_q(lo,k,vals,s,data,rng,cache))
+        joint && push!(reverse_terms,lw+_death_nuisance_log_q(lo,k,lo.values,s))
+    end
     if f<1
         if isempty(blind)
-            push!(terms,log1p(-f)+_birth_component_log_q(lo,k,vals,moms,data,rng,cache))
+            component(moms,log1p(-f))
         else
             for (s,w) in zip(blind,bw)
                 s===MoMSBirth && (s=moms)
-                push!(terms,log1p(-f)+log(w)+_birth_component_log_q(lo,k,vals,s,data,rng,cache))
+                component(s,log1p(-f)+log(w))
             end
         end
     end
     if f>0
         for (s,w) in zip(informed,iw)
-            push!(terms,log(f)+log(w)+_birth_component_log_q(lo,k,vals,s,data,rng,cache))
+            component(s,log(f)+log(w))
         end
     end
     lq=LogExpFunctions.logsumexp(terms)
@@ -444,5 +532,6 @@ function _posterior_mix_ratio(lo,hi,k,do_birth,blind,bw,f,informed,iw,moms,data,
     pb,_=_birth_death_probs(n,K); _,pd=_birth_death_probs(n+1,K)
     G=length(group_first_inactive(lo.td,birth_group_keys(lo.params)))
     r=log(pd)-log(n+1)-log(pb)+log(G)-lq
+    joint && (r+=LogExpFunctions.logsumexp(reverse_terms))
     return do_birth ? r : -r
 end
