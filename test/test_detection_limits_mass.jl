@@ -135,7 +135,8 @@ end
         @test isfile(joinpath(dir, "mass.pdf"))
         # Curve coordinates retain a NaN break at the empty period bin.
         ax = fig.content[1]
-        samples = only(p for p in ax.scene.plots if p isa Nereus.Makie.Scatter)
+        samples = only(p for p in ax.scene.plots if p isa Nereus.Makie.Scatter &&
+                       p.label[] == "Posterior samples")
         @test samples.color[] == only(Nereus.cool_pastel(1))
         legend = only(c for c in fig.content if c isa Nereus.Makie.Legend)
         entry = only(e for (_, entries) in legend.entrygroups[] for e in entries

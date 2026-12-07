@@ -72,9 +72,12 @@ function plot_ladder_rates(result;
         cols  = cool_pastel(n_temps)
         steps = 1:n_steps
         fig = Figure(; size = figsize)
-        ax_T = Axis(fig[1, 1]; ylabel = "T", xscale = log10, yscale = log10)
-        ax_s = Axis(fig[2, 1]; ylabel = rich("T", subscript("swap")), xscale = log10)
-        ax_d = Axis(fig[3, 1]; ylabel = "SMD", xlabel = "Step", xscale = log10)
+        ax_T = Axis(fig[1, 1]; ylabel = "T", xscale = log10, yscale = log10,
+                    xticks = _log_ticks, yticks = _log_ticks)
+        ax_s = Axis(fig[2, 1]; ylabel = rich("T", subscript("swap")), xscale = log10,
+                    xticks = _log_ticks)
+        ax_d = Axis(fig[3, 1]; ylabel = "SMD", xlabel = "Step", xscale = log10,
+                    xticks = _log_ticks)
         linkxaxes!(ax_T, ax_s, ax_d)
         hidexdecorations!(ax_T; ticks = false, minorticks = false)
         hidexdecorations!(ax_s; ticks = false, minorticks = false)
