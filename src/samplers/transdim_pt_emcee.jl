@@ -99,6 +99,7 @@ struct TransDimPTemceeResult
     period_jump_proposed::Matrix{Int}
     period_jump_accepted::Matrix{Int}
     transdim_moves::Vector{TransDimMove}
+    informed_context::Union{Nothing,Dict{String,Any}}
 end
 
 # ------------------------------------------------------------------
@@ -787,6 +788,13 @@ selection on planet count.
   evaluates the full configured proposal mixture in both directions.
   Every attempt is returned in `transdim_moves`; `save_transdim_moves` writes
   CSV and `transdim_bsm` estimates adjacent-model ln B with batch uncertainty.
+- `informed_context = nothing` — opt-in fixed birth context: `:reference`
+  builds residual peaks once from a separate MAP fit of the first
+  `td.max_kplanet-1` planet slots before initializing walkers;
+  `(reference=path,)` supplies a JSON `{"k": k, "map": {name: value}}` point;
+  `(periods=[...],)` supplies equal-weight period centres in days. Fixed
+  contexts are checkpointed, never refreshed, and returned in
+  `result.informed_context`. `nothing` / `:burnin` preserves the legacy path.
 - `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
   informed share of `td.birth_weights` (the rest then goes to the config's
   other strategies, or to MoMS). `nothing` keeps the config's weights.
@@ -1096,6 +1104,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     inclusion_prior::Real = 0.5,
     moms_init_scale::Real = 1.0,
     informed_birth_fraction::Union{Nothing,Real} = nothing,
+    informed_context = nothing,
     offset_shift::Bool = true,
     likelihood_off::Bool = false,
     target_birth_accept::Real = 0.234,
@@ -1183,6 +1192,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # strategies with their weights (`_td_birth_mix`).
     blind_births, blind_w, informed_birth_fraction, informed_births, informed_w =
         _td_birth_mix(td, informed_birth_fraction)
+    context_spec = _informed_context_spec(informed_context)
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
     p_de                    = _de_check(de_move)
@@ -1303,8 +1313,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                noise_state_share = Float64(noise_state_share), noise_state_tries,
                noise_state_seed_steps) : (;))...,
         _burnin_hold_fp(hold, params)..., _de_fp(p_de)..., _period_jump_fp(p_pj)...,
+        (context_spec === nothing ? (;) : (; informed_context = content_hash(context_spec)))...,
         (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
+    fixed_birth_context = ck === nothing ?
+        _build_fixed_informed_context(target, data, context_spec; seed, max_kplanet=max_k,
+            joint = any(s -> s isa JointInformedBirth, informed_births)) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
         "the checkpoint is at step $step0; n_steps = $n_steps would end before it"))
@@ -2137,7 +2151,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     rngs_h2 = [MersenneTwister(_walker_seed(seed, 2, i)) for i in 1:length(tasks_h2)]
     rngs_td = [MersenneTwister(_walker_seed(seed, 4, i))
                for i in 1:(n_temps * n_walkers_eff)]
-    birth_proposals = [_InformedProposalCache() for _ in rngs_td]
+    birth_proposals = fixed_birth_context === nothing ?
+        [_InformedProposalCache() for _ in rngs_td] :
+        [fixed_birth_context for _ in rngs_td]
     # Node flip, one stream per (rung, walker); built only when a planet has
     # the move. Offered to a walker only while the planet is active AND coupled
     # to the astrometry: an inactive slot sits at its MoMS off-value and an
@@ -3826,6 +3842,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
         copy(pj_proposed), copy(pj_accepted),
         _finish_transdim_moves(move_logs,n_done,n_burnin_used),
+        _fixed_informed_context(first(birth_proposals)) ?
+            deepcopy(first(birth_proposals).entries[:reference]) : nothing,
     )
 end
 

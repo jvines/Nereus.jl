@@ -1777,3 +1777,37 @@ including acceptance probabilities and rejected attempts. Use
 acceptance-probability ln Bayes factor and temporal-batch standard error. See
 [trans-dimensional sampling](src/transdim.md) for the prior convention,
 complete log schema and limitations for rare counts/tails.
+
+### Fixed informed-birth context
+
+For `transdim_pt_emcee`, set `transdim.informed_context` to one of:
+
+```json
+"reference"
+```
+
+```json
+{"periods": [66.0, 132.0]}
+```
+
+```json
+{"reference": "/absolute/path/base_map.json"}
+```
+
+`"reference"` fits the first `max_kplanet-1` planet slots at fixed k before
+initializing walkers and uses that MAP's residual peaks. A period list uses
+fixed equal-weight centres in days, with RV amplitude/phase estimates from the
+median-centred data, and performs no MAP fit. A reference file must contain
+`{"k": 1, "map": {"P_k1": 132.0, ...}}`, with all free parameters of that
+fixed-k model, in physical sampling units (angles in radians), and no inactive
+planet parameters. Fixed values may be omitted. It is a MAP-point schema,
+not the posterior-median science-table format.
+
+The context is built once, is fixed throughout burn-in and production, is
+checkpointed, and is written to `informed_context.json` for inspection. Forward
+and reverse moves use the same exact mixture density. Omit the setting (or use
+`"burnin"`) for the bitwise-unchanged default. The equivalent Julia keyword is
+`informed_context=:reference`, `(periods=[...],)`, or `(reference=path,)`.
+`sampler.kwargs.informed_context` also works; do not set it in both locations.
+See [the trans-dimensional guide](src/transdim.md#fixed-informed-birth-context-opt-in)
+for residual definitions and checkpoint validation.

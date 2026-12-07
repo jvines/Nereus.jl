@@ -59,3 +59,23 @@ near(periods, P) = count(p -> abs(log(p / P)) < 0.15, periods) / length(periods)
     @test periods_P == P_slot
     @test near(periods_P, P_true) > 0.4
 end
+
+@testset "fixed informed periods retain exact conditional a/M densities" begin
+    params,data=informed_params(:a_driven,300.)
+    theta=Theta{Float64}(params;td=TransDimState(max_planets=1))
+    ctx=Nereus._build_fixed_informed_context(NereusTarget(params,data),data,
+        Nereus._informed_context_spec((periods=[300.],)))
+    rng=MersenneTwister(715)
+    masses=Float64[]
+    for _ in 1:100
+        born,lqb=Nereus.propose_planet_birth(theta,rng,InformedBirth();data,proposal_cache=ctx)
+        isfinite(lqb) || continue
+        dead,lqd=Nereus.propose_planet_death(born,rng,InformedBirth();data,proposal_cache=ctx)
+        @test dead.td.n_planets_active==0
+        @test lqb+lqd ≈ 0 atol=1e-10
+        push!(masses,born.values[params.layout.planet_blocks[1].K])
+    end
+    @test length(unique(masses))>50
+    @test ctx.entries[:ls].periods==[300.]
+    @test ctx.entries[:ls].calls_since_update==0
+end

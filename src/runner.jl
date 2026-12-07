@@ -142,6 +142,11 @@ function run_job(cfg::AbstractDict)
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
         if hasproperty(result,:transdim_moves)
             save_transdim_moves(joinpath(out_dir,"transdim_moves.csv"),result.transdim_moves)
+            if hasproperty(result,:informed_context) && result.informed_context !== nothing
+                open(joinpath(out_dir,"informed_context.json"),"w") do io
+                    JSON3.write(io,result.informed_context)
+                end
+            end
         end
 
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
@@ -2341,6 +2346,9 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
 
     td_block = _get(cfg, :transdim; default = nothing)
     td_off = td_block === false
+    if td_block !== nothing && !td_off && _has(td_block,:informed_context) && name != "transdim_pt_emcee"
+        throw(ArgumentError("transdim.informed_context requires transdim_pt_emcee"))
+    end
     # Toggleable models named by reference resolve against the target's own
     # noise models: the objects the sampler matches by identity.
     nm_run = target.params.config.noise_models
@@ -2369,6 +2377,11 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         kw[:offset_shift] = (td_block !== nothing && td_block !== false &&
                             _has(td_block, :offset_shift)) ?
             _transdim_offset_shift(td_block) : get(kw, :offset_shift, true)
+        if td_block !== nothing && td_block !== false && _has(td_block, :informed_context)
+            haskey(kw,:informed_context) && throw(ArgumentError(
+                "set informed_context in transdim or sampler.kwargs, not both"))
+            kw[:informed_context] = _get(td_block,:informed_context)
+        end
         return sample_transdim_pt_emcee(target, data; td = td, kw...)
     elseif name == "pt"
         # `pt_warm` used to be a second engine here; it is now

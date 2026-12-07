@@ -820,3 +820,91 @@ covariance (`nbatches=20`). Check error stability with longer batches than the
 mixing time. Missing source counts or zero flux return `NaN` with infinite
 error. As with occupancy, conditional-posterior tails must actually be sampled:
 BSM does not turn a frozen or nonstationary run into an evidence measurement.
+
+### Fixed informed-birth context (opt-in)
+
+`sample_transdim_pt_emcee(...; informed_context=:reference)` constructs the
+`InformedBirth` / `JointInformedBirth` context once, **before initializing the
+walkers**, from an isolated fixed-k MAP fit of the first `max_kplanet-1` slots.
+For `max_kplanet=1` the reference is the zero-planet model. To target a specific
+k=1↔2 edge inside a run allowing three planets, supply a k=1 reference summary
+or explicit periods; the automatic reference always uses the configured upper
+bound minus one, never the live chain's count. This sampler does not
+otherwise perform a base-model MAP fit; the extra fit runs only on this opt-in
+path, with its own RNG. Sampling priors, circular charts and the sampling RNGs
+are untouched by that fit. Retained parameters keep their original priors. Transit-time sets and CCF sets
+that refer to a removed planet are excluded from the temporary reference fit;
+the sampling data are unchanged.
+
+The RV periodogram uses `data.rv - rv_predictions(reference, data)[1]`: the
+fixed reference's Keplerians, offsets, trend and deterministic activity mean are
+removed; stochastic GP/AR/MA predictions are not subtracted. Peak amplitudes and
+phases are fitted to these same residuals. Joint births additionally build BLS
+peaks against the reference photometric residuals. RV searches cover each
+distinct free period prior range once; joint BLS uses their combined span. The resulting list is shared by all walkers and
+rungs and is never refreshed, even during burn-in or when empty. Peaks outside
+a proposed slot's support simply produce rejected draws. Joint births perform
+no subsequent filtering against the live active planets.
+
+Two alternatives avoid the automatic MAP fit:
+
+```julia
+# Equal-weight period centres (days). Amplitudes/phases are fitted ONCE to the
+# median-centred RV data, with no planets removed. No periodogram or MAP fit.
+result = sample_transdim_pt_emcee(target, data; td,
+    informed_context=(periods=[66.0, 132.0],))
+
+# Fixed-k MAP summary, in the sampling parametrization's physical units.
+result = sample_transdim_pt_emcee(target, data; td,
+    informed_context=(reference="base_map.json",))
+```
+
+The period-list amplitude/phase estimates use the existing RV residual helper,
+including prior-bounded rotation prewhitening when a rotation prior is present.
+
+The reference JSON schema is `{"k": 1, "map": {"P_k1": 132.0, ...}}`.
+It must contain **every free parameter of the first k planet slots and all
+free nuisance parameters**; inactive planet parameters are excluded. Fixed
+parameters may be omitted, or supplied with their configured fixed values.
+Angles are radians, epochs use the job's time convention, and names must match
+the physical sampling parametrization. Supply a MAP point explicitly; posterior
+median/derived science-table summaries are not silently treated as a MAP.
+Julia also accepts `(reference=(k=1, map=Dict(...)),)` directly. To export a
+`sample_map` result from a separately constructed base target:
+
+```julia
+using JSON3
+m = sample_map(base_target)
+write("base_map.json", JSON3.write(Dict("k" => 1,
+    "map" => Dict(zip(m.param_names, m.x_map)))))
+```
+
+The unchanged, normalized mixture density (including its log-period Jacobian,
+uniform-in-log-period floor and out-of-support rejection mass) is used both to draw births and
+to score reverse deaths. A proposal's period/amplitude/phase context depends
+only on these fixed inputs, so there is no chain adaptation. Existing
+conditional parameter mappings, boundary direction probabilities and slot/group
+factors still enter the exact Hastings ratio. The scientific target and model
+prior are unchanged. The fixed context does not imply that the run has mixed;
+check k transitions and occupancy diagnostics as usual.
+
+The default `informed_context=nothing` (also `:burnin`) retains the original
+per-walker caches and RNG stream bit for bit. Those caches are keyed by active
+periods rounded to one decimal in log-period and freeze when recording starts.
+A birth builds/refreshes peaks from its pre-birth state. A death scores its
+reverse birth from the post-death state and can seed a missing/empty training
+entry from that state, even though it does not increment the refresh counter.
+Thus a k=2 walker can seed a k=1 entry through a death's post-death state; the
+residuals are those of the surviving planet, not the full k=2 model. They need not represent the exact final burn-in state:
+a nonempty entry is refreshed every 500 training births; unseen/empty entries
+in production are computed deterministically from the source state without
+storage. A high-e state at the last refresh can therefore leave a poor frozen
+proposal even after its walker moves to another eccentricity in the same key.
+This is a mixing issue, not a change to the target density.
+
+`result.informed_context` records the fixed reference point and the actual
+periods, weights, RV amplitude and phase centres; `run_job` writes it to
+`informed_context.json`. It is `nothing` on the default path. Checkpoints preserve
+the complete fixed context and resume without refitting. The checkpoint
+fingerprint includes the input periods or the **contents** of a supplied
+reference summary; changing them rejects resume.

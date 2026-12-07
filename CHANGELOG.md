@@ -5,6 +5,15 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Fixed reference contexts for informed trans-dimensional births (opt-in).**
+  `informed_context=:reference` builds residual peaks once from a separate
+  base fixed-k MAP fit before sampling; explicit period lists and fixed-k MAP
+  summaries are also supported through Julia and `transdim.informed_context`.
+  The exact mixture density stays fixed for burn-in and production, including
+  empty contexts, and checkpoints resume without refitting. Jobs write the
+  actual peaks and kernel centres to `informed_context.json`. The default
+  per-walker burn-in context and random stream are unchanged.
+
 - **Fixed-k posterior pseudo-priors for trans-dimensional births.** Add
   `PosteriorInformedBirth`, a frozen BIC-selected Gaussian mixture in internal
   unconstrained coordinates with broadened tails, analytic Jacobians and
