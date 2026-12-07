@@ -14,7 +14,7 @@ Three-panel trans-dimensional summary:
   (3) Nₚ trace                 — n_planets vs sample, to eyeball whether the
       sampler actually jumps dimensions (vs sticking)
 
-Bars are colored along the `:cool` colormap. No titles (info in axes/labels).
+Bars use one pastel `:cool` colour. No titles (info in axes/labels).
 
 `split=true` (with `output`) writes each panel to its OWN file instead of the
 2×2 grid — `<base>_planets`, `_noise`, `_planets_trace`, `_noise_trace` — for
@@ -57,11 +57,10 @@ function plot_transdim_occupancy(chains, params=nothing;
         n_total = length(np)
         max_kp = max_kplanet !== nothing ? max_kplanet :
                  params !== nothing ? params.config.max_kplanet : Int(maximum(np))
-        # Occupancy bars are colored ALONG the :cool colormap BY THEIR VALUE
-        # (Nereus palette; a winning bar lands at the magenta end, low occupancy
-        # at the cyan end — consistent across both panels). The noise-trace
-        # raster's "on" cell uses the same magenta accent.
-        cool_accent = cgrad(NEREUS_CMAP)[1.0]
+        # Probability is already the bar height. Only the noise raster needs
+        # colour to encode a third quantity: whether a model is active.
+        bar_color = only(cool_pastel(1))
+        state_colors = cgrad([:white, last(cool_pastel(2; strength=0))])
 
         # noise-model occupancy panel (shared by both layouts)
         function draw_noise!(ax)
@@ -72,8 +71,7 @@ function plot_transdim_occupancy(chains, params=nothing;
             end
             labels = [String(p.second) for p in ncols]
             nprobs = [count(_draws(chains, p.first) .== 1.0) / n_total for p in ncols]
-            barplot!(ax, 1:length(ncols), nprobs; color=nprobs,
-                     colormap=NEREUS_CMAP, colorrange=(0, 1),
+            barplot!(ax, 1:length(ncols), nprobs; color=bar_color,
                      strokecolor=:black, strokewidth=1)
             hlines!(ax, 0.5; color=(:gray, 0.7), linestyle=:dash, linewidth=1.5)
             for (i, p) in enumerate(nprobs)
@@ -99,8 +97,8 @@ function plot_transdim_occupancy(chains, params=nothing;
             let f = Figure(; size = (560, 430)),
                 ax = Axis(f[1, 1]; xlabel="Number of planets  Nₚ",
                           ylabel="P(Nₚ | D)", xticks=0:max_kp0)
-                barplot!(ax, ks0, probs0; color=probs0, colormap=NEREUS_CMAP,
-                         colorrange=(0,1), strokecolor=:black, strokewidth=1)
+                barplot!(ax, ks0, probs0; color=bar_color,
+                         strokecolor=:black, strokewidth=1)
                 for (k, p) in zip(ks0, probs0)
                     p > 0.005 && text!(ax, k, p; text=lbl(p), align=(:center,:bottom),
                                        fontsize=14, offset=(0,3))
@@ -133,8 +131,10 @@ function plot_transdim_occupancy(chains, params=nothing;
                     for (i, p) in enumerate(ncols)
                         Mr[:, i] = (_draws(chains, p.first)[sidx0] .> 0.5)
                     end
-                    heatmap!(ax, sidx0, 1:length(ncols), Mr;
-                             colormap=cgrad([:white, cool_accent]), colorrange=(0,1))
+                    raster = heatmap!(ax, sidx0, 1:length(ncols), Mr;
+                                      colormap=state_colors, colorrange=(0,1))
+                    Colorbar(f[1, 2], raster; label="Noise model active",
+                             ticks=([0.0, 1.0], ["Off", "On"]))
                     ax.yticks = (1:length(ncols), [String(p.second) for p in ncols])
                     ylims!(ax, 0.5, length(ncols) + 0.5)
                     _save_plot(base*"_noise_trace"*ext, f; save_pdf=save_pdf, px_per_unit=2)
@@ -154,8 +154,8 @@ function plot_transdim_occupancy(chains, params=nothing;
                       ylabel="P(Nₚ | D)", xticks=0:max_kp)
         ks = collect(0:max_kp)
         probs = [count(np .== Float64(k)) / n_total for k in ks]
-        barplot!(ax_npb, ks, probs; color=probs, colormap=NEREUS_CMAP,
-                 colorrange=(0, 1), strokecolor=:black, strokewidth=1)
+        barplot!(ax_npb, ks, probs; color=bar_color,
+                 strokecolor=:black, strokewidth=1)
         for (k, p) in zip(ks, probs)
             p > 0.005 && text!(ax_npb, k, p; text=lbl(p), align=(:center, :bottom),
                                fontsize=14, offset=(0, 3))
@@ -173,7 +173,7 @@ function plot_transdim_occupancy(chains, params=nothing;
         ylims!(ax_npt, -0.3, max_kp + 0.3)
 
         # [2,2] noise-model trace — raster of which toggleable models are active
-        # over the run (rows = models, white = off, cool = on): the actual
+        # over the run (rows = models, white = off, magenta = on): the actual
         # trans-dim noise switching (or a model held on/off throughout).
         if has_noise
             ax_nt = Axis(fig[2, 2]; xlabel="Sample (post-burn-in, thinned)",
@@ -182,8 +182,10 @@ function plot_transdim_occupancy(chains, params=nothing;
             for (i, p) in enumerate(ncols)
                 Mr[:, i] = (_draws(chains, p.first)[sidx] .> 0.5)
             end
-            heatmap!(ax_nt, sidx, 1:length(ncols), Mr;
-                     colormap=cgrad([:white, cool_accent]), colorrange=(0, 1))
+            raster = heatmap!(ax_nt, sidx, 1:length(ncols), Mr;
+                              colormap=state_colors, colorrange=(0, 1))
+            Colorbar(fig[2, 3], raster; label="Noise model active",
+                     ticks=([0.0, 1.0], ["Off", "On"]))
             ax_nt.yticks = (1:length(ncols), [String(p.second) for p in ncols])
             ylims!(ax_nt, 0.5, length(ncols) + 0.5)
         end

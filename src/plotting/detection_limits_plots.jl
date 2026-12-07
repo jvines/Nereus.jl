@@ -111,7 +111,7 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
         rows = n <= max_samples ? collect(1:n) :
                round.(Int, range(1, n; length = max_samples))
         scatter!(ax, res.P_samples[rows], res.M_samples[rows];
-            color = log10.(res.P_samples[rows]), colormap = cool_pastel(256),
+            color = only(cool_pastel(1)),
             alpha = 0.22, markersize = 3, strokewidth = 0,
             label = "Posterior samples")
     end

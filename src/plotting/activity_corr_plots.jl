@@ -309,7 +309,7 @@ function plot_rv_activity_corr(chains, params, data;
             end
 
             Colorbar(ga[1:nrow, ncol + 1]; colormap = NEREUS_CMAP, limits = (0, span_t),
-                     label = "BJD - $(round(Int, tmin))", labelsize = 20, ticklabelsize = 16)
+                     label = "BJD - $(round(Int, tmin)) (d)", labelsize = 20, ticklabelsize = 16)
 
             if output !== nothing
                 mkpath(joinpath(output, "models"))

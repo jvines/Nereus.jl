@@ -474,11 +474,11 @@ function plot_orbit_skyplane(chains, params, data;
                               marker = sky_inst_marker(i),
                               markersize = 11,
                               strokewidth = 1.0, strokecolor = :black,
-                              label = _inst_display(ins))
+                              label = _inst_display(ins) => _time_legend_style(t_i .- t_min))
                 end
                 Colorbar(ga[1, 2]; colormap = NEREUS_CMAP,
                           limits = (0, t_max - t_min),
-                          label = "BJD - $(round(Int, t_min))")
+                          label = "BJD - $(round(Int, t_min)) (d)")
                 plotted_inst_obs = true
             catch err
                 @warn "Could not project RV epochs onto orbit" exception=err
@@ -591,8 +591,8 @@ Panels:
 Multi-instrument aware: the marginalisation it subtracts is the same one
 `iad_log_likelihood` performs — a shared (μα*, μδ) and one along-scan
 zero point per instrument, the sampled parallax subtracted — so the
-residuals shown are the residuals the fit actually sees. Instruments are distinguished by marker shape; colour
-stays on time.
+residuals shown are the residuals the fit actually sees. Instruments are
+distinguished by marker shape; colour shows time in the scan-angle panel.
 
 Returns the `Figure`. No-op (returns empty Figure) if `data.iad` is
 nothing or has no more transits than the marginalisation has parameters
@@ -654,9 +654,7 @@ function plot_iad_residuals(chains, params, data;
         errorbars!(ax_t, iad.t, resid, σs;
                     color = :black, linewidth = ERRBAR_LW)
         scatter!(ax_t, iad.t, resid;
-                  color = iad.t .- minimum(iad.t),
-                  colormap = NEREUS_CMAP,
-                  colorrange = (0, maximum(iad.t) - minimum(iad.t)),
+                  color = only(cool_pastel(1)),
                   marker = markers,
                   markersize = 11, strokewidth = 1.0,
                   strokecolor = :black)
@@ -669,12 +667,12 @@ function plot_iad_residuals(chains, params, data;
                text = "χ²/N = $(round(rms^2; digits=2))",
                align = (:left, :top), space = :relative, fontsize = 16)
 
-        # Colorbar for the time encoding (markers colored by BJD)
+        # Time is a third quantity only in the scan-angle panel.
         t_min_iad = minimum(iad.t); t_span_iad = maximum(iad.t) - t_min_iad
-        Colorbar(fig[1:2, 2];
+        Colorbar(fig[1, 2];
                   colormap = NEREUS_CMAP,
                   limits = (0.0, t_span_iad),
-                  label = "BJD − $(round(Int, t_min_iad))",
+                  label = "BJD − $(round(Int, t_min_iad)) (d)",
                   labelsize = 16, ticklabelsize = 14)
 
         _angle_units!([ax_psi, ax_t]; dims = :y, label = _abscissa_label)
@@ -868,20 +866,15 @@ function plot_pm_residuals(chains, params, data;
         hlines!(ax_ra,  0; color = :black, linestyle = :dash, linewidth = 1)
         hlines!(ax_dec, 0; color = :black, linestyle = :dash, linewidth = 1)
 
-        t_min = minimum(ts_ep); t_span = maximum(ts_ep) - t_min
         errorbars!(ax_ra, ts_ep, res_ra, σ_ra_ep;
                     color = :black, linewidth = ERRBAR_LW)
         scatter!(ax_ra, ts_ep, res_ra;
-                  color = ts_ep .- t_min,
-                  colormap = NEREUS_CMAP,
-                  colorrange = (0.0, t_span),
+                  color = only(cool_pastel(1)),
                   markersize = 14, strokewidth = 1.0, strokecolor = :black)
         errorbars!(ax_dec, ts_ep, res_dec, σ_dec_ep;
                     color = :black, linewidth = ERRBAR_LW)
         scatter!(ax_dec, ts_ep, res_dec;
-                  color = ts_ep .- t_min,
-                  colormap = NEREUS_CMAP,
-                  colorrange = (0.0, t_span),
+                  color = only(cool_pastel(1)),
                   markersize = 14, strokewidth = 1.0, strokecolor = :black)
 
         # Epoch labels offset from each point (anchored in data coords)
@@ -897,12 +890,6 @@ function plot_pm_residuals(chains, params, data;
                    text = "marginalized χ² = $(round(chi2_total; digits=2))",
                    align = (:left, :bottom), space = :relative, fontsize = 14)
         end
-
-        Colorbar(fig[1:2, 2];
-                  colormap = NEREUS_CMAP,
-                  limits = (0.0, t_span),
-                  label = "BJD − $(round(Int, t_min))",
-                  labelsize = 16, ticklabelsize = 14)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
                       (ax_dec, :y, u -> _dmu_dec_label(u * "/yr")))
@@ -1278,18 +1265,14 @@ function plot_g23h_residuals(chains, params, data;
         hlines!(ax_dec, 0; color = :black, linestyle = :dash, linewidth = 1)
 
         # Per-epoch marker so the 3 close-in-time Gaia epochs are
-        # distinguishable. Time colormap kept for visual coherence with
-        # the IAD / HGCA plots.
+        # distinguishable. Time is already on the x axis.
         epoch_markers = (:circle, :rect, :utriangle, :diamond, :dtriangle)
-        t_min = minimum(ts); t_span = maximum(ts) - t_min
         ax_ra_handles  = []
         for k in 1:5
             errorbars!(ax_ra, [ts[k]], [res_ra[k]], [σ_ra[k]];
                         color = :black, linewidth = ERRBAR_LW)
             h = scatter!(ax_ra, [ts[k]], [res_ra[k]];
-                          color = [ts[k] - t_min],
-                          colormap = NEREUS_CMAP,
-                          colorrange = (0.0, t_span),
+                          color = only(cool_pastel(1)),
                           marker = epoch_markers[k],
                           markersize = 14, strokewidth = 1.0,
                           strokecolor = :black,
@@ -1299,27 +1282,17 @@ function plot_g23h_residuals(chains, params, data;
             errorbars!(ax_dec, [ts[k]], [res_dec[k]], [σ_dec[k]];
                         color = :black, linewidth = ERRBAR_LW)
             scatter!(ax_dec, [ts[k]], [res_dec[k]];
-                      color = [ts[k] - t_min],
-                      colormap = NEREUS_CMAP,
-                      colorrange = (0.0, t_span),
+                      color = only(cool_pastel(1)),
                       marker = epoch_markers[k],
                       markersize = 14, strokewidth = 1.0,
                       strokecolor = :black)
         end
 
-        # Epoch legend in the top-right of the upper panel — solid black
-        # markers (legend ignores the colormap so we render them as
-        # neutral). Avoids the per-point text-overlap at the Gaia cluster.
+        # Epoch legend in the top-right of the upper panel. Avoids the
+        # per-point text-overlap at the Gaia cluster.
         axislegend(ax_ra; position = :rt, framevisible = false,
                     labelsize = 13, nbanks = 5,
                     orientation = :horizontal)
-
-        # Time colorbar so the cool-colormap encoding is interpretable
-        Colorbar(fig[1:2, 2];
-                  colormap = NEREUS_CMAP,
-                  limits = (0.0, t_span),
-                  label = "BJD − $(round(Int, t_min))",
-                  labelsize = 16, ticklabelsize = 14)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
                       (ax_dec, :y, u -> _dmu_dec_label(u * "/yr")))

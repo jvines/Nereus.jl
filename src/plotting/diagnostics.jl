@@ -584,6 +584,23 @@ function plot_corner(chains, params;
                                color = (first(cool_pastel(1)), 0.45)),
              _CornerContour(color = :black))
         fig = Base.invokelatest(pairplot, data_nt => layers; labels, pin...)
+        if density === :hexbin
+            bins = [p for ax in fig.content if ax isa Axis for p in ax.scene.plots
+                    if p isa Hexbin]
+            if !isempty(bins)
+                # One count scale across all panels makes the shared colorbar
+                # meaningful even when their peak densities differ.
+                hi = maximum(maximum(p.count_hex[]) for p in bins)
+                limits = (1.0, max(10.0, hi))
+                foreach(p -> p.colorrange = limits, bins)
+                # These body-only layers omit the diagonal: N parameters
+                # occupy N-1 rows and columns in PairPlots.
+                n = length(pnames) - 1
+                Colorbar(fig[1:n, n + 1], first(bins);
+                         label = "Draws per bin")
+                Makie.resize_to_layout!(fig)
+            end
+        end
 
         if output !== nothing
             mkpath(output)

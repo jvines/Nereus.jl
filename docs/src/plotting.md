@@ -680,7 +680,8 @@ chain):
 3. `Nₚ` trace — to eyeball whether the sampler actually jumps dimension
    vs sticking.
 
-Bars coloured along `:cool`. `run_job` writes `transdim/occupancy.png`
+Bars use one pastel `:cool` colour; the noise-state raster has an Off/On
+colorbar. `run_job` writes `transdim/occupancy.png`
 (only `save_pdf` is forwarded from `plot_kwargs`).
 
 !!! warning "Occupancy is model selection, not averaging"

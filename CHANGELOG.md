@@ -10,6 +10,13 @@ git history (`git log --first-parent develop`).
   preserving timing uncertainty without the artificial high-eccentricity smear
   from matching the reference's apastron longitude or the wall from aligning
   each draw's conjunction. Combined RV/astrometry folds use the same correction.
+
+- **Plot colours carry information.** Use single pastel cool colours for
+  detection-limit samples, occupancy bars, time-axis astrometric residuals and
+  beta-ladder points. Label the remaining density, noise-state, ladder-rung and
+  time colour scales, and match sample and time-coloured instrument legends to
+  their plotted markers.
+
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and
