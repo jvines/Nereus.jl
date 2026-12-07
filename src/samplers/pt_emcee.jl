@@ -1786,7 +1786,7 @@ in place.
     beta_min::Real = 1e-4,
     stretch_a::Real = 2.0,
     de_move::Real = DE_MOVE_DEFAULT,
-    init::Union{Nothing,Vector{Float64}} = nothing,
+    init = nothing,
     init_strategy::Symbol = :prior,
     map_init = nothing,
     map_fixed = nothing,
@@ -1837,6 +1837,7 @@ in place.
     resume::Bool = false,
     progress_log::Union{Nothing,AbstractString,Symbol} = nothing,
 )
+    init = _prepare_init(init, target; seed, matrix = true)
     _check_burnin("pt_emcee", n_steps, n_burnin; thin, checkpoint)
     isfinite(stray_dlnp) && stray_dlnp > 0 || throw(ArgumentError(
         "stray_dlnp must be finite and positive"))
@@ -1982,6 +1983,8 @@ in place.
     n_walkers_eff = let nw = max(n_walkers, 2 * n_dim + 2)
         nw + isodd(nw)
     end
+    init isa AbstractMatrix && size(init, 1) != n_walkers_eff && throw(ArgumentError(
+        "init matrix has $(size(init, 1)) walkers; expected $n_walkers_eff walkers"))
     # The pruning's record of its last pass (`_pt_prune_stranded!`).
     prune_mem = PruneMemory(n_temps, n_walkers_eff, n_dim)
 
@@ -2141,7 +2144,15 @@ in place.
     # A caller's `init` is written in the user's window; a target reused after
     # a fit carries moved circular windows, where Mo = 6.2 can sit outside
     # [-3.05, 3.23) and fail every retry below. Relabel a copy into them.
-    x_init = init === nothing ? nothing : circular_relabel_point!(copy(init), params)
+    x_init = if init isa AbstractMatrix
+        points = copy(init)
+        for w in axes(points, 1)
+            circular_relabel_point!(view(points, w, :), params)
+        end
+        points
+    else
+        init === nothing ? nothing : circular_relabel_point!(copy(init), params)
+    end
     init_seeds = rand(rng_master, UInt64, n_temps * n_walkers_eff)
     # Informed starts (`informed_init`, src/samplers/period_jump.jl): the
     # setups each walker's planets are drawn from, built once from the data.
@@ -2192,7 +2203,8 @@ in place.
                     end
                 elseif x_init !== nothing
                     @inbounds for d in 1:n_dim
-                        state[t, w, d] = x_init[d] + 1e-3 * randn(rng)
+                        center = x_init isa AbstractMatrix ? x_init[w, d] : x_init[d]
+                        state[t, w, d] = center + 1e-3 * randn(rng)
                     end
                 else
                     x_b = _draw_from_prior(target, rng; transit_jitter_start = true)

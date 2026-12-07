@@ -96,6 +96,7 @@ include("checkpoint_signals.jl") # signal flag, scoped handlers and cooperative 
 include("checkpoint.jl")        # sampler checkpoints: write, read, resume (needs Params, Data, priors)
 include("juliacall_compat.jl") # _is_under_juliacall + @maybe_threaded — gate every Julia threading construct so production workers don't deadlock under the Python GIL
 include("samplers/burnin_check.jl")  # n_burnin against n_steps, up front
+include("samplers/initialization.jl") # init dimensions, names and prior support
 include("samplers/nuts.jl")
 include("samplers/rjmcmc.jl")
 include("samplers/scouts.jl")   # scouted starts for the local samplers (rjmcmc, moms, cold NUTS)

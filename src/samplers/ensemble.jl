@@ -118,7 +118,7 @@ Works in unconstrained space (with transforms) by default.
     n_steps::Int = 5000,
     n_burnin::Int = 1000,
     thinning::Int = 1,
-    init::Union{Nothing, Vector{Float64}} = nothing,
+    init = nothing,
     seed::Int = 1,
     n_chains::Int = 1,
     show_progress::Bool = true,
@@ -132,6 +132,10 @@ Works in unconstrained space (with transforms) by default.
     n_scouts::Int = 16,
     de_move::Real = DE_MOVE_DEFAULT,
 )
+    init = _prepare_init(init, target; seed, matrix = true)
+    n_eff = max(n_walkers, 2 * n_unfrozen(target.params) + 2)
+    init isa AbstractMatrix && size(init, 1) != n_eff && throw(ArgumentError(
+        "init matrix has $(size(init, 1)) walkers; expected $n_eff walkers"))
     _check_burnin("ensemble", n_steps, n_burnin; thin = thinning, saved = true, checkpoint)
     n_scouts >= 0 || throw(ArgumentError("n_scouts must be ≥ 0"))
     p_de = _de_check(de_move)
@@ -440,7 +444,7 @@ end
 # return the kept draws as `MCMCChains.Chains`.
 function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
                          n_burnin::Int, thinning::Int,
-                         init::Union{Nothing, Vector{Float64}}, seed::Int,
+                         init, seed::Int,
                          n_chains::Int, show_progress::Bool,
                          ck_path::Union{Nothing, String}, ck_every::Float64,
                          resume::Bool; pre = nothing,
@@ -504,14 +508,17 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
         # Initialize walkers
         if init !== nothing
             # Scatter around provided init point (init is in bounded space)
-            length(init) == n_dim || throw(ArgumentError(
-                "init length ($(length(init))) must match n_dim ($n_dim)"))
             # Relabelled into the layout's circular windows first (src/circular.jl):
             # a reused target carries moved windows, and an angle outside its own
             # is out of support, or clamped onto the wall by transform_forward.
-            x_init = circular_relabel_point!(copy(init), params)
-            center = has_transform ? transform_forward(x_init, target.transform) : x_init
+            x_init = init isa AbstractMatrix ? nothing : circular_relabel_point!(copy(init), params)
+            center = x_init === nothing ? nothing :
+                has_transform ? transform_forward(x_init, target.transform) : x_init
             for j in 1:n_walkers
+                if init isa AbstractMatrix
+                    point = circular_relabel_point!(collect(view(init, j, :)), params)
+                    center = has_transform ? transform_forward(point, target.transform) : point
+                end
                 x[:, j] = center .+ 1e-4 .* randn(rng, n_dim)
             end
         else

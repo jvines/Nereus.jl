@@ -108,6 +108,10 @@ function run_job(cfg::AbstractDict)
             target = NereusTarget(params, data; unconstrained = false)
         end
 
+        # Validate against the actual loaded model, including frozen slots and
+        # data-dependent nuisance parameters, before starting a sampler task.
+        _validate_job_init(cfg, target)
+
         # --- Run sampler (with optional wall-clock watchdog) ----------
         # `timeout_sec` (top-level config) bounds the sampler call so a
         # pathological fit can't tie up a worker forever. Default = no
@@ -2269,7 +2273,21 @@ function _job_sampler_name(cfg)
     return String(_get(smp, :name; default = td ? "transdim_pt_emcee" : "pt_emcee"))
 end
 
+function _validate_job_init(cfg, target)
+    smp = _get(cfg, :sampler; default = Dict())
+    kw = _get(smp, :kwargs; default = Dict())
+    name = _job_sampler_name(cfg)
+    _has(kw, :init) && _validate_init(_get(kw, :init), target.params;
+                                   param_axis = name == "pt" ? 1 : 2)
+    if _has(kw, :init) && haskey(_SAMPLER_FNS, name) &&
+       !any(m -> :init in Base.kwarg_decl(m), methods(_SAMPLER_FNS[name]))
+        throw(ArgumentError("sampler \"$name\" does not accept init"))
+    end
+    return nothing
+end
+
 function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
+    _validate_job_init(cfg, target)
     # Default by shape: transdim_pt_emcee when a `transdim` block is present,
     # pt_emcee otherwise. Both for the same reason -- the affine-invariant
     # stretch move follows curved ridges, which `pt`'s coordinate-wise slice

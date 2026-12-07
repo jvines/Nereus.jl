@@ -87,6 +87,7 @@ const TEST_UNITS = [
     (name = "test_builder.jl", seconds = 11, files = ["test_builder.jl"]),
     (name = "test_new_samplers.jl", seconds = 150, files = ["test_new_samplers.jl"]),
     (name = "test_runner_dispatch.jl", seconds = 271, files = ["test_runner_dispatch.jl"]),
+    (name = "test_init_validation.jl", seconds = 425, files = ["test_init_validation.jl"]),
     (name = "test_rm.jl", seconds = 5, files = ["test_rm.jl"]),
     (name = "test_rv_offset_priors.jl", seconds = 17, files = ["test_rv_offset_priors.jl"]),
     (name = "test_tomography.jl", seconds = 36, files = ["test_tomography.jl"]),
