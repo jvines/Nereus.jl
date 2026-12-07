@@ -32,8 +32,9 @@ function _test_log_tick_labels(tickspec)
         (300., 4e4, [1000., 10000.], ["10^{3}", "10^{4}"]),
         (1e-3, 2., [0.001, 0.01, 0.1, 1.],
          ["10^{−3}", "10^{−2}", "10^{−1}", "10^{0}"]),
-        (1., 10., [1., 10.], ["10^{0}", "10^{1}"]),
-        (9., 110., [10., 100.], ["10^{1}", "10^{2}"]),
+        (1., 10., [1., 2., 5., 10.], ["1", "2", "5", "10"]),
+        (0.7, 49., [1., 2., 5., 10., 20.], ["1", "2", "5", "10", "20"]),
+        (9., 110., [10., 20., 50., 100.], ["10", "20", "50", "100"]),
         (5., 2e6, 10. .^ (1:6), ["10^{$e}" for e in 1:6]),
         (4., 40., [5., 10., 20.], ["5", "10", "20"]),
         (15., 45., [20., 30., 40.], ["20", "30", "40"]),
@@ -47,8 +48,7 @@ function _test_log_tick_labels(tickspec)
         @test length(values) == length(expected_values) && values ≈ expected_values
         @test _tick_label_text.(labels) == expected_labels
         @test !any(occursin("×"), _tick_label_text.(labels))
-        ndecades = floor(Int, log10(hi)) - ceil(Int, log10(lo)) + 1
-        if ndecades >= 2
+        if all(v -> v == 10.0^round(log10(v)), values)
             @test all(label -> label isa Nereus.Makie.RichText, labels)
         else
             @test all(label -> label isa AbstractString, labels)

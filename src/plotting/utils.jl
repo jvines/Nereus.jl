@@ -7,8 +7,9 @@ using Random: Random, randperm, MersenneTwister
 """
     _log_ticks(lo, hi)
 
-Readable, in-range major ticks for a base-10 log axis. When at least two
-decades are visible, label only those decades with rich-text powers of ten.
+Readable, in-range major ticks for a base-10 log axis. When at least three
+decades are visible (or two, on a range whose plain labels would leave
+0.01–1000), label only those decades with rich-text powers of ten.
 Otherwise use plain 1-2-5 numbers, then denser mantissas or decimal spacing
 when needed to keep at least three labels. Never use scientific mantissas.
 Pair with `Makie.IntervalsBetween(9)` for unlabelled 2–9 minor ticks between
@@ -49,7 +50,11 @@ function _log_tickvalues(lo::Real, hi::Real)
     loglo, loghi = log10(lo), log10(hi)
     ticks = [10.0^e for e in ceil(Int, loglo):floor(Int, loghi)]
     filter!(v -> lo <= v <= hi, ticks)
-    length(ticks) >= 2 && return ticks
+    # Three or more decades: decades only. Two decades: decades only when
+    # plain 1-2-5 labels would be long (beyond 0.01–1000, e.g. "20000");
+    # otherwise 1, 2, 5, 10, 20 reads better than a bare 10^0, 10^1.
+    length(ticks) >= 3 && return ticks
+    length(ticks) == 2 && (lo < 0.01 || hi >= 1000) && return ticks
     for mantissas in ((1, 2, 5), (1, 2, 3, 5), 1:9)
         ticks = [m * 10.0^e for e in floor(Int, loglo):ceil(Int, loghi)
                  for m in mantissas if lo <= m * 10.0^e <= hi]
