@@ -128,6 +128,19 @@ end
         files = readdir(joinpath(dir, "models"))
         @test "rv_phasefold_astrom_sky_K1.png" in files
         @test "rv_phasefold_astrom_sky_K1_gaia.png" in files
+        # The combined panel shares the exact RV grid and envelopes, including
+        # periastron registration and the unchanged max-lp reference.
+        rvfig = plot_rv_phasefold(chains, target.params, target.data;
+                                  planet=1, color_by=cb, n_draws=50)
+        Mk = Nereus.CairoMakie.Makie
+        rvax = first(c for c in rvfig.content if c isa Nereus.Axis)
+        jointax = first(c for c in fig.content if c isa Nereus.Axis)
+        rb = [p for p in rvax.scene.plots if p isa Mk.Band]
+        jb = [p for p in jointax.scene.plots if p isa Mk.Band]
+        @test length(rb) == length(jb) == 3
+        for (r,j) in zip(rb,jb), side in 1:2
+            @test r[side][] == j[side][]
+        end
     end
     @test_throws ArgumentError plot_rv_phasefold_astrom_sky(chains, target.params,
                                    target.data; color_by = :phase)

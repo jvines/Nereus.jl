@@ -1,8 +1,18 @@
 using Nereus, Test, MCMCChains
 
 # One reference and one displaced posterior draw, represented with every time
-# anchor. A one-draw band must reproduce that draw at the reference's epochs;
-# re-centring on the draw's Tp/Tc would erase the timing uncertainty.
+# anchor. The median reproduces the registered draw; the envelopes include the
+# unchanged reference, even for this deliberately unrepresentative one-draw pool.
+# Independent oracle: select the reference periastron nearest the cycle centre,
+# and the draw's periastron nearest that event. Only a translation, no P scaling.
+function _independent_peri_shift(draw, ref, data, k, centre)
+    pr, pd = planet_P(ref,k), planet_P(draw,k)
+    tr, td = Nereus._planet_Tp(ref,data,k), Nereus._planet_Tp(draw,data,k)
+    tr += round((centre-tr)/pr)*pr
+    td += round((tr-td)/pd)*pd
+    return td-tr
+end
+
 function _epoch_band_fixture(kind)
     t = collect(range(100.0, 120.0; length = 41))
     data = Data(; t_rv = t, rv = zeros(length(t)), rv_err = ones(length(t)),
@@ -36,7 +46,7 @@ function _epoch_band_fixture(kind)
     return params, data, chains
 end
 
-@testset "fold bands preserve physical epochs for every time anchor" begin
+@testset "fold bands register periastron for every time anchor" begin
     for kind in (:Tp, :Tc, :phic, :Mo)
         @testset "$kind" begin
             params, data, chains = _epoch_band_fixture(kind)
@@ -47,28 +57,87 @@ end
             # RV phase zero is the reference conjunction, nearest the data.
             t0 = Nereus._fold_epoch(ref, data, 1)
             t = t0 .+ ph .* P
-            expected = Nereus.compute_rv_model_planet(draw, data, t, 1)
+            delta = _independent_peri_shift(draw, ref, data, 1, t0)
+            expected = Nereus.compute_rv_model_planet(draw, data, t .+ delta, 1)
             fb = Nereus._fold_band(chains, params, data, ref, 1, [2], ph; n_draws = 1)
-            @test fb.band.median ≈ expected
+            @test maximum(abs, fb.band.median .- expected) < 0.003
+            # A one-draw posterior has zero-width quantiles, even when the
+            # independently chosen reference line lies elsewhere.
+            for edge in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3)
+                @test getfield(fb.band, edge) == fb.band.median
+            end
             for chunk in (7, length(ph))
                 ci = Nereus.compute_ci_bands(chains, params, data, t; planet = 1,
-                        pool = [2], n_draws = 1, fold_phase = ph, fold_t0 = t0, grid_chunk = chunk)
-                @test ci.median ≈ expected
-                @test ci.lo1 == ci.hi1
+                        pool = [2], n_draws = 1, fold_phase = ph, fold_t0 = t0, fold_reference = ref, grid_chunk = chunk)
+                @test maximum(abs, ci.median .- expected) < 0.003
+                @test all(getfield(ci, edge) == ci.median for edge in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3))
             end
+            # Omitting fold_t0 must infer this JD cycle, rather than epoch 0.
+            inferred = Nereus.compute_ci_bands(chains,params,data,t; planet=1,
+                pool=[2],n_draws=1,fold_phase=ph,fold_reference=ref)
+            @test maximum(abs,inferred.median .- expected) < 0.003
             # The transit fold's epochs follow its actual data-fold convention.
             ta = planet_time_anchor(ref, 1)
             t0p = kind === :Tp || kind === :Tc ? ta : kind === :phic ?
                   phic_to_tc(ta, P, params.config.parametrization.t_ref_c) : data.t_ref
             tp = t0p .+ ph .* P
-            expected_phot = Nereus.compute_transit_model_on_grid(draw, data, tp, 1;
+            delta = _independent_peri_shift(draw, ref, data, 1, t0p)
+            expected_phot = Nereus.compute_transit_model_on_grid(draw, data, tp .+ delta, 1;
                                 planet = 1, trend = false, exposure = 0.001)
             ci = Nereus.compute_transit_ci_bands(chains, params, data, tp, 1;
-                    planet = 1, pool = [2], n_draws = 1, fold_phase = ph,
+                    planet = 1, pool = [2], n_draws = 1, fold_phase = ph, fold_reference = ref,
                     trend = false, exposure = 0.001)
             @test minimum(expected_phot) < 0.999
             @test ci.median ≈ expected_phot
-            @test ci.lo1 == ci.hi1
+            @test all(getfield(ci, edge) == ci.median for edge in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3))
+            # A cropped/asymmetric view must not choose a different cycle.
+            cropped = Nereus.compute_transit_ci_bands(chains,params,data,tp[201:end],1;
+                planet=1,pool=[2],n_draws=1,fold_phase=ph[201:end],fold_reference=ref,
+                trend=false,exposure=0.001)
+            @test cropped.median ≈ ci.median[201:end]
         end
     end
+end
+
+@testset "low-e omega gauge does not broaden a constrained conjunction" begin
+    params,data,chains = _epoch_band_fixture(:Tc)
+    arr = copy(chains.value.data)
+    nm = String.(names(chains))
+    for (i,w) in enumerate((-π/2,π/2))
+        for (name,value) in (("P_k1",10.),("Tc_k1",110.),
+                             ("sesinw_k1",sqrt(1e-8)*sin(w)),
+                             ("secosw_k1",sqrt(1e-8)*cos(w)))
+            arr[i,findfirst(==(name),nm),1] = value
+        end
+    end
+    chains = Chains(arr,names(chains))
+    ref = Nereus._theta_from_chain_row(chains,params,1)
+    ph = collect(range(-0.5,0.5; length=1000))
+    fb = Nereus._fold_band(chains,params,data,ref,1,[1,2],ph;n_draws=2,refine=true)
+    @test maximum(fb.band.hi1 .- fb.band.lo1) < 0.01
+    @test maximum(abs,fb.band.median .- fb.line) < 0.003
+end
+
+@testset "cropping an apastron-centred transit fold preserves registration" begin
+    params,data,chains = _epoch_band_fixture(:Tc)
+    arr = copy(chains.value.data)
+    nm = String.(names(chains))
+    for i in 1:2
+        pd = i == 1 ? 10.0 : 10.1
+        tc = tp_to_tc(i == 1 ? 110.0 : 110.02,pd,0.9,-π/2)
+        for (name,value) in (("Tc_k1",tc),("sesinw_k1",-sqrt(0.9)),("secosw_k1",0.0))
+            arr[i,findfirst(==(name),nm),1] = value
+        end
+    end
+    chains = Chains(arr,names(chains))
+    ref = Nereus._theta_from_chain_row(chains,params,1)
+    ph = collect(range(-0.02,0.02; length=301))
+    t0 = Nereus._planet_Tc(ref,data,1)
+    t = t0 .+ ph.*planet_P(ref,1)
+    ci = Nereus.compute_transit_ci_bands(chains,params,data,t,1;
+        planet=1,pool=[2],n_draws=1,fold_phase=ph,fold_reference=ref,trend=false)
+    cropped = Nereus.compute_transit_ci_bands(chains,params,data,t[151:end],1;
+        planet=1,pool=[2],n_draws=1,fold_phase=ph[151:end],fold_reference=ref,trend=false)
+    @test minimum(ci.median) < 0.999
+    @test cropped == NamedTuple{propertynames(ci)}(Tuple(getfield(ci,k)[151:end] for k in propertynames(ci)))
 end
