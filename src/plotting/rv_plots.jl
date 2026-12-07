@@ -452,9 +452,9 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
         curve_pri = compute_rv_model_on_grid(theta_med, data, t_dense; include_trend=true, comp=1)
         curve_sec = compute_rv_model_on_grid(theta_med, data, t_dense; include_trend=true, comp=2)
         lines!(ax, t_dense .- tmin, curve_pri; color=SB2_PRI_COLOR, linewidth=MODEL_LW+0.4,
-               label="primary (K_A + planet)")
+               label=rich("primary (K", subscript("A"), " + planet)"))
         lines!(ax, t_dense .- tmin, curve_sec; color=SB2_SEC_COLOR, linewidth=MODEL_LW+0.4,
-               label="secondary (−K_B)")
+               label=rich("secondary (−K", subscript("B"), ")"))
 
         for (cval, ccol, clab) in ((1, SB2_PRI_COLOR, "primary (A)"),
                                     (2, SB2_SEC_COLOR, "secondary (B)"))
@@ -527,8 +527,10 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
         t_fine = t0 .+ ph_fine .* P
         curve_pri = compute_rv_model_planet(theta_med, data, t_fine, binary_k; comp=1)
         curve_sec = compute_rv_model_planet(theta_med, data, t_fine, binary_k; comp=2)
-        lines!(ax, ph_fine, curve_pri; color=SB2_PRI_COLOR, linewidth=MODEL_LW+0.4, label="primary (+K_A)")
-        lines!(ax, ph_fine, curve_sec; color=SB2_SEC_COLOR, linewidth=MODEL_LW+0.4, label="secondary (−K_B)")
+        lines!(ax, ph_fine, curve_pri; color=SB2_PRI_COLOR, linewidth=MODEL_LW+0.4,
+               label=rich("primary (+K", subscript("A"), ")"))
+        lines!(ax, ph_fine, curve_sec; color=SB2_SEC_COLOR, linewidth=MODEL_LW+0.4,
+               label=rich("secondary (−K", subscript("B"), ")"))
         hlines!(ax, 0; color=(:gray, 0.5), linestyle=:dot, linewidth=1)
 
         for (cval, ccol, clab) in ((1, SB2_PRI_COLOR, "primary (A)"),

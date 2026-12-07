@@ -9,6 +9,24 @@ function _tick_label_text(label::Nereus.Makie.RichText)
     return label.type === :sup ? "^{" * text * "}" : text
 end
 
+_plot_label_text(label::AbstractString) = String(label)
+_plot_label_text(label::Nereus.Makie.RichText) = join(_plot_label_text.(label.children))
+
+@testset "astronomical plotting units use real subscripts" begin
+    for (unit, base, sub) in (("M_jup", "M", "Jup"), ("M_sun", "M", "⊙"),
+                              ("M_earth", "M", "⊕"), ("R_jup", "R", "Jup"),
+                              ("R_earth", "R", "⊕"), ("S_earth", "S", "⊕"),
+                              ("rho_sun", "ρ", "⊙"))
+        label = Nereus._plot_unit(unit)
+        @test label isa Nereus.Makie.RichText
+        @test _plot_label_text(label) == base * sub
+        @test !occursin('_', _plot_label_text(label))
+        @test label.children[2].type === :sub
+        @test _plot_label_text(label.children[2]) == sub
+    end
+    @test Nereus._plot_unit("m/s") == "m/s"
+end
+
 function _test_log_tick_labels(tickspec)
     for (lo, hi, expected_values, expected_labels) in (
         (5., 2e6, [10., 1000., 100000.], ["10^{1}", "10^{3}", "10^{5}"]),
@@ -17,7 +35,8 @@ function _test_log_tick_labels(tickspec)
         (1e8, 3e8, [1e8, 2e8, 3e8], ["10^{8}", "2.0×10⁸", "3.0×10⁸"]),
         (0.01, 100., [0.01, 0.1, 1., 10., 100.],
          ["10^{−2}", "10^{−1}", "10^{0}", "10^{1}", "10^{2}"]),
-        (0.8, 3.2, [1., 2., 3.], ["1", "2", "3"]))
+        (0.8, 3.2, [1., 2., 3.], ["1", "2", "3"]),
+        (1e-8, 4e-8, [1e-8, 2e-8, 3e-8], ["10^{−8}", "2.0×10⁻⁸", "3.0×10⁻⁸"]))
         values, labels = Nereus.Makie.get_ticks(tickspec, log10,
             Nereus.Makie.automatic, lo, hi)
         @test values ≈ expected_values
@@ -27,6 +46,19 @@ end
 
 @testset "shared log tick labels preserve powers and readable numbers" begin
     _test_log_tick_labels(Nereus._log_ticks)
+end
+
+@testset "log formatting accepts RichText without inspecting its text" begin
+    for ticks in ([1e-8, 2e-8, 3e-8], [1e8, 2e8, 3e8])
+        numeric = [Nereus.rich("tick ", Nereus.superscript(string(i))) for i in 1:3]
+        labels = Nereus._log_ticklabels(ticks, numeric)
+        @test _tick_label_text(first(labels)) ==
+            (first(ticks) < 1 ? "10^{−8}" : "10^{8}")
+        @test labels[2] === numeric[2]
+        @test labels[3] === numeric[3]
+    end
+    numeric = [Nereus.rich("label ", string(i)) for i in 1:3]
+    @test Nereus._log_ticklabels([5., 10., 20.], numeric) == numeric
 end
 
 @testset "period ticks use powers alone while narrow y ranges stay readable" begin
@@ -76,23 +108,32 @@ end
         [5., 10., NaN, 20.], counts, 0.9, 1, 1., 10000.,
         [1., 2., NaN, 4.], [2., 4., NaN, 8.], [50, 49, 0, 20],
         Float64[], Float64[], 10)
-    for quantity in (:K, :mass), threshold in (50, 30)
+    for (quantity, confidence) in ((:K, 0.9), (:K, 0.95), (:K, 0.997), (:mass, 0.997)),
+        threshold in (50, 30)
+        current = DetectionLimitResult(res.P_centers, res.P_edges, res.K_limit,
+            res.n_in_bin, confidence, res.planet_index, res.prior_P_lo, res.prior_P_hi,
+            res.M_limit_95, res.M_limit_997, res.n_mass_in_bin,
+            res.P_samples, res.M_samples, res.min_samples_per_bin)
         # The 50 case checks the default, the 30 case checks the keyword.
         kw = threshold == 50 ? (;) : (; sparse_threshold = threshold)
-        fig = plot_detection_limits(res; quantity, kw...)
+        fig = plot_detection_limits(current; quantity, kw...)
         ax = only(c for c in fig.content if c isa Axis)
         @test !any(p -> p isa Scatter, ax.scene.plots)
         legend = _test_legend_inside(fig, ax)
         entries = [e for (_, group) in legend.entrygroups[] for e in group]
         labels = [e.attributes[:label][] for e in entries]
-        credible = quantity === :K ? "90" : "99.7"
+        credible = quantity === :K ? string(100 * confidence) : "99.7"
+        credible = replace(credible, r"\.0$" => "")
         @test "Excluded ($credible% credible)" in labels
         @test "$credible% upper limit" in labels
         sparse_label = "limit from < $threshold posterior draws"
-        @test sparse_label in labels
+        @test count(==(sparse_label), labels) == 1
+        @test length(labels) == (quantity === :K ? 3 : 4)
         sparse_entry = only(e for e in entries if e.attributes[:label][] == sparse_label)
         @test only(sparse_entry.elements) isa Nereus.Makie.LineElement
-        @test only(sparse_entry.elements).attributes[:linestyle][] == :dash
+        @test only(sparse_entry.elements).attributes[:linestyle][] ==
+            (quantity === :K && confidence == 0.95 ? :dash : :solid)
+        @test 0 < only(sparse_entry.elements).attributes[:alpha][] < 1
         @test only(sparse_entry.elements).attributes[:linecolor][] ==
               last(Nereus.cool_pastel(4; strength = 0.15))
         limits = quantity === :K ? res.K_limit : res.M_limit_997
@@ -109,8 +150,32 @@ end
             p, left, right = only(t for t in segments if t[2][1] == res.P_edges[i])
             @test [left[1], right[1]] == res.P_edges[i:i+1]
             @test [left[2], right[2]] == fill(limits[i], 2)
-            style = occupancy[i] < threshold ? :dash : :solid
+            style = quantity === :K && confidence == 0.95 ? :dash : :solid
             @test p.linestyle[] == Nereus.Makie.to_linestyle(style)
+            @test p.alpha[] == (occupancy[i] < threshold ?
+                only(sparse_entry.elements).attributes[:alpha][] : 1)
+        end
+        if quantity === :mass
+            inner = filter(p -> p isa Nereus.Makie.Lines &&
+                p.color[] == Nereus.cool_pastel(4; strength = 0.15)[2], ax.scene.plots)
+            @test length(inner) == 2
+            @test all(p -> p.linestyle[] == Nereus.Makie.to_linestyle(:dash), inner)
+            for i in (1, 2, 4)
+                p = only(p for p in inner if isfinite(p[1][][3i-2][2]))
+                @test p[1][][3i-2][2] == res.M_limit_95[i]
+                @test p.alpha[] == (occupancy[i] < threshold ?
+                    only(sparse_entry.elements).attributes[:alpha][] : 1)
+            end
+            @test ax.ylabel[] isa Nereus.Makie.RichText
+            @test _plot_label_text(ax.ylabel[]) == "True companion mass (MJup)"
+            @test !occursin('_', _plot_label_text(ax.ylabel[]))
+        end
+        for entry in entries
+            label = entry.attributes[:label][]
+            label in ("95% upper limit", "99.7% upper limit") || continue
+            @test only(entry.elements).attributes[:linestyle][] ==
+                (label == "95% upper limit" ? :dash : :solid)
+            @test only(entry.elements).attributes[:alpha][] == 1
         end
         band = only(p for p in ax.scene.plots if p isa Nereus.Makie.Band)
         lower, upper = band[1][], band[2][]
@@ -179,6 +244,7 @@ end
             25., quantity, -10., 1)
         fig = plot_detectability(res)
         ax = only(c for c in fig.content if c isa Axis)
+        @test !occursin('_', _plot_label_text(ax.ylabel[]))
         for tickspec in (ax.xticks[], ax.yticks[])
             _test_log_tick_labels(tickspec)
             values, labels = Nereus.Makie.get_ticks(tickspec, log10,

@@ -177,7 +177,7 @@ function _plot_detrend_broken(t::Vector{Float64}, flux::Vector{Float64},
     n_seg = length(segments)
 
     t_disp = t .- time_offset
-    x_label = time_offset == 0 ? "BJD_TDB" :
+    x_label = time_offset == 0 ? rich("BJD", subscript("TDB")) :
               "Time (BJD − $(round(Int, time_offset)))"
 
     # Per-segment x-axis ranges (in display time)

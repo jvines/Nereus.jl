@@ -104,20 +104,20 @@ function _sci_unit_latex(u)
     return f === nothing ? "\\mathrm{$(_mtxt(u))}" : f[2]
 end
 
-# Single-line axis label `$symbol$ (unit)` — for x-axes.
-function _sci_label(name, params)
+# Raw-chain diagnostics omit units because their angles have not been converted.
+# Science plots display the converted unit alongside the symbol.
+function _sci_label(name, params; show_unit::Bool = true)
     sym = _sci_sym(name)
     is_implied_K(String(name), params) && (sym *= "\\;[\\mathrm{implied}]")
     # A free TTV offset says which transit it holds (src/ttv.jl).
     ep = ttv_name_epoch(params.config, String(name))
     ep === nothing || (sym *= "\\;[\\mathrm{epoch}\\;$ep]")
-    u = _sci_unit_latex(first(sci_param_unit(name, params)))
+    u = show_unit ? _sci_unit_latex(first(sci_param_unit(name, params))) : ""
     return latexstring(u == "" ? sym : sym * "\\;(" * u * ")")
 end
 
 # Two-line y-axis label (symbol over unit). MathTeXEngine can't line-break a
-# LaTeXString, so the y-label is a UNICODE string (greek γ/σ/ω, digit subscripts
-# — same intent as LaTeX, just newline-able) with the unit on the next line.
+# LaTeXString, so use Unicode symbols and rich text for astronomical units.
 const _SUBD = Dict('0'=>'₀','1'=>'₁','2'=>'₂','3'=>'₃','4'=>'₄',
                    '5'=>'₅','6'=>'₆','7'=>'₇','8'=>'₈','9'=>'₉')
 _subn(s) = join(get(_SUBD, c, c) for c in string(s))
@@ -192,7 +192,10 @@ function _sci_ylabel(name, params)
     ep = ttv_name_epoch(params.config, String(name))
     ep === nothing || (sym *= " [epoch $ep]")
     u = first(sci_param_unit(name, params))
-    return u == "" ? sym : sym * "\n(" * u * ")"
+    isempty(u) && return sym
+    unit = _plot_unit(u)
+    return unit isa AbstractString ? sym * "\n(" * unit * ")" :
+                                    rich(sym, "\n(", unit, ")")
 end
 
 # Chain values of `name` in the unit its axis label states. The labels above

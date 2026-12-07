@@ -17,19 +17,35 @@ Pass this callback as `xticks` or `yticks` so zooming recomputes the ticks.
 """
 function _log_ticks(lo::Real, hi::Real)
     ticks = _log_tickvalues(lo, hi)
+    return ticks, _log_ticklabels(ticks, Makie.get_ticklabels(Makie.automatic, ticks))
+end
+
+function _log_ticklabels(ticks, numeric_labels)
     exponents = round.(Int, log10.(ticks))
     decades = ticks .== 10.0 .^ exponents
-    all_decades = all(decades)
-    numeric_labels = Makie.get_ticklabels(Makie.automatic, ticks)
-    labels = map(eachindex(ticks)) do i
-        if decades[i] && (all_decades || occursin("×10", numeric_labels[i]))
+    # Showoff's automatic scientific-format decision depends on numeric span.
+    # Labels can be String or RichText; their contents never determine format.
+    scientific = all(decades) || abs(log10(last(ticks) - first(ticks))) > 4
+    return map(eachindex(ticks)) do i
+        if decades[i] && scientific
             exponent = replace(string(exponents[i]), "-" => Makie.MINUS_SIGN)
             rich("10", superscript(exponent; offset = Makie.Vec2f(0.1f0, 0.0f0)))
         else
             numeric_labels[i]
         end
     end
-    return ticks, labels
+end
+
+# Subscripts match the astronomical units in science_tables.jl's _UNIT_FORMS.
+# Unit keys are data; these helpers never parse a rendered axis label.
+const _PLOT_UNIT_PARTS = Dict(
+    "M_jup" => ("M", "Jup"), "M_sun" => ("M", "⊙"), "M_earth" => ("M", "⊕"),
+    "R_jup" => ("R", "Jup"), "R_earth" => ("R", "⊕"),
+    "S_earth" => ("S", "⊕"), "rho_sun" => ("ρ", "⊙"))
+
+function _plot_unit(unit::AbstractString)
+    parts = get(_PLOT_UNIT_PARTS, unit, nothing)
+    return parts === nothing ? unit : rich(parts[1], subscript(parts[2]))
 end
 
 function _log_tickvalues(lo::Real, hi::Real)

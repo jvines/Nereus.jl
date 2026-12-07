@@ -17,9 +17,29 @@
 #     regression names itself instead of showing up as a vibe.
 
 using Nereus, Test
+using MCMCChains
+using LaTeXStrings: LaTeXString
 using CairoMakie: Makie
 
 const _MTE = Makie.MathTeXEngine
+
+@testset "raw-chain diagnostic axes render parameter subscripts" begin
+    t = collect(2_460_001.0:2_460_030.0)
+    data = Data(; t_rv = t, rv = zeros(30), rv_err = ones(30))
+    params = Params(; max_kplanet = 1, planet_modes = [RV_ONLY], data,
+        instruments = InstrumentConfig(rv = ["SIM"]))
+    ch = Chains(reshape(hcat(collect(1.0:32.0), -collect(1.0:32.0)), 32, 2, 1),
+                [:K_k1, :lp])
+    @test Nereus._sci_label("omega_k1", params; show_unit = false) ==
+          Nereus.latexstring("\\omega_{1}")
+    for figs in (plot_trace(ch, params), plot_posteriors(ch, params),
+                 Nereus.plot_posteriors_lp(ch, params))
+        ax = first(c for c in figs["K_k1"].content if c isa Makie.Axis)
+        label = ax.xlabel[] == "Iteration" ? ax.ylabel[] : ax.xlabel[]
+        @test label isa LaTeXString
+        @test label == Nereus.latexstring("K_{1}")
+    end
+end
 
 # MathTeXEngine's own `showerror` is broken (it throws UndefVarError on :tex),
 # so never let the exception escape to be printed — only its existence matters.
