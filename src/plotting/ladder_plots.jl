@@ -27,6 +27,25 @@ function _running_mean(v::AbstractVector{<:Real}, window::Integer)
     return out
 end
 
+# Plot at most 2000 points per curve, reading the exact original trailing mean
+# at those steps. Even a disk-backed million-step history needs bounded RAM.
+function _ladder_plot_mean(v::AbstractVector{<:Real}, steps, window::Integer)
+    w = max(1, Int(window))
+    out = Vector{Float64}(undef, length(steps))
+    acc = 0.0
+    j = 1
+    @inbounds for i in eachindex(v)
+        acc += v[i]
+        i > w && (acc -= v[i - w])
+        if i == steps[j]
+            out[j] = acc / min(i, w)
+            j += 1
+            j > length(steps) && break
+        end
+    end
+    return out
+end
+
 """
     plot_ladder_rates(result; output=nothing, fmt=:png, save_pdf=false,
                       figsize=(1000, 900), window=25)
@@ -70,7 +89,7 @@ function plot_ladder_rates(result;
 
     with_theme(nereus_theme()) do
         cols  = cool_pastel(n_temps)
-        steps = 1:n_steps
+        steps = unique!(round.(Int, range(1, n_steps; length = min(n_steps, 2000))))
         fig = Figure(; size = figsize)
         ax_T = Axis(fig[1, 1]; ylabel = "T", xscale = log10, yscale = log10)
         ax_s = Axis(fig[2, 1]; ylabel = rich("T", subscript("swap")), xscale = log10)
@@ -81,14 +100,14 @@ function plot_ladder_rates(result;
 
         # Hot first, so the cold rungs -- the ones that are read -- end on top.
         for t in n_temps:-1:1
-            T = 1 ./ view(L.betas, :, t)
+            T = [1 / L.betas[s, t] for s in steps]
             all(x -> isfinite(x) && x > 0, T) || continue   # β = 0 has no place on a log axis
             lines!(ax_T, steps, T; color = cols[t], linewidth = 2)
         end
         for t in (n_temps - 1):-1:1
-            lines!(ax_s, steps, _running_mean(view(L.swap_rate, :, t), window);
+            lines!(ax_s, steps, _ladder_plot_mean(view(L.swap_rate, :, t), steps, window);
                    color = (cols[t], 0.85), linewidth = 1.5)
-            lines!(ax_d, steps, _running_mean(view(L.swap_distance, :, t), window);
+            lines!(ax_d, steps, _ladder_plot_mean(view(L.swap_distance, :, t), steps, window);
                    color = (cols[t], 0.85), linewidth = 1.5)
         end
         xlims!(ax_d, 1, n_steps)

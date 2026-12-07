@@ -19,6 +19,36 @@ using Serialization
 
 const _CHECKPOINT_FORMAT = 1
 
+# Serialize state fields individually rather than encoding their NamedTuple's
+# concrete field types. Streaming fields can then deserialize to ordinary
+# arrays without requiring the original temporary view/wrapper types.
+struct _CheckpointEnvelope
+    format::Int
+    sampler::String
+    fingerprint::NamedTuple
+    state::NamedTuple
+end
+
+function Serialization.serialize(s::Serialization.AbstractSerializer, ck::_CheckpointEnvelope)
+    Serialization.serialize_type(s, _CheckpointEnvelope)
+    serialize(s, ck.format)
+    serialize(s, ck.sampler)
+    serialize(s, ck.fingerprint)
+    serialize(s, keys(ck.state))
+    for value in values(ck.state)
+        serialize(s, value)
+    end
+end
+
+function Serialization.deserialize(s::Serialization.AbstractSerializer, ::Type{_CheckpointEnvelope})
+    format = deserialize(s)
+    sampler = deserialize(s)
+    fingerprint = deserialize(s)
+    ks = deserialize(s)
+    vs = Tuple(deserialize(s) for _ in ks)
+    return (; format, sampler, fingerprint, state = NamedTuple{ks}(vs))
+end
+
 """
     run_fingerprint(params, data; settings...) -> NamedTuple
 
@@ -172,8 +202,7 @@ function write_checkpoint(path::AbstractString, sampler::AbstractString,
     # leaving a kill window in which the previous checkpoint no longer exists.
     tmp, io = mktemp(dirname(dest); cleanup = false)
     try
-        serialize(io, (format = _CHECKPOINT_FORMAT, sampler = String(sampler),
-                       fingerprint = fingerprint, state = state))
+        serialize(io, _CheckpointEnvelope(_CHECKPOINT_FORMAT, String(sampler), fingerprint, state))
         flush(io)
         close(io)
         if Sys.isunix()
@@ -199,10 +228,16 @@ it was written by another sampler or format, or if its fingerprint differs from
 `fingerprint`, listing the fields that differ.
 """
 function read_checkpoint(path::AbstractString, sampler::AbstractString,
-                         fingerprint::NamedTuple)
+                         fingerprint::NamedTuple; cold_capacity::Union{Nothing,Integer} = nothing)
     isfile(path) || throw(ArgumentError(
         "resume = true, but there is no checkpoint at $path"))
-    ck = open(deserialize, path)
+    ck = if cold_capacity === nothing
+        open(deserialize, path)
+    else
+        task_local_storage(:nereus_pt_cold_capacity, Int(cold_capacity)) do
+            open(deserialize, path)
+        end
+    end
     (ck isa NamedTuple && get(ck, :format, nothing) == _CHECKPOINT_FORMAT) ||
         throw(ArgumentError("$path is not a Nereus checkpoint of format " *
                             "$_CHECKPOINT_FORMAT"))
@@ -230,5 +265,5 @@ function read_checkpoint(path::AbstractString, sampler::AbstractString,
     end
     isempty(diffs) || throw(ArgumentError(
         "$path was written by a different run; these differ: " * join(diffs, ", ")))
-    return ck.state
+    return _pt_relocate_history(ck.state, dirname(abspath(path)))
 end

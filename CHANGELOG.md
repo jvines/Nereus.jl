@@ -5,6 +5,14 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Bounded parallel-tempering history memory.** Fixed and trans-dimensional
+  `pt_emcee`, `pt_whitening` and `pt_hmc` stream exact evidence blocks and ladder
+  diagnostics to disk with bounded buffers. Checkpoints retain history file
+  references and serialize cold draws without full-chain temporary copies.
+  Keep the companion files with the checkpoint. Legacy checkpoints are accepted;
+  cold draws, thinning and evidence estimators are unchanged. The optional
+  trans-dimensional birth debug log also streams to disk; HMC's adaptation
+  pilot no longer retains unused parameter draws.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

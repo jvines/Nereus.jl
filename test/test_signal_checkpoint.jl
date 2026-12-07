@@ -62,12 +62,24 @@ end
         @test state(chain) != state(merge(chain, change))
     end
 
+    mktempdir() do dir
+        a, b = joinpath(dir, "a"), joinpath(dir, "b")
+        write(a, zeros(UInt8, 16)); write(b, zeros(UInt8, 24))
+        descriptor(p) = (; storage = :ptmem_matrix_v1, path = p, nrows = 2, ncols = 1)
+        @test _signal_without_timing(descriptor(a)) == _signal_without_timing(descriptor(b))
+        write(b, ones(UInt8, 24))
+        @test _signal_without_timing(descriptor(a)) != _signal_without_timing(descriptor(b))
+    end
+
 end
 
 @testset "signal checkpoints" begin
     if Sys.isunix()
         engines = ("pt_emcee", "transdim_pt_emcee", "pt_whitening", "ensemble",
                    "ess", "nuts", "pt_hmc", "moms", "rjmcmc", "pt")
+        selected = split(get(ENV, "NEREUS_SIGNAL_ENGINES", join(engines, ',')), ',')
+        @assert all(in(engines), selected) "unknown NEREUS_SIGNAL_ENGINES entry"
+        engines = filter(in(selected), engines)
         for engine in engines
             @testset "$engine" begin
                 mktempdir() do dir

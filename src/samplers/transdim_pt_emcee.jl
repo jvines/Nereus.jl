@@ -154,14 +154,17 @@ function _td_convergence(samples::AbstractMatrix, keep_idx::Int, n_walkers::Int,
      isempty(tf) ? Inf : minimum(tf))
 end
 
+include("pt_debug_events.jl")
+
 # Debug event log for trans-dim moves, gated by ENV["TD_DEBUG_BIRTHS"]="1".
 # Each event: (step, temp, P, code, dll) with code 1=birth accepted, 2=death
 # accepted (P of the killed planet), 3=multi-try selected a candidate
 # (pre-accept), 4=multi-try candidate evaluated. dll = candidate logL − the
 # walker's current logL (NaN where not applicable). Read
 # Nereus._TD_DEBUG_EVENTS after a run to autopsy why a specific planet
-# never survives. Cleared at sampler start.
-const _TD_DEBUG_EVENTS = Vector{NTuple{5,Float64}}()
+# never survives. Disk-backed and cleared at sampler start; indexing and
+# iteration read every event, including the hot rungs, without retaining them.
+const _TD_DEBUG_EVENTS = DiskDebugEvents()
 const _TD_DEBUG_LOCK = ReentrantLock()
 @inline function _td_debug!(on::Bool, step::Int, t::Int, P::Float64, code::Int,
                              dll::Float64 = NaN)
@@ -1298,7 +1301,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                noise_state_seed_steps) : (;))...,
         _burnin_hold_fp(hold, params)..., _de_fp(p_de)..., _period_jump_fp(p_pj)...,
         (likelihood_off ? (; likelihood_off) : (;))...)
-    ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
+    ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp;
+        cold_capacity = _pt_cold_capacity(n_steps, n_burnin, thin, n_walkers_eff)) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
         "the checkpoint is at step $step0; n_steps = $n_steps would end before it"))
@@ -2033,25 +2037,27 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     n_keep_total      = n_keep_per_walker * n_walkers_eff
     n_noise_cols      = length(noise_toggle_idx)
     n_extra_cols      = 1 + max_k + n_noise_cols
-    samples = Matrix{Float64}(undef, max(n_keep_total, 1), n_dim + n_extra_cols)
-    lp_samples = Vector{Float64}(undef, max(n_keep_total, 1))
+    samples = _pt_cold_buffer(ck === nothing ? nothing : ck.samples,
+                              max(n_keep_total, 1), n_dim + n_extra_cols)::Matrix{Float64}
+    lp_samples = _pt_cold_buffer(ck === nothing ? nothing : ck.lp_samples,
+                                 max(n_keep_total, 1))::Vector{Float64}
     keep_idx = 0
 
     evidence_acc = EvidenceAccumulator(length(βs))
     # The same sums in blocks of recorded steps, for the evidence of the steps a
     # burn-in trim keeps (`trim_burnin`, src/samplers/burnin_trim.jl).
-    ev_blocks = EvidenceBlocks(thin)
+    ev_blocks = DiskEvidenceBlocks(thin; checkpoint = ck_path)
 
     accept_within  = zeros(Float64, n_temps)
     propose_within = zeros(Int,     n_temps)
     accept_swap    = zeros(Float64, n_temps - 1)
     propose_swap   = zeros(Int,     n_temps - 1)
     # Ladder history, as in sample_pt_emcee (src/samplers/ladder_history.jl).
-    β_hist    = Matrix{Float64}(undef, n_steps, n_temps)
-    swap_hist = zeros(Float64, n_steps, n_temps - 1)
+    β_hist    = DiskHistoryMatrix(n_steps, n_temps; checkpoint = ck_path)
+    swap_hist = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
     lad_acc  = zeros(Int, n_temps - 1)   # swap counts since the last ladder update
     lad_prop = zeros(Int, n_temps - 1)
-    smd_hist  = zeros(Float64, n_steps, n_temps - 1)
+    smd_hist  = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
     smd_scale = _swap_distance_scale(layout.unfrozen_priors, flat_shift)
     n_done    = 0
     halt      = Threads.Atomic{Bool}(false)   # tells threaded loops to take no more tasks
@@ -3132,12 +3138,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                           ck.swap_diag)
             a[] = v::Int
         end
-        β_hist[1:step0, :] .= ck.β_hist; swap_hist[1:step0, :] .= ck.swap_hist
+        _history_restore!(β_hist, ck.β_hist, step0)
+        _history_restore!(swap_hist, ck.swap_hist, step0)
         # swap counts of the ladder window in progress (absent in older checkpoints)
         hasproperty(ck, :lad_acc) && (lad_acc .= ck.lad_acc; lad_prop .= ck.lad_prop)
-        smd_hist[1:step0, :] .= ck.smd_hist
+        _history_restore!(smd_hist, ck.smd_hist, step0)
         keep_idx = ck.keep_idx::Int
-        samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
         convergence_stop &&
             (conv_run = _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold;
                                          policy = :fit_health_occupancy_v2))
@@ -3284,6 +3290,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         window_accs  = zeros(Int, n_temps - 1)
         window_props = zeros(Int, n_temps - 1)
         @inbounds for t in 1:(n_temps - 1)
+            smd_hist[step, t] = 0.0
             Δβ = βs[t] - βs[t + 1]
             for w in 1:n_walkers_eff
                 w2 = rand(rng_master, 1:n_walkers_eff)
@@ -3569,15 +3576,17 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 n_evals = n_evals_atomic[],
                 swap_diag = Int[a[] for a in (pswap_prop, pswap_acc, pn_prop, pn_acc,
                                                np_prop, np_acc)],
-                β_hist = β_hist[1:step, :], swap_hist = swap_hist[1:step, :],
+                β_hist = _history_checkpoint(β_hist, step),
+                swap_hist = _history_checkpoint(swap_hist, step),
                 lad_acc = copy(lad_acc), lad_prop = copy(lad_prop),
-                smd_hist = smd_hist[1:step, :], keep_idx,
-                samples = samples[1:keep_idx, :], lp_samples = lp_samples[1:keep_idx],
+                smd_hist = _history_checkpoint(smd_hist, step), keep_idx,
+                samples = _CheckpointSlice(view(samples, 1:keep_idx, :)),
+                lp_samples = _CheckpointSlice(view(lp_samples, 1:keep_idx)),
                 evidence = evidence_acc, windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
                 birth_proposals,
-                evidence_blocks = ev_blocks,
+                evidence_blocks = _evidence_blocks_checkpoint(ev_blocks),
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold;
                                      policy = :fit_health_occupancy_v2)...,

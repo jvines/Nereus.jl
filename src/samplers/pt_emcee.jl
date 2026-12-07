@@ -586,16 +586,16 @@ function _pt_log_start!(path::String, resume::Bool, step0::Int,
                         warned::Base.RefValue{Bool})
     try
         mkpath(dirname(abspath(path)))
-        kept = String[]
-        if resume && isfile(path)
-            for ln in eachline(path)
-                rec = try JSON3.read(ln) catch; nothing end
-                rec isa JSON3.Object && get(rec, :step, typemax(Int)) <= step0 &&
-                    push!(kept, ln)
+        tmp = path * ".tmp"
+        open(tmp, "w") do io
+            if resume && isfile(path)
+                for ln in eachline(path)
+                    rec = try JSON3.read(ln) catch; nothing end
+                    rec isa JSON3.Object && get(rec, :step, typemax(Int)) <= step0 &&
+                        println(io, ln)
+                end
             end
         end
-        tmp = path * ".tmp"
-        open(io -> foreach(ln -> println(io, ln), kept), tmp, "w")
         mv(tmp, path; force = true)
     catch err
         _pt_log_warn(path, err, warned)
@@ -2017,7 +2017,8 @@ in place.
         (stray_reset ? (; stray_reset = true, stray_dlnp = Float64(stray_dlnp), stray_every) : (;))...,
         _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...,
         _circular_wrap_fp(cw_dims, circular_wrap, circular_wrap_sigma)...)
-    ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp) : nothing
+    ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp;
+        cold_capacity = _pt_cold_capacity(n_steps, n_burnin, thin, n_walkers_eff)) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
         "the checkpoint is at step $step0; n_steps = $n_steps would end before it"))
@@ -2249,8 +2250,10 @@ in place.
     # --- Sample storage (β=1, post-burnin, thinned; bounded space) ---
     n_keep_per_walker = max(0, cld(n_steps - n_burnin, thin))
     n_keep_total      = n_keep_per_walker * n_walkers_eff
-    samples = Matrix{Float64}(undef, max(n_keep_total, 1), n_dim)
-    lp_samples = Vector{Float64}(undef, max(n_keep_total, 1))
+    samples = _pt_cold_buffer(ck === nothing ? nothing : ck.samples,
+                              max(n_keep_total, 1), n_dim)::Matrix{Float64}
+    lp_samples = _pt_cold_buffer(ck === nothing ? nothing : ck.lp_samples,
+                                 max(n_keep_total, 1))::Vector{Float64}
     keep_idx = 0
 
     # reddemcee TI+/SS+/H+ accumulators (one per pair of adjacent
@@ -2262,7 +2265,7 @@ in place.
     # doesn't bias <logL>_β.
     # The same sums in blocks of recorded steps, for the evidence of the steps a
     # burn-in trim keeps (`trim_burnin`, src/samplers/burnin_trim.jl).
-    ev_blocks = EvidenceBlocks(thin)
+    ev_blocks = DiskEvidenceBlocks(thin; checkpoint = ck_path)
 
     accept_within  = zeros(Float64, n_temps)
     propose_within = zeros(Int, n_temps)
@@ -2283,9 +2286,9 @@ in place.
     # Ladder history (src/samplers/ladder_history.jl): the ladder, the swap
     # acceptance and the swap mean distance at every step, where the two
     # counters above only keep the run totals.
-    β_hist    = Matrix{Float64}(undef, n_steps, n_temps)
-    swap_hist = zeros(Float64, n_steps, n_temps - 1)
-    smd_hist  = zeros(Float64, n_steps, n_temps - 1)
+    β_hist    = DiskHistoryMatrix(n_steps, n_temps; checkpoint = ck_path)
+    swap_hist = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
+    smd_hist  = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
     smd_scale = _swap_distance_scale(layout.unfrozen_priors, flat_shift)
     n_done    = 0
     n_evals_atomic = Threads.Atomic{Int}(n_temps * n_walkers_eff)
@@ -2545,10 +2548,10 @@ in place.
         pruned .= ck.pruned
         _prune_restore!(prune_mem, ck)
         n_evals_atomic[] = ck.n_evals::Int
-        β_hist[1:step0, :] .= ck.β_hist; swap_hist[1:step0, :] .= ck.swap_hist
-        smd_hist[1:step0, :] .= ck.smd_hist
+        _history_restore!(β_hist, ck.β_hist, step0)
+        _history_restore!(swap_hist, ck.swap_hist, step0)
+        _history_restore!(smd_hist, ck.smd_hist, step0)
         keep_idx = ck.keep_idx::Int
-        samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -2649,6 +2652,7 @@ in place.
         window_accs   = zeros(Int, n_temps - 1)
         window_props  = zeros(Int, n_temps - 1)
         @inbounds for t in 1:(n_temps - 1)
+            smd_hist[step, t] = 0.0
             Δβ = βs[t] - βs[t + 1]
             for w in 1:n_walkers_eff
                 w2 = rand(rng_master, 1:n_walkers_eff)
@@ -2972,17 +2976,19 @@ in place.
                 rngs_h1, rngs_h2, rngs_flip, accept_within, propose_within,
                 accept_swap, propose_swap, flip_proposed, flip_accepted, pruned, stray_resets,
                 prune_mem = _prune_saved(prune_mem), de_proposed, de_accepted,
-                n_evals = n_evals_atomic[], β_hist = β_hist[1:step, :],
-                swap_hist = swap_hist[1:step, :], smd_hist = smd_hist[1:step, :],
-                keep_idx, samples = samples[1:keep_idx, :],
-                lp_samples = lp_samples[1:keep_idx], evidence = evidence_acc,
+                n_evals = n_evals_atomic[], β_hist = _history_checkpoint(β_hist, step),
+                swap_hist = _history_checkpoint(swap_hist, step),
+                smd_hist = _history_checkpoint(smd_hist, step),
+                keep_idx, samples = _CheckpointSlice(view(samples, 1:keep_idx, :)),
+                lp_samples = _CheckpointSlice(view(lp_samples, 1:keep_idx)), evidence = evidence_acc,
                 conv_run, rhat_str, ess_str, burn_rhat_str, burn_ess_str,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold)...,
                 windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, hold_on = !isempty(held_x), hold_med = hold_med[],
-                burnin_ext = (b_end, b_last, b_passes), evidence_blocks = ev_blocks,
+                burnin_ext = (b_end, b_last, b_passes),
+                evidence_blocks = _evidence_blocks_checkpoint(ev_blocks),
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 _circular_wrap_ck(cw_dims, rngs_cw, cw_proposed, cw_accepted)...))
             signal_stop |= _checkpoint_signal_pending()

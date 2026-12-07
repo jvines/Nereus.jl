@@ -158,6 +158,7 @@ const TEST_UNITS = [
     (name = "test_signal_checkpoint.jl", seconds = 1800, files = ["test_signal_checkpoint.jl"]),
     (name = "test_signal_lifecycle.jl", seconds = 900, files = ["test_signal_lifecycle.jl"]),
     (name = "test_pt_emcee_resume.jl", seconds = 39, files = ["test_pt_emcee_resume.jl"]),
+    (name = "test_pt_bounded_memory.jl", seconds = 60, files = ["test_pt_bounded_memory.jl"]),
     # Draw layout parity and one-cube allocation bound; runtime estimated.
     (name = "test_draws_finalize.jl", seconds = 2, files = ["test_draws_finalize.jl"]),
     (name = "test_period_jump.jl", seconds = 90, files = ["test_period_jump.jl"]),
