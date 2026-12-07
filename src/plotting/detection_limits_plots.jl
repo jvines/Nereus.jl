@@ -102,7 +102,8 @@ function plot_detection_limits(res::DetectionLimitResult;
                xlabel = "Period (d)",
                ylabel = @sprintf("%sK upper limit (%g%% credible) (m/s)",
                                   res.K_is_implied ? "Implied " : "", 100 * res.confidence),
-               xticks = _period_ticks, yticks = _log_ticks)
+               xticks = _period_ticks, yticks = _log_ticks,
+               xminorticks = Makie.IntervalsBetween(9), yminorticks = Makie.IntervalsBetween(9))
 
     valid = isfinite.(res.K_limit) .& (res.K_limit .> 0)
     K_v   = res.K_limit[valid]
@@ -141,6 +142,7 @@ function _plot_detection_mass_limits(res::DetectionLimitResult;
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
         xticks = _period_ticks, yticks = _log_ticks,
+        xminorticks = Makie.IntervalsBetween(9), yminorticks = Makie.IntervalsBetween(9),
         xlabel = "Period (d)", ylabel = rich("True companion mass (", _plot_unit("M_jup"), ")"))
     valid95 = isfinite.(res.M_limit_95) .& (res.M_limit_95 .> 0)
     valid997 = isfinite.(res.M_limit_997) .& (res.M_limit_997 .> 0)
@@ -206,6 +208,7 @@ function plot_detectability(res::DetectabilityResult;
     fig = Figure(; size = figsize, figure_padding = (24, 16, 14, 10))
     ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
                xticks = _log_ticks, yticks = _log_ticks,
+               xminorticks = Makie.IntervalsBetween(9), yminorticks = Makie.IntervalsBetween(9),
                xlabel = "Period (d)",
                ylabel = rich(res.quantity === :mass ? "Companion mass (" : "M sin i (",
                              _plot_unit("M_sun"), ")"),
