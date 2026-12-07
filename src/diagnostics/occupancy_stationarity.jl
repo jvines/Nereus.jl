@@ -57,6 +57,25 @@ function _occupancy_stationarity(k, noise; max_k = nothing,
         push!(details, "$label.rhat" => rh)
         walker_rhat = maximum(w -> _occupancy_rhat(view(ind, :, w:w)), axes(ind, 2))
         push!(details, "$label.max_walker_rhat" => walker_rhat)
+        # Compare each walker with the others using time-batch uncertainty.
+        # A binomial floor also handles constant batches without pseudocounts.
+        n,nw=size(ind); nb=isqrt(n)
+        if nw>1 && nb>=8
+            batches=[mean(view(ind,(fld((b-1)*n,nb)+1):fld(b*n,nb),w))
+                     for b in 1:nb,w in 1:nw]
+            for w in 1:nw
+                own=view(batches,:,w)
+                rest=(vec(sum(batches;dims=2)).-own)./(nw-1)
+                delta=abs(mean(own)-mean(rest))
+                pooled=mean(ind)
+                variance=max(var(own)/nb+var(rest)/nb,
+                    pooled*(1-pooled)/n*(1+1/(nw-1)),1/n^2)
+                z=delta/sqrt(variance)
+                if z>4
+                    push!(problems,"$label walker $w occupancy differs from the other walkers by $(round(z;digits=2)) batch-means/binomial standard errors > 4")
+                end
+            end
+        end
         cnt == 0 && push!(unvisited, label)
         if !isfinite(rh) || rh > rhat_max
             push!(problems, "$label split/between-walker R-hat=$(round(rh; digits = 4)) > $rhat_max (or undefined)")
@@ -160,4 +179,28 @@ function _occupancy_request(cfg, engine)
     engine in ("transdim_pt_emcee", "rjmcmc", "moms") && return true
     td = cfg isa AbstractDict ? _get(cfg, :transdim; default = nothing) : nothing
     return td !== nothing && td !== false ? true : nothing
+end
+
+# Zero accepts fail as soon as a cold proposal has been made. With >=1000
+# cold proposals, rates below 0.001 fail too. Report raw counts, never rounding.
+function _check_discrete_transitions(counts)
+    counts === nothing && return nothing
+    problems=String[]; details=Pair{String,Float64}[]
+    for key in ("noise_switch","noise_state_switch","planet_switch")
+        c=get(counts,key,nothing)
+        c === nothing && continue
+        p=get(c,"cold_proposed",0); a=get(c,"cold_accepted",0)
+        append!(details,["$key.cold_proposed"=>Float64(p),"$key.cold_accepted"=>Float64(a)])
+        p>0 && (a==0 || (p>=1000 && a/p<0.001)) && push!(problems,
+            "$key β=1 accepted $a / $p proposals (minimum rate 0.001 after 1000 proposals)")
+    end
+    isempty(details) && return nothing
+    return FitHealthCheck(:discrete_transitions,isempty(problems) ? :ok : :fail,
+        isempty(problems) ? "cold model-transition acceptance screen passed" :
+            "NOT converged: " * join(problems,"; "),details)
+end
+
+function _with_discrete_convergence(health,counts)
+    c=_check_discrete_transitions(counts)
+    return _with_occupancy_convergence(health,c)
 end

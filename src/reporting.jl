@@ -578,6 +578,19 @@ function _noise_model_label_scoped(m::NoiseModel)
     return isempty(insts) ? lbl : "$(lbl)[$(join(insts, "+"))]"
 end
 
+# Canonical keys used by summary.json model_selection.noise_models. Only
+# toggleable/output members participate in duplicate suffixes, in model order.
+function _noise_selection_labels(models, indices)
+    out=Dict{Int,String}(); seen=Set{String}()
+    for i in sort!(collect(indices))
+        label=_noise_model_label_scoped(models[i])
+        label in seen && (label="$label#$i")
+        push!(seen,label); out[i]=label
+    end
+    return out
+end
+
+
 """
     _print_joint_table(io, np, chains, noise_cols, max_kp, n_total)
 

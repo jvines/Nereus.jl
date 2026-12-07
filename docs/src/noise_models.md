@@ -905,3 +905,75 @@ includes RM, an in-transit RV anomaly is added to the RV prediction.
   it uses the analytic FAP (`fap_method = :analytic`) so it stays fast
   on long-baseline RV (`src/diagnostics/ppc.jl:281,287`). Explicit
   periodogram plots still use the full bootstrap path.
+
+## Fixed-posterior joint state switches and initial states
+
+For a noise menu whose states require different planet solutions, supply fixed-fit
+posterior chains for each competing member:
+
+```json
+"noise_menu": {
+  "indicators": ["bis"],
+  "init_state": "GP-Rot",
+  "state_posterior": {
+    "GP-Rot": "fixed_gp/chains.nc",
+    "AD": "fixed_ad/chains.nc"
+  },
+  "state_posterior_weight": 0.5
+}
+```
+
+With `transdim_pt_emcee`, each posterior switch draws the incoming member's
+unfrozen noise parameters, the group's shared jitters/offsets/trend and all active
+planet parameters jointly. The outgoing member's mixture supplies the reverse
+density. Fits reuse `PosteriorInformedBirth`: frozen Gaussian mixtures in internal
+coordinates, exact product-support transforms and Jacobians, and normalized
+wrapped-angle densities. Physical cuts reject a proposal; there is no redraw or
+clamping at a cut. Fixed-fit columns must use the run's internal parameter names
+and include all unfrozen planet slots and that member's shared block. Frozen
+coordinates need no draw columns. Inactive planets are integrated out of the
+mixture and their stored values stay untouched. Paths accept `chains.nc`, draw
+column JSON or headered CSV, as for posterior births.
+
+The default posterior share is 0.5 when configured, in [0, 1]. The remaining share
+runs the existing switches. These are separately reversible MH kernels mixed at
+fixed weights; a kernel holding planets fixed has a different measure from the
+joint draw. An untrained incoming or outgoing member rejects the posterior
+attempt, preserving its paired selection probabilities. Fits are built before
+sampling, fingerprinted for resume, shared read-only, and never adapted to the
+production chain. Without `state_posterior`, the old random stream is unchanged.
+Julia callers can pass `noise_state_posterior=Dict("AD"=>path, "GP-Rot"=>path2)`
+and `noise_state_posterior_weight=0.5` to `sample_transdim_pt_emcee`, or the same
+keywords to `TransDimConfig`.
+
+`noise_menu.init_state` selects every walker's initial noise state at every
+temperature. With explicit `noise_models` plus `transdim.toggleable`, use
+`transdim.noise_init_state` instead. Setting both keys is an error. A string must
+be a member label exactly as `summary.json`'s model-selection noise models report
+it (e.g. `"GP-Rot"` or `"AD"`); it selects the single group, or the unique group
+containing that member. `"none"` turns every member of a single group off, leaving
+white noise and any always-on terms. With several groups use an object such as
+`{"1": "GP-Rot", "2": "none"}`: keys are 1-based indices into
+`noise_exclusion_groups`. Unspecified groups retain normal initialization.
+Unknown labels or members outside the selected group fail validation and list
+valid labels. Parameters receive exactly the usual initialization draws, including
+the normal covariance-noise seeding. The choice changes only activation bits.
+Julia uses `TransDimConfig(noise_init_state=...)`. When unset, initialization is
+bitwise unchanged; resume restores the checkpoint state.
+
+Fit health assesses discrete states as well as active-parameter R-hat. Occupancy
+indicators retain stuck walkers and compare split/between-walker R-hat, plus each
+walker's occupancy against the other walkers within four batch-means standard
+errors (with a binomial variance floor). Adjacent k ratios retain the three
+batch-means-standard-error stationarity screen. A noise menu or variable k also
+fails convergence if its production β=1 proposals have zero accepted switches,
+or acceptance is below 0.001 after at least 1,000 proposals. Both noise switch
+attempts (including rejected/unsupported draws) and planet births/deaths count;
+hot-rung or burn-in acceptance cannot make this screen pass. Raw production cold
+counts are saved in `result.noise_swaps.production_cold` (noise proposed/accepted,
+planet proposed/accepted); direct state switches are also checked separately in
+`production_state_cold`. These counts feed the summary's transition health. `convergence_stop`
+uses the same acceptance and occupancy gates.
+
+The stricter health gate can extend `convergence_stop` runs; the proposal random
+streams remain unchanged when the posterior switch and initial state are unset.

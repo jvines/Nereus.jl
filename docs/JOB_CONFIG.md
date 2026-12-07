@@ -1861,3 +1861,57 @@ and reverse moves use the same exact mixture density. Omit the setting (or use
 `sampler.kwargs.informed_context` also works; do not set it in both locations.
 See [the trans-dimensional guide](src/transdim.md#fixed-informed-birth-context-opt-in)
 for residual definitions and checkpoint validation.
+
+### Noise-menu posterior switches and requested initial state
+
+For `transdim_pt_emcee`, the server-built `noise_menu` accepts:
+
+```json
+{
+  "noise_menu": {
+    "indicators": ["bis"],
+    "init_state": "GP-Rot",
+    "state_posterior": {
+      "GP-Rot": "fixed_gp/chains.nc",
+      "AD": "fixed_ad/chains.nc"
+    },
+    "state_posterior_weight": 0.5
+  }
+}
+```
+
+`state_posterior` maps the summary's member labels to fixed-fit posterior chain
+paths (NetCDF, JSON draw columns, or CSV). It enables joint incoming-noise,
+shared jitter/offset/trend and planet proposals using the posterior-birth mixture
+machinery. Every unfrozen planet coordinate and each member's own/shared block
+must have internal-coordinate draw columns; inactive planets are marginalised.
+The reverse density is the outgoing fit, with exact normalization, support
+transforms and Jacobians. `state_posterior_weight` is the fixed share versus
+existing switches, in [0, 1], default 0.5. Untrained pairs reject this component.
+Julia/sampler keywords: `noise_state_posterior`, `noise_state_posterior_weight`.
+Omitting the posterior preserves existing chain random streams bit for bit.
+
+For the explicit `noise_models` + `transdim.toggleable` route, the initial-state
+key is **`transdim.noise_init_state`**. It has the same meaning as
+**`noise_menu.init_state`**; setting both is an error. The value is either a string
+member label, exactly as `summary.json` model-selection noise models report it
+(`"GP-Rot"`, `"AD"`, etc.), or an object mapping 1-based exclusion-group indices
+to member labels or `"none"`: `{"1": "GP-Rot", "2": "none"}`. A string selects
+the single exclusion group, or the unique group containing that member.
+`"none"` means all members of that group off (white noise plus always-on terms);
+it requires an explicit group index when several groups exist. Every walker at
+every temperature starts with the requested member active and its group mates
+off. Parameters use the usual initialization draws. Other groups are unchanged.
+Unknown labels, labels outside a selected group, and invalid group indices fail
+validation with valid labels listed. Omission preserves initialization bitwise.
+
+The fit-health convergence gate now also fails on zero accepted production cold
+noise/planet switches, or a rate below 0.001 with at least 1,000 cold proposals.
+Per-walker occupancy must agree within the documented batch-means/binomial
+screen; within-state R-hat alone cannot establish convergence. These checks also
+apply to `convergence_stop`; see the noise-model documentation for thresholds.
+The Python client's menu/transdim dictionaries pass these keys through unchanged;
+`TransdimPTEmcee` also declares the two posterior sampler keywords.
+
+The stricter health gate can extend `convergence_stop` runs; the proposal random
+streams remain unchanged when the posterior switch and initial state are unset.

@@ -657,6 +657,8 @@ function _validate_config(cfg::AbstractDict)
         end
         if _has(cfg, :transdim) && _get(cfg, :transdim) !== false
             td = _get(cfg, :transdim)
+            _has(nm,:init_state) && _has(td,:noise_init_state) && push!(errs,
+                "set noise_menu.init_state or transdim.noise_init_state, not both")
             (isempty(_get(td, :toggleable; default = [])) &&
              isempty(_get(td, :noise_exclusion_groups; default = []))) || push!(errs,
                 "transdim.toggleable/noise_exclusion_groups cannot be set with `noise_menu` (the menu defines both)")
@@ -2353,13 +2355,19 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
     if td_block !== nothing && !td_off && _has(td_block,:informed_context) && name != "transdim_pt_emcee"
         throw(ArgumentError("transdim.informed_context requires transdim_pt_emcee"))
     end
+    menu_options = _get(cfg,:noise_menu;default=nothing)
+    requested_noise_state = (menu_options !== nothing &&
+        (_has(menu_options,:init_state) || _has(menu_options,:state_posterior))) ||
+        (td_block !== nothing && td_block !== false && _has(td_block,:noise_init_state))
+    requested_noise_state && name != "transdim_pt_emcee" && throw(ArgumentError(
+        "noise initial states and state_posterior require transdim_pt_emcee"))
     # Toggleable models named by reference resolve against the target's own
     # noise models: the objects the sampler matches by identity.
     nm_run = target.params.config.noise_models
     nm_cfg = _get(cfg, :noise_models; default = nothing)
     td = (td_block === nothing || td_off) ? nothing :
          _build_transdim(td_block; menu = menu, noise_models = nm_run,
-                         noise_models_cfg = nm_cfg,
+                         noise_models_cfg = nm_cfg, menu_cfg = _get(cfg,:noise_menu;default=nothing),
                          params = name == "transdim_pt_emcee" ? without_density_reparam(target).params : target.params)
     # Naming the trans-dim sampler is trans-dim mode: max_kplanet is the model's,
     # unless `"transdim": false` contradicts it.
@@ -2368,7 +2376,8 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
                         "`transdim` is false; drop it or choose pt_emcee")
         td = _build_transdim(Dict{Symbol,Any}(:max_kplanet => Int(_get(
                  _get(cfg, :model; default = Dict()), :max_kplanet; default = 1)));
-             menu = menu, noise_models = nm_run)
+             menu = menu, noise_models = nm_run,
+             menu_cfg = _get(cfg,:noise_menu;default=nothing), params = target.params)
     end
 
     if name == "pt_emcee"
@@ -2699,7 +2708,7 @@ The sampler's `informed_birth_fraction` kwarg overrides the informed share.
 to preserve the weighted RV means during planet births and deaths.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
-                         noise_models_cfg = nothing, params = nothing)
+                         noise_models_cfg = nothing, params = nothing, menu_cfg = nothing)
     _transdim_offset_shift(td_cfg)
     informed_weight = _has(td_cfg, :informed_weight) ?
         _get(td_cfg, :informed_weight) : 0.5
@@ -2764,7 +2773,16 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                                         for g in grp_idx]
         end
     end
+    mi = menu_cfg === nothing ? nothing : _get(menu_cfg,:init_state;default=nothing)
+    ti = _get(td_cfg,:noise_init_state;default=nothing)
+    mi !== nothing && ti !== nothing && throw(ArgumentError(
+        "set noise_menu.init_state or transdim.noise_init_state, not both"))
     td = TransDimConfig(
+        noise_init_state = mi === nothing ? ti : mi,
+        noise_state_posterior = menu_cfg === nothing ? nothing :
+            _get(menu_cfg,:state_posterior;default=nothing),
+        noise_state_posterior_weight = menu_cfg === nothing ? 0.5 :
+            _get(menu_cfg,:state_posterior_weight;default=0.5),
         max_kplanet       = Int(_get(td_cfg, :max_kplanet; required = true)),
         birth_strategies  = strategies,
         birth_weights     = weights,
@@ -2775,7 +2793,7 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
         toggleable        = toggleable,
         noise_exclusion_groups = groups,
     )
-    noise_models === nothing || _check_td_coactivity(td, noise_models)
+    noise_models === nothing || (_check_td_coactivity(td, noise_models); _noise_initial_members(td,noise_models))
     return td
 end
 

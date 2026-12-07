@@ -5,6 +5,13 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Posterior-informed joint noise-state switches and explicit starts.** Fixed-fit
+  mixtures jointly redraw noise, shared nuisance and planet parameters with exact
+  paired densities. `noise_menu.state_posterior` configures the fixed-weight
+  kernel; `noise_menu.init_state` / `transdim.noise_init_state` set every initial
+  walker state. Discrete occupancy and cold-transition gates prevent stuck noise
+  menus or planet counts from passing fit health or convergence stopping.
+
 - **Joint nuisance proposals for posterior-informed planet births/deaths.**
   Fit the newborn slot and declared jitters (optionally offsets/trend) jointly
   from the higher-k posterior, and draw the paired death block from a separate

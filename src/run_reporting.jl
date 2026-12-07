@@ -68,6 +68,24 @@ function _transdim_k_summary!(summary::AbstractDict, chains, params, result;
     mv = transdim_move_counts(result)
     # an engine with no move counters: the k changes seen in the chain
     mv === nothing && (mv = rep["transitions_observed"])
+    transitions=_check_discrete_transitions(mv)
+    if transitions !== nothing && transitions.status===:fail
+        rep["occupancy_health"]["ok"]=false
+        rep["occupancy_health"]["status"]="fail"
+        append!(rep["occupancy_health"]["problems"],[transitions.message])
+        fh=get(summary,"fit_health",nothing)
+        if fh isa AbstractDict && haskey(fh,"checks")
+            fh["checks"]["discrete_transitions"]=_occupancy_check_dict(transitions)
+            convergence=fh["checks"]["convergence"]
+            convergence["status"]="fail"
+            convergence["message"] *= "; " * transitions.message
+            if haskey(convergence,"own_status")
+                convergence["own_status"]="fail"
+                convergence["own_message"]=convergence["message"]
+            end
+            fh["overall"]="fail"
+        end
+    end
     rep["k_transitions"] = mv
     ri = get!(() -> Dict{String, Any}(), summary, "run_info")
     ri["transdim"] = rep
