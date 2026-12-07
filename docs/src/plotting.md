@@ -215,16 +215,18 @@ Writes `models/rv_components.png`.
 RV data phase-folded on one planet's period, all other Keplerians
 subtracted. Points are colour-coded by observation time (`:cool`
 colormap) with a colorbar; matches EMPEROR's `paint_fold_rv`
-(default `n_draws=60000` model/CI draws). `credmass` (default `0.85`)
+(default `n_draws=100000` model/CI draws). `credmass` (default `0.85`)
 sets the credible-band mass; `subtract_gp=true` removes the GP/activity
 contribution. Phase 0 is the conjunction of the max-lp draw of the
 credible region, and the black line is that draw's Keplerian, the model the
 points are de-trended with and the residuals are computed against. The
 1/2/3σ bands are the family of Keplerians of 100000 credible draws (all of them when fewer): each
-draw's own curve on a fixed grid of 1000 phases, laid from the true longitude
-of the reference's apastron (where an orbit moves slowest; from conjunction,
-an eccentric orbit with its conjunction on the periastron plunge drew a wall),
-and the percentiles across draws at each phase. When the period posterior of
+draw's curve evaluated at the same physical epochs `t0 + phase * P`, using the
+reference's conjunction nearest the data and its period. The phase grid retains
+1000 uniform points and resolves eccentric periastron passages with extra
+points. Percentiles across draws preserve the posterior's timing uncertainty;
+draws are not re-aligned to their own conjunction or to a common true longitude,
+which can create a wall or smear high-eccentricity bands. When the period posterior of
 the credible draws is multimodal, the band is made of the line's period mode
 only; the fraction used and the other modes go to the run log and to
 `summary.json` (`fold_band_mode`). The y-range holds every point

@@ -4,11 +4,10 @@
 # The band was once each draw re-folded from a time grid, then the spread of the
 # draws' predictions at the data carried to the phase grid by a kernel; both
 # drew lumpy envelopes with bulges and kinks. Now each draw's own single-planet
-# Keplerian is evaluated on a fixed phase grid, laid from the reference's apastron
-# longitude (laid from its own conjunction, an eccentric orbit whose conjunction
-# is on the periastron plunge drew a wall), and the band is the percentiles
-# across draws. The line
-# is the max-lp model, folded on its conjunction.
+# Keplerian is evaluated at the same physical epochs on the reference phase
+# grid, and the band is the percentiles across draws. Re-aligning the draws
+# on conjunction drew a wall; matching apastron longitude smeared high-e bands.
+# The line is the max-lp model, folded on its conjunction.
 #
 # RV error bars are drawn as plot_rv_timeseries draws them: opaque, in the
 # point's colour, for every instrument.
@@ -125,6 +124,32 @@ function _fb_eccentric(; nd = 6000)
     return params, data, chains
 end
 
+# A well-constrained periastron with a broad argument of periastron. Holding
+# the reference's apastron longitude fixed shifts these draws by ~half a cycle.
+function _fb_broad_omega(; nd = 4001)
+    rng = MersenneTwister(17)
+    P0, Tp0, e0, w0 = 1000.0, 2_455_000.0, 0.93, deg2rad(91.0)
+    t = collect(range(Tp0 - 0.4P0, Tp0 + 0.4P0; length = 41))
+    data = Data(; t_rv = t, rv = zeros(length(t)), rv_err = fill(5.0, length(t)),
+                  rv_inst = ones(Int, length(t)))
+    params = Params(; parametrization = ParametrizationConfig(time = :Tp), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    arr = zeros(nd, length(nm) + 1, 1)
+    for i in 1:nd
+        z = i == 1 ? zeros(4) : randn(rng, 4)
+        w = w0 + deg2rad(20.0) * z[1]
+        v = Dict("P_k1" => P0 * (1 + 0.003z[2]), "K_k1" => 300.0 * (1 + 0.03z[3]),
+                 "sesinw_k1" => sqrt(e0) * sin(w), "secosw_k1" => sqrt(e0) * cos(w),
+                 "Tp_k1" => Tp0 + 0.0005P0 * z[4],
+                 "gamma_HARPS" => 0.0, "sigma_HARPS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -sum(abs2, z) / 2
+    end
+    return params, data, Chains(arr, vcat(Symbol.(nm), :lp))
+end
+
 
 # A period posterior with two modes, 30% near 2400 d and 70% near 3800 d, the
 # max-lp draw in the first (HD 205577's shape); `bimodal = false` puts every
@@ -161,6 +186,31 @@ function _fb_bimodal(; bimodal = true)
 end
 
 @testset "RV fold bands and line" begin
+    @testset "broad omega with constrained Tp: band matches physical-epoch scatter" begin
+        params, data, chains = _fb_broad_omega()
+        theta = Nereus._theta_from_chain_row(chains, params, 1)
+        pool = collect(1:size(chains, 1))
+        ph = unique!(sort!(vcat(Nereus._rv_fold_phase_grid(theta, 1), [-0.10, 0.15, 0.45])))
+        fb = Nereus._fold_band(chains, params, data, theta, 1, pool, ph; n_draws = length(pool))
+        # Independent posterior predictions at the very epochs used by the
+        # reference line and the data fold, with no per-draw rephasing.
+        models = reduce(vcat, [Nereus.compute_rv_model_planet(
+            Nereus._theta_from_chain_row(chains, params, i), data, fb.t, 1)' for i in pool])
+        lo = [quantile(view(models, :, j), 0.1587) for j in axes(models, 2)]
+        hi = [quantile(view(models, :, j), 0.8413) for j in axes(models, 2)]
+        @test all(lo .<= fb.line .<= hi)
+        @test all(fb.band.lo1 .<= fb.line .<= fb.band.hi1)
+        @test maximum(abs, fb.band.lo1 .- lo) < 1e-8
+        @test maximum(abs, fb.band.hi1 .- hi) < 1e-8
+        @test median((fb.band.hi1 .- fb.band.lo1) ./ (hi .- lo)) ≈ 1.0
+        for p in (-0.10, 0.15, 0.45)
+            j = searchsortedfirst(ph, p)
+            println("broad-omega phase ", p, ": band edges relative to line (m/s) = ",
+                    round.([fb.band.lo1[j], fb.band.hi1[j]] .- fb.line[j]; digits = 2),
+                    "; physical scatter = ", round.([lo[j], hi[j]] .- fb.line[j]; digits = 2))
+        end
+    end
+
     @testset "plot_rv_phasefold: the line is the max-lp model, phase 0 at its conjunction" begin
         target, chains, nm, arr = _fb_joint_target()
         params, data = target.params, target.data
@@ -186,7 +236,7 @@ end
         @test xs ≈ sort(Nereus.phase_fold(data.t_rv, P7, t0))
     end
 
-    @testset "band: each draw's own Keplerian on a fixed phase grid, smooth" begin
+    @testset "band: each draw's Keplerian at the reference fold's physical epochs" begin
         params, data, chains = _fb_broad_period()
         θ, pool = Nereus._fold_reference(chains, params, 1; credmass = 0.85)
         ph = collect(range(-0.5, 0.5; length = 1000))
@@ -196,17 +246,11 @@ end
         iref = pool[argmax(lp[pool])]
         fb1 = Nereus._fold_band(chains, params, data, θ, 1, [iref], ph; n_draws = 10)
         @test fb1.band.median ≈ fb1.line && fb1.band.lo3 ≈ fb1.line && fb1.band.hi3 ≈ fb1.line
-        # another draw: its own curve, from the reference's apastron longitude
+        # another draw: its own curve at the reference's physical epochs
         i2 = pool[1] == iref ? pool[2] : pool[1]
         θ2 = Nereus._theta_from_chain_row(chains, params, i2)
-        e0, w0 = planet_e_w(θ, 1)
         P0, t00 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
-        ta0 = Nereus._time_at_true_longitude(Nereus._planet_Tp(θ, data, 1), P0, e0, w0, π + w0, t00)
-        φa = mod((ta0 - t00) / P0 + 0.5, 1) - 0.5
-        e2, w2 = planet_e_w(θ2, 1); P2 = planet_P(θ2, 1)
-        ta2 = Nereus._time_at_true_longitude(Nereus._planet_Tp(θ2, data, 1), P2, e2, w2, π + w0,
-                                             Nereus._planet_Tc(θ2, data, 1) + φa * P2)
-        c2 = Nereus.compute_rv_model_planet(θ2, data, ta2 .+ (ph .- φa) .* P2, 1)
+        c2 = Nereus.compute_rv_model_planet(θ2, data, t00 .+ ph .* P0, 1)
         fb2 = Nereus._fold_band(chains, params, data, θ, 1, [i2], ph; n_draws = 10)
         @test fb2.band.median ≈ c2
         # the line is the reference model; the band is centred on the family
@@ -215,29 +259,37 @@ end
         P, t0 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
         @test fb.line ≈ Nereus.compute_rv_model_planet(θ, data, t0 .+ ph .* P, 1)
         @test all(fb.band.lo3 .<= fb.band.median .<= fb.band.hi3)
-        # roughness: no bulges or kinks beyond the curvature of the median curve
-        d2(y) = maximum(abs.(diff(diff(y))))
-        rmed = d2(fb.band.median)
-        for k in (:lo1, :hi1, :lo2, :hi2)
-            @test d2(getfield(fb.band, k)) <= 3 * rmed
+        # With period uncertainty, draw crossings can give quantiles more
+        # curvature than the line. Check the actual predictive distribution,
+        # rather than a smoothness bound that assumes re-aligned draws.
+        sel = Nereus._given_band_pool(chains, params, 1, pool)
+        models = reduce(vcat, [Nereus.compute_rv_model_planet(
+            Nereus._theta_from_chain_row(chains, params, i), data, t0 .+ ph .* P, 1)' for i in sel])
+        for (k, p) in zip(propertynames(fb.band), (0.5, 0.1587, 0.8413, 0.0228, 0.9772, 0.0013, 0.9987))
+            expected = [quantile(view(models, :, j), p) for j in axes(models, 2)]
+            @test getfield(fb.band, k) ≈ expected
         end
-        # the same on the joint fixture, through the plot, with every draw
-        # (6000; on 400 the percentile noise alone reached 4x the line's curvature)
+        # The same physical-epoch quantiles on the joint fixture, through the plot.
         target, jchains, _, _ = _fb_joint_target(; nd = 6000)
         fig = plot_rv_phasefold(jchains, target.params, target.data)
         ax = first(_fb_axes(fig))
         bands = [p for p in ax.scene.plots if p isa _FMk.Band]
         @test length(bands) == 3
-        ref, _ = Nereus._fold_reference(jchains, target.params, 1)
+        ref, jpool = Nereus._fold_reference(jchains, target.params, 1)
         ng = length(Nereus._rv_fold_phase_grid(ref, 1))
         line = only(p for p in ax.scene.plots if p isa _FMk.Lines && length(p[1][]) == ng)
-        # Compare roughness on the retained uniform phases: unscaled second
-        # differences on uneven phases also measure changes in grid spacing.
+        # Compare on the retained uniform phases, independently of the extra
+        # sampling around eccentric periastron.
         phref = Nereus._rv_fold_phase_grid(ref, 1)
         shared = [searchsortedfirst(phref, p) for p in range(-0.5, 0.5; length=1000)]
-        rl = d2(_fb_ys(line, 1)[shared])
-        for b in bands, side in 1:2
-            @test d2(_fb_ys(b, side)[shared]) <= 3 * rl
+        tj = Nereus._fold_epoch(ref, target.data, 1) .+ phref[shared] .* planet_P(ref, 1)
+        @test _fb_ys(line, 1)[shared] ≈ Nereus.compute_rv_model_planet(ref, target.data, tj, 1)
+        jsel = Nereus._given_band_pool(jchains, target.params, 1, jpool)
+        jm = reduce(vcat, [Nereus.compute_rv_model_planet(
+            Nereus._theta_from_chain_row(jchains, target.params, i), target.data, tj, 1)' for i in jsel])
+        for (b, probs) in zip(bands, ((0.0013, 0.9987), (0.0228, 0.9772), (0.1587, 0.8413))), side in 1:2
+            expected = [quantile(view(jm, :, j), probs[side]) for j in axes(jm, 2)]
+            @test isapprox(_fb_ys(b, side)[shared], expected; rtol = 1e-6, atol = 1e-6)
         end
     end
 

@@ -5,6 +5,11 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Phase-fold uncertainty bands preserve the fitted ephemeris.** RV and transit
+  bands now evaluate every draw at the reference fold's physical epochs,
+  preserving timing uncertainty without the artificial high-eccentricity smear
+  from matching the reference's apastron longitude or the wall from aligning
+  each draw's conjunction. Combined RV/astrometry folds use the same correction.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

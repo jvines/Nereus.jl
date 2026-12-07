@@ -924,10 +924,7 @@ end
     _planet_Tp(theta, data, planet_k) -> Float64
 
 Epoch of mean anomaly M=0 (periastron for e>0, a consistent reference for
-e≈0) for planet `k`. Used as the phase-fold reference: folding around this
-per-orbit epoch — rather than a distant fixed epoch like `data.t_ref`, which
-sits thousands of cycles from conjunction for a short-period planet — cancels
-the period-over-baseline phase smear that otherwise decoheres the CI band.
+e≈0) for planet `k`, decoded from the model's time-anchor parametrization.
 """
 function _planet_Tp(theta, data, planet_k::Int)
     parametrization = theta.params.config.parametrization
@@ -941,13 +938,9 @@ end
 """
     _planet_Tc(theta, data, planet_k) -> time of inferior conjunction
 
-The constrained orbital epoch — fold here, NOT at periastron (`_planet_Tp`).
-Periastron Tp is set by ω (and Mo), which are individually ill-determined at
-low-to-moderate e (they are anti-correlated: only the mean longitude λ = Mo + ω,
-i.e. the conjunction phase, is constrained). Folding per-draw on Tp jitters the
-reference by the full ω scatter → the per-draw RV curves decohere → the
-pointwise median washes flat and the band frays. Conjunction Tc = tp_to_tc(Tp)
-is fixed by λ, so all draws phase-align and the fold is coherent.
+Inferior conjunction decoded from the model's time-anchor parametrization.
+The reference draw's conjunction defines phase zero of an RV fold; posterior
+draws are evaluated at the reference's epochs, without re-aligning their Tc.
 """
 function _planet_Tc(theta, data, planet_k::Int)
     pc = theta.params.config.parametrization
@@ -1304,11 +1297,8 @@ end
 
 The epoch of phase 0 of every RV fold of `planet` on the orbit of `theta`: the
 inferior conjunction nearest the error-weighted mean epoch of the RV data.
-Conjunction, not periastron: it is set by the constrained phase λ = Mo + ω,
-periastron by ω alone, ill-determined at low or moderate e. The data fold to
-the same phases from any conjunction or periastron of the orbit; the band is
-evaluated in the cycle centred on this one (`_fold_band`), the cycle the data
-constrain.
+The line and every posterior draw are evaluated in the cycle centred on this
+reference epoch (`_fold_band`), where the data constrain the ephemeris.
 """
 function _fold_epoch(theta, data, planet::Int)
     P = planet_P(theta, planet)
@@ -1417,15 +1407,6 @@ const RV_FOLD_N_DRAWS = 100_000
 _fold_draws(pool, n::Int, rng = Random.default_rng()) =
     length(pool) <= n ? collect(pool) : pool[sort!(randperm(rng, length(pool))[1:n])]
 
-# The epoch at which an orbit (periastron `Tp`, period `P`, `e`, `ω`) reaches
-# the true longitude `θ` (ν + ω), in the cycle nearest `tguess`.
-function _time_at_true_longitude(Tp, P, e, ω, θ, tguess)
-    ν = θ - ω
-    E = 2 * atan(tan(ν / 2) * sqrt((1 - e) / (1 + e)))
-    t = Tp + P / (2π) * (E - e * sin(E))
-    return t + round((tguess - t) / P) * P
-end
-
 """
     _fold_band(chains, params, data, theta, planet, pool, ph; n_draws)
       -> (; t0, P, t, band, line)
@@ -1441,16 +1422,14 @@ single-planet curve (other planets, trends, γ and activity out, as in the data
 fold) on the phase grid, and the percentiles across draws at each phase.
 Nothing is folded from a time grid, binned or interpolated in phase.
 
-Every draw is laid on the grid from the same point of its orbit, the true
-longitude `θa` of the reference's apastron: draw `d` is evaluated at
-`T_d(θa) + (φ - φa)·P_d`, `φa` the phase of that point on the reference
-(`T_d(θa) = t0 + φa·P` for the reference itself, so the line is a member of the
-family). Apastron is where an orbit moves slowest. Laying every draw from its
-conjunction instead pins all draws together there, and for an eccentric orbit
-whose conjunction falls on the periastron plunge (HD 205577, e ≈ 0.87) the
-family fans out from a point on a near-vertical segment: the band jumped by
-hundreds of m/s between adjacent phases, a wall. For e → 0 the true longitude
-is the mean longitude, as constrained as the conjunction.
+Every draw is evaluated at the same physical epochs `t0 + ph·P` as the line,
+using the reference ephemeris that folds the data. This preserves the fitted
+Tp/Tc and period scatter. Matching the reference's apastron true longitude
+instead amplifies ω scatter into large mean-anomaly offsets at high e, even
+when Tp is tightly constrained. Re-aligning every draw on its own conjunction
+also removes timing uncertainty and can produce a wall on the periastron
+plunge. Neither transformation represents the posterior predictions at the
+reference fold's epochs.
 
 When the period posterior of the draws is multimodal (`_period_mode_mask`), the
 band is made of the draws in the line's period mode only: draws whose periods
@@ -1474,27 +1453,18 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     ng = length(t)
     pool = _given_band_pool(chains, params, planet, pool)
     isempty(pool) && return (; t0, P, t, band = _nan_bands(ng), line, mode = nothing)
-    e0, w0 = planet_e_w(theta, planet)
-    θa = π + w0
-    ta0 = _time_at_true_longitude(_planet_Tp(theta, data, planet), P, e0, w0, θa, t0)
-    φa = mod((ta0 - t0) / P + 0.5, 1.0) - 0.5
     draw_idx = _fold_draws(pool, n_draws, MersenneTwister(1))   # the draws summary.json's fold_band_mode reports
     tdc  = _td_cols(chains, params)
     cols = _chain_cols(chains, params)
     models = Matrix{Float64}(undef, length(draw_idx), ng)
     Pdraw = Vector{Float64}(undef, length(draw_idx))
-    td = similar(t)
     n_ok = 0
     for idx in draw_idx
         θd = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
         Pd = planet_P(θd, planet)
         ed, wd = planet_e_w(θd, planet)
         (isfinite(Pd) && Pd > 0 && isfinite(ed) && 0 <= ed < 1 && isfinite(wd)) || continue
-        Tcd = _planet_Tc(θd, data, planet)
-        tad = _time_at_true_longitude(_planet_Tp(θd, data, planet), Pd, ed, wd, θa, Tcd + φa * Pd)
-        isfinite(tad) || continue
-        @. td = tad + (ph - φa) * Pd
-        m = compute_rv_model_planet(θd, data, td, planet)
+        m = compute_rv_model_planet(θd, data, t, planet)
         all(isfinite, m) || continue
         n_ok += 1
         models[n_ok, :] = m
@@ -1665,6 +1635,10 @@ used.
 For a planet's curve the draws are evaluated `grid_chunk` grid points at a
 time, in two passes, rather than held as a draws x grid matrix; the band is
 the same, to the bit, for any `grid_chunk`.
+
+`t_grid` contains physical epochs, including for phase folds: the caller uses
+the reference ephemeris to form `t0 + phase * P`. `fold_phase` and `fold_t0`
+are accepted for compatibility; they do not rephase posterior draws.
 """
 function compute_ci_bands(chains, params, data, t_grid;
                            planet::Union{Nothing, Int}=nothing,
@@ -1676,29 +1650,14 @@ function compute_ci_bands(chains, params, data, t_grid;
                            grid_chunk::Int=_BAND_GRID_CHUNK)
     pool = pool === nothing ? _band_pool(chains, params, planet, bf_cutoff) :
                               _given_band_pool(chains, params, planet, pool)
-    n_grid0 = fold_phase !== nothing && planet !== nothing ? length(fold_phase) : length(t_grid)
-    isempty(pool) && return _nan_bands(n_grid0)
+    isempty(pool) && return _nan_bands(length(t_grid))
     n_samples = length(pool)
     draw_idx = pool[rand(1:n_samples, min(n_draws, n_samples))]
     tdc  = _td_cols(chains, params)
     cols = _chain_cols(chains, params)   # ONCE, not once per draw — see _chain_cols
-    # Phase-fold mode: evaluate each draw on the phase grid using THAT DRAW's
-    # own period (t = t0 + φ·P_draw) so every draw is a clean single-cycle
-    # curve in phase. Evaluating on a fixed reference-period time grid instead
-    # lets draws whose period differs from the reference complete ≠1 cycle over
-    # the window → the per-draw curves decohere → kinky median + frayed band
-    # whenever the period posterior is broad. Requires planet !== nothing.
-    # The RV phase folds do NOT use it: a draw folded on its own orbit is
-    # compared to the others at a common phase, not where the data are, and
-    # for a broad period that band is many times the spread of the models at
-    # the data. They evaluate every draw at the real times of the cycle
-    # centred on the data instead (`_fold_band`).
-    fold =fold_phase !== nothing && planet !== nothing
-    n_grid = fold ? length(fold_phase) : length(t_grid)
+    n_grid = length(t_grid)
 
-    # One grid and one curve, reused by every draw: per draw they were three
-    # fresh vectors of the grid, 1.4 GB of garbage over a 60,000-draw band.
-    t_eval = fold ? Vector{Float64}(undef, n_grid) : nothing
+    # One curve buffer, reused by every draw at the caller's physical epochs.
     mbuf = Vector{Float64}(undef, n_grid)
     # Draw `idx`'s curve on the grid points `r`, in the first `length(r)` of
     # `mbuf`. Each point is computed on its own, so a part of the grid gives
@@ -1706,20 +1665,7 @@ function compute_ci_bands(chains, params, data, t_grid;
     function curve!(idx, r)
         theta = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
         mb = view(mbuf, 1:length(r))
-        if fold
-            # Reference each draw to ITS OWN inferior-CONJUNCTION epoch (the
-            # constrained orbital phase λ = Mo + ω), NOT periastron. Periastron
-            # is set by ω alone, which is ill-determined at low/moderate e, so a
-            # per-draw periastron fold jitters the reference by the full ω
-            # scatter and decoheres the band; conjunction is fixed by λ, so all
-            # draws phase-align at φ=0. (This ALSO cancels the period-over-
-            # baseline phase smear, since each draw uses its own P.)
-            P_draw  = planet_P(theta, planet)
-            Tc_draw = _planet_Tc(theta, data, planet)
-            te = view(t_eval, r)
-            te .= Tc_draw .+ view(fold_phase, r) .* P_draw
-            return compute_rv_model_planet!(mb, theta, data, te, planet)
-        elseif planet === nothing
+        if planet === nothing
             return compute_rv_model_on_grid(theta, data, t_grid; include_trend = true)  # whole grid only
         else
             return compute_rv_model_planet!(mb, theta, data, view(t_grid, r), planet)
@@ -1756,23 +1702,19 @@ function compute_ci_bands(chains, params, data, t_grid;
     # percentiles: the same values from a matrix `grid_chunk` points wide.
     # A draw's curve on the grid points `r` from its elements (as
     # `compute_rv_model_planet!` computes it), in the first `length(r)` of `mbuf`.
-    function slice!(el, Tc_draw, P_draw, r)
+    function slice!(el, r)
         mb = view(mbuf, 1:length(r))
-        te = fold ? (view(t_eval, r) .= Tc_draw .+ view(fold_phase, r) .* P_draw) :
-                    view(t_grid, r)
         fill!(mb, 0.0)
-        el === nothing || _add_keplerian!(mb, te, el..., 1)
+        el === nothing || _add_keplerian!(mb, view(t_grid, r), el..., 1)
         return mb
     end
     # Pass 1: each draw's elements, kept if its whole curve is finite.
-    els = Tuple{Union{Nothing, NTuple{6, Float64}}, Float64, Float64}[]
+    els = Union{Nothing, NTuple{6, Float64}}[]
     for idx in draw_idx
         theta = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
         el = _rv_planet_elements(theta, data, planet)
-        Tc_draw = fold ? Float64(_planet_Tc(theta, data, planet)) : 0.0
-        P_draw  = fold ? Float64(planet_P(theta, planet)) : 0.0
-        all(isfinite, slice!(el, Tc_draw, P_draw, 1:n_grid)) || continue
-        push!(els, (el, Tc_draw, P_draw))
+        all(isfinite, slice!(el, 1:n_grid)) || continue
+        push!(els, el)
     end
     n_ok = length(els)
     n_ok == 0 && return _nan_bands(n_grid)
@@ -1781,8 +1723,8 @@ function compute_ci_bands(chains, params, data, t_grid;
     models = Matrix{Float64}(undef, n_ok, chunk)
     for lo in 1:chunk:n_grid
         r = lo:min(lo + chunk - 1, n_grid)
-        for (k, (el, Tc_draw, P_draw)) in enumerate(els)
-            mb = slice!(el, Tc_draw, P_draw, r)
+        for (k, el) in enumerate(els)
+            mb = slice!(el, r)
             @inbounds for j in eachindex(mb)
                 models[k, j] = mb[j]
             end
@@ -1801,6 +1743,8 @@ model on `t_grid` for instrument `ins_idx`. If `planet=k`, only that
 planet's transit is computed (no contribution from other planets).
 `exposure` (days) integrates every draw's model over that exposure; see
 `compute_transit_model_on_grid`. `pool`: as for `compute_ci_bands`.
+As for RV bands, `t_grid` is the reference fold's physical epochs;
+`fold_phase` is accepted for compatibility without re-aligning draws.
 """
 function compute_transit_ci_bands(chains, params, data, t_grid,
                                      ins_idx::Int;
@@ -1813,7 +1757,7 @@ function compute_transit_ci_bands(chains, params, data, t_grid,
                                      trend::Bool=true)
     pool = pool === nothing ? _band_pool(chains, params, planet, bf_cutoff) :
                               _given_band_pool(chains, params, planet, pool)
-    n_grid = fold_phase === nothing ? length(t_grid) : length(fold_phase)
+    n_grid = length(t_grid)
     isempty(pool) && return _nan_bands(n_grid)
     n_samples = length(pool)
     draw_idx = pool[rand(1:n_samples, min(n_draws, n_samples))]
@@ -1823,29 +1767,11 @@ function compute_transit_ci_bands(chains, params, data, t_grid,
     models = Matrix{Float64}(undef, length(draw_idx), n_grid)   # valid draws only
     n_ok = 0
 
-    time_kind = params.config.parametrization.time
     for idx in draw_idx
         # Each draw with its own trans-dim active set: parked slots out.
         theta = _theta_from_chain_row(chains, params, idx; tdc = tdc, cols = cols)
 
-        # Phase-aligned bands: with `fold_phase` (and `planet`), evaluate each
-        # draw at ITS OWN ephemeris t0_d + phase×P_d so the transits stack at
-        # phase 0. A common time grid turns posterior Tc/P spread into a
-        # full-depth full-width "bathtub" band (at a fixed phase, some draws
-        # are in-transit and some are not — the pointwise quantiles then span
-        # the whole transit), which buries the shape uncertainty.
-        t_eval = if fold_phase !== nothing && planet !== nothing
-            P_d  = planet_P(theta, planet)
-            ta_d = planet_time_anchor(theta, planet)
-            t0_d = (time_kind === :Tc || time_kind === :Tp) ? ta_d :
-                   time_kind === :phic ?
-                       phic_to_tc(ta_d, P_d, params.config.parametrization.t_ref_c) :
-                   data.t_ref
-            t0_d .+ fold_phase .* P_d
-        else
-            t_grid
-        end
-        m = compute_transit_model_on_grid(theta, data, t_eval, ins_idx;
+        m = compute_transit_model_on_grid(theta, data, t_grid, ins_idx;
                                             planet=planet, exposure=exposure, trend=trend)
         all(isfinite, m) || continue
         n_ok += 1

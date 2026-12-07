@@ -295,9 +295,9 @@ function plot_pm_phasefold(chains, params, data;
             band!(ax, ph_fine, ci.lo1, ci.hi1;
                    color=(NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
 
-            # Model line = the bands' own 50% quantile (pointwise median of
-            # the per-draw PHASE-ALIGNED curves) — inside the bands by
-            # construction and smooth for aligned transits. A single max-lp
+            # Model line = the bands' own 50% quantile (pointwise median at
+            # the reference fold's physical epochs), inside the bands by
+            # construction. A single max-lp
             # draw can be atypical in duration/depth (mild overfit of deep
             # scatter on shallow transits) and poke outside its own bands;
             # best-lp remains the residual-panel reference below.

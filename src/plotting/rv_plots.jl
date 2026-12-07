@@ -671,9 +671,8 @@ function plot_rv_phasefold(chains, params, data;
             return fig
         end
 
-        # Fold around the planet's inferior CONJUNCTION (the constrained phase
-        # λ = Mo + ω), NOT periastron, which ω sets and is ill-determined at
-        # low/moderate e. The data and the band share this origin.
+        # The data, line and band share the reference's conjunction origin
+        # and period; posterior draws retain their own fitted ephemerides.
         ph_fine = _rv_fold_phase_grid(theta_med, planet)
         fb = _fold_band(chains, params, data, theta_med, planet, active_idx, ph_fine;
                         n_draws = n_draws)
