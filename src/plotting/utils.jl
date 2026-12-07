@@ -3,17 +3,19 @@
 using Statistics: mean, median, median!, std, quantile, quantile!
 import CodecZlib                  # `_save_png`'s image data
 using Random: Random, randperm, MersenneTwister
+using Printf: @sprintf
 
 """
     _log_ticks(lo, hi)
 
 Readable, in-range major ticks for a base-10 log axis. When at least three
 decades are visible (or two, on a range whose plain labels would leave
-0.01–1000), label only those decades with rich-text powers of ten.
+0.01–1000), label only those decades with rich-text powers of ten, capped
+at seven labels with exponent steps 1, 2, 3, 5, 10, 20, … aligned at zero.
 Otherwise use plain 1-2-5 numbers, then denser mantissas or decimal spacing
 when needed to keep at least three labels. Never use scientific mantissas.
-Pair with `Makie.IntervalsBetween(9)` for unlabelled 2–9 minor ticks between
-decades.
+Pair with `_LogMinorTicks()` for explicit minor values: skipped decades,
+and 2–9 mantissas only when the exponent step is one.
 Pass this callback as `xticks` or `yticks` so zooming recomputes the ticks.
 """
 function _log_ticks(lo::Real, hi::Real)
@@ -24,12 +26,21 @@ end
 function _log_ticklabels(ticks)
     exponents = round.(Int, log10.(ticks))
     if all(ticks .== 10.0 .^ exponents)
-        return [rich("10", superscript(replace(string(e), "-" => Makie.MINUS_SIGN);
+        return [rich("10", superscript(replace(string(e), "-" => "−");
                      offset = Makie.Vec2f(0.1f0, 0.0f0))) for e in exponents]
     end
-    # Force plain formatting even at magnitudes where Makie's automatic
-    # formatter would switch to scientific notation. Format values, not text.
-    return Makie.Showoff.showoff(ticks, :plain)
+    # Find the fewest decimal places preserving the values (within floating
+    # point roundoff) and distinguishing every tick. Fixed-point formatting
+    # never introduces scientific notation, even for very large/small values.
+    distinct = unique(collect(ticks))
+    for digits in 0:324  # enough decimal places for even subnormal Float64 values
+        rounded = round.(distinct; digits)
+        if allunique(rounded) && all(isapprox.(rounded, distinct; rtol = 8eps(Float64), atol = 0))
+            labels = [@sprintf("%.*f", digits, v) for v in ticks]
+            return digits == 0 ? labels : [rstrip(rstrip(label, '0'), '.') for label in labels]
+        end
+    end
+    throw(ArgumentError("log tick values cannot be distinguished in fixed-point notation"))
 end
 
 # Subscripts match the astronomical units in science_tables.jl's _UNIT_FORMS.
@@ -53,8 +64,11 @@ function _log_tickvalues(lo::Real, hi::Real)
     # Three or more decades: decades only. Two decades: decades only when
     # plain 1-2-5 labels would be long (beyond 0.01–1000, e.g. "20000");
     # otherwise 1, 2, 5, 10, 20 reads better than a bare 10^0, 10^1.
-    length(ticks) >= 3 && return ticks
-    length(ticks) == 2 && (lo < 0.01 || hi >= 1000) && return ticks
+    if length(ticks) >= 3 || (length(ticks) == 2 && (lo < 0.01 || hi >= 1000))
+        exponents = round.(Int, log10.(ticks))
+        step = _log_decade_step(exponents)
+        return ticks[exponents .% step .== 0]
+    end
     for mantissas in ((1, 2, 5), (1, 2, 3, 5), 1:9)
         ticks = [m * 10.0^e for e in floor(Int, loglo):ceil(Int, loghi)
                  for m in mantissas if lo <= m * 10.0^e <= hi]
@@ -63,8 +77,36 @@ function _log_tickvalues(lo::Real, hi::Real)
     # Integer mantissas cannot supply three values in e.g. [10, 12].
     ticks = Makie.get_tickvalues(Makie.WilkinsonTicks(4; k_min = 3), Float64(lo), Float64(hi))
     filter!(v -> lo <= v <= hi, ticks)
-    return length(ticks) >= 3 ? ticks : collect(range(Float64(lo), Float64(hi); length = 3))
+    unique!(ticks)
+    return length(ticks) >= 3 ? ticks : unique(collect(range(Float64(lo), Float64(hi); length = 3)))
 end
+
+function _log_decade_step(exponents)
+    magnitude = 1
+    while true
+        for factor in (1, 2, 3, 5)
+            step = factor * magnitude
+            count(e -> e % step == 0, exponents) <= 7 && return step
+        end
+        magnitude *= 10
+    end
+end
+
+function _log_minortickvalues(lo::Real, hi::Real)
+    major = _log_tickvalues(lo, hi)
+    exponents = round.(Int, log10.(major))
+    decades_only = all(major .== 10.0 .^ exponents)
+    step = decades_only && length(exponents) >= 2 ? exponents[2] - exponents[1] : 1
+    mantissas = step == 1 ? (1:9) : (1:1)
+    return [m * 10.0^e for e in floor(Int, log10(lo)):ceil(Int, log10(hi))
+            for m in mantissas if lo <= m * 10.0^e <= hi && m * 10.0^e ∉ major]
+end
+
+# Makie's minor-tick locator interface returns actual values, so neither the
+# log transform nor a multi-decade major interval changes the minor spacing.
+struct _LogMinorTicks end
+Makie.get_minor_tickvalues(::_LogMinorTicks, ::Any, ::Any, lo, hi) =
+    _log_minortickvalues(lo, hi)
 
 # Period axes follow the same visible-range rule as K, mass and ladder axes.
 _period_ticks(lo::Real, hi::Real) = _log_ticks(lo, hi)
