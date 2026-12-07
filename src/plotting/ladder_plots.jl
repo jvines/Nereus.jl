@@ -74,11 +74,11 @@ function plot_ladder_rates(result;
         fig = Figure(; size = figsize)
         ax_T = Axis(fig[1, 1]; ylabel = "T", xscale = log10, yscale = log10,
                     xticks = _log_ticks, yticks = _log_ticks,
-                    xminorticks = Makie.IntervalsBetween(9), yminorticks = Makie.IntervalsBetween(9))
+                    xminorticks = _LogMinorTicks(), yminorticks = _LogMinorTicks())
         ax_s = Axis(fig[2, 1]; ylabel = rich("T", subscript("swap")), xscale = log10,
-                    xticks = _log_ticks, xminorticks = Makie.IntervalsBetween(9))
+                    xticks = _log_ticks, xminorticks = _LogMinorTicks())
         ax_d = Axis(fig[3, 1]; ylabel = "SMD", xlabel = "Step", xscale = log10,
-                    xticks = _log_ticks, xminorticks = Makie.IntervalsBetween(9))
+                    xticks = _log_ticks, xminorticks = _LogMinorTicks())
         linkxaxes!(ax_T, ax_s, ax_d)
         hidexdecorations!(ax_T; ticks = false, minorticks = false)
         hidexdecorations!(ax_s; ticks = false, minorticks = false)

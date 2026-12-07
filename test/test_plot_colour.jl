@@ -60,6 +60,52 @@ end
     _test_log_tick_labels(Nereus._log_ticks)
 end
 
+@testset "plain log labels use only declared dependencies" begin
+    source = read(joinpath(pkgdir(Nereus), "src", "plotting", "utils.jl"), String)
+    @test !occursin("Makie.Showoff", source)
+    theme = read(joinpath(pkgdir(Nereus), "src", "plotting", "theme.jl"), String)
+    @test !occursin("Makie.FreeTypeAbstraction", theme)
+    # This repository contains no nereus_cli project (ci/Dockerfile only installs
+    # Julia). Use the declared package environment in a fresh process, without
+    # the test runner or the user's global environment on LOAD_PATH.
+    script = """
+        using Nereus
+        @assert Nereus._log_ticklabels([1., 2., 3.]) == ["1", "2", "3"]
+        @assert Nereus._log_ticklabels([1e8, 2e8, 3e8]) ==
+            ["100000000", "200000000", "300000000"]
+        @assert Nereus._log_ticklabels([1e-8, 2e-8, 3e-8]) ==
+            ["0.00000001", "0.00000002", "0.00000003"]
+        @assert Nereus._log_ticklabels([0.125, 0.25, 0.375]) ==
+            ["0.125", "0.25", "0.375"]
+        """
+    cmd = `$(Base.julia_cmd()) --project=$(pkgdir(Nereus)) --startup-file=no -e $script`
+    @test success(addenv(cmd, "JULIA_LOAD_PATH" => "@:@stdlib"))
+end
+
+@testset "wide log axes cap labels and retain skipped decades" begin
+    # The smallest allowed step giving <= 7 zero-aligned labels is 2.
+    major, labels = Nereus._log_ticks(1e-5, 1e9)
+    @test major == 10. .^ (-4:2:8)
+    @test length(labels) <= 7
+    @test _tick_label_text.(labels) == ["10^{−4}", "10^{−2}", "10^{0}", "10^{2}", "10^{4}", "10^{6}", "10^{8}"]
+    @test 1.0 in major
+    minor = Nereus._log_minortickvalues(1e-5, 1e9)
+    @test minor isa Vector
+    @test minor == [10.0^e for e in -5:9 if e % 2 != 0]
+    @test isempty(intersect(major, minor))
+    # Exercise every preferred step, including the next order of magnitude.
+    for (lo, hi, step) in ((-3, 3, 1), (-4, 4, 2), (-8, 8, 3),
+                            (-12, 12, 5), (-20, 20, 10), (-40, 40, 20))
+        values = Nereus._log_tickvalues(10.0^lo, 10.0^hi)
+        @test values == [10.0^e for e in lo:hi if e % step == 0]
+        @test length(values) <= 7
+    end
+    expected = [m * 10.0^e for e in -1:2 for m in 2:9 if 0.1 <= m * 10.0^e <= 100.]
+    @test Nereus._log_minortickvalues(0.1, 100.) == expected
+    @test isempty(intersect(first(Nereus._log_ticks(0.7, 49.)),
+                            Nereus._log_minortickvalues(0.7, 49.)))
+end
+
 function _test_log_minor_ticks(ax, dimension)
     tickspec = getproperty(ax, Symbol(dimension, :ticks))[]
     minorspec = getproperty(ax, Symbol(dimension, :minorticks))[]
@@ -70,6 +116,11 @@ function _test_log_minor_ticks(ax, dimension)
     expected = [m * 10.0^e for e in 2:4 for m in 2:9 if lo <= m * 10.0^e <= hi]
     @test sort(minor) ≈ expected
     @test isempty(intersect(major, minor))
+    # The same locator must recompute explicit values when the visible span changes.
+    lo, hi = 1e-5, 1e9
+    major, _ = Nereus.Makie.get_ticks(tickspec, log10, Nereus.Makie.automatic, lo, hi)
+    minor = Nereus.Makie.get_minor_tickvalues(minorspec, log10, major, lo, hi)
+    @test minor == [10.0^e for e in -5:9 if e % 2 != 0]
 end
 
 @testset "period ticks follow the shared visible-decade rule" begin
@@ -208,7 +259,7 @@ end
         [50, 50], 0.95, 1, 1., 100., [1., 2.], [2., 4.], [50, 50],
         Float64[], Float64[], 10)
     for quantity in (:K, :mass), (lo, hi) in
-        ((300., 4e4), (1e-3, 2.), (4., 40.), (1.2, 3.), (0.5, 500.), (10., 12.))
+        ((300., 4e4), (1e-3, 2.), (4., 40.), (1.2, 3.), (0.5, 500.), (10., 12.), (1e-5, 1e9))
         fig = plot_detection_limits(res; quantity, K_min = lo, K_max = hi,
                                     M_min = lo, M_max = hi)
         ax = only(c for c in fig.content if c isa Axis)
@@ -249,9 +300,17 @@ end
     @test first(Nereus._log_ticks(0.8, 3.2)) == [1., 2., 3.]
     @test first(Nereus._log_ticks(3.5, 8.5)) == [4., 5., 6., 7., 8.]
     wide, _ = Nereus._log_ticks(1e-8, 1e8)
-    @test wide == 10. .^ (-8:8)
+    @test wide == 10. .^ (-6:3:6)
     @test all(isinteger, log10.(wide))
     @test all(v -> 1e-8 <= v <= 1e8, wide)
+    # Fewer than three representable values must not repeat ticks or hang the
+    # formatter while it searches for distinguishing decimal places.
+    lo, hi = 1.01, nextfloat(1.01)
+    values, labels = Nereus._log_ticks(lo, hi)
+    @test allunique(values)
+    @test all(v -> lo <= v <= hi, values)
+    @test length(unique(labels)) == length(values)
+    @test Nereus._log_ticklabels([1., 1., 2.]) == ["1", "1", "2"]
 end
 
 @testset "mass and msini detectability axes use readable log ticks" begin

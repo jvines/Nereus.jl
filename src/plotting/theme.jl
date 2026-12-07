@@ -79,7 +79,7 @@ function _font_available(name::AbstractString)
         f = Logging.with_logger(Logging.NullLogger()) do
             Makie.to_font(String(name))
         end
-        got = lowercase(String(Makie.FreeTypeAbstraction.family_name(f)))
+        got = lowercase(String(f.family_name))
         want = lowercase(String(name))
         return got == want || startswith(got, want) || startswith(want, got)
     catch
