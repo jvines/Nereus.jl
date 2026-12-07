@@ -5,6 +5,14 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Hierarchical-triple stability prior.** Add `model.stability =
+  "mardling_aarseth"` for per-draw true-mass, mutually inclined multi-companion
+  fits in every mass parametrization, including active trans-dimensional
+  slots. Apply the Mardling–Aarseth threshold and a non-crossing condition
+  with cumulative Jacobi masses; report per-pair stability margins in derived
+  tables, summaries and fit health. Warn once when missing nodes require
+  the coplanar fallback, and reject non-finite walker initialization.
+  Existing stability defaults and AMD/Gladman calculations are unchanged.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

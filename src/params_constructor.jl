@@ -55,7 +55,7 @@ fallback bounds are used.
   instruments get none). Each trend is measured in the time of its own offset
   group: centred on the group's mean time and scaled to its half span.
 - `noise_models::Vector{NoiseModel}` — noise models to include
-- `stability::Symbol` — `:none`, `:amd`, `:gladman`; hard prior on orbital stability
+- `stability::Symbol` — `:none`, `:amd`, `:gladman`, `:mardling_aarseth`; hard stability prior
 - `M_s::Float64` — stellar mass (M_sun); needed for stability and derived quantities
 - `R_s::Float64` — stellar radius (R_sun); needed for transit a/R* computation
 - `gaia_plx` — `(plx, plx_err)` in mas (e.g. from `fetch_gaia_parallax`); centres the default `plx` prior of an astrometric fit ahead of the HGCA/G23H catalogue values. A `priors["plx"]` overrides it
@@ -133,12 +133,23 @@ function Params(;
         "trend_order must be 0, 1, or 2; got $trend_order"))
     phot_trend_order, phot_trend_orders =
         _phot_trend_orders(phot_trend_order, instruments.pm_names)
-    stability in (:none, :amd, :gladman) || throw(ArgumentError(
-        "stability must be :none, :amd, or :gladman; got :$stability"))
-    if stability !== :none && isnan(M_s) && max_kplanet >= 2
+    stability in (:none, :amd, :gladman, :mardling_aarseth) || throw(ArgumentError(
+        "stability must be :none, :amd, :gladman, or :mardling_aarseth; got :$stability"))
+    # Astrometric layouts always carry M_pri, sampled from its default prior
+    # when neither a stellar point estimate nor an explicit prior was supplied.
+    ma_primary = stability === :mardling_aarseth && any(has_as, planet_modes)
+    ma_multi = stability === :mardling_aarseth &&
+               count(m -> (has_rv(m) || has_as(m)) && !has_sb(m), planet_modes) >= 2
+    if stability !== :none && isnan(M_s) && max_kplanet >= 2 && !ma_primary &&
+       (stability !== :mardling_aarseth || ma_multi)
         throw(ArgumentError(
             "M_s (stellar mass) is required when stability != :none " *
             "and max_kplanet ≥ 2"))
+    end
+    if ma_multi && !ma_primary &&
+       !(isfinite(M_s) && M_s > 0)
+        throw(ArgumentError("mardling_aarseth requires a positive finite M_s " *
+                            "when there is no sampled M_pri slot"))
     end
     for ep in external_priors
         ep.quantity in _VALID_EXTERNAL_QUANTITIES || throw(ArgumentError(
@@ -173,6 +184,9 @@ function Params(;
         "ttv_backend must be :ttvfaster or :nbody; got :$ttv_backend"))
 
     modes_vec = Vector{PlanetDataSources}(planet_modes)
+    if ma_multi && any(m -> has_rv(m) && !has_sb(m) && !has_as(m), modes_vec)
+        @warn "mardling_aarseth: missing astrometric nodes; mutual inclination is set to 0 degrees for pairs without both Ω values (coplanar fallback)."
+    end
     data === nothing || require_as_only_data(modes_vec, data)
     # N-body TTVs come from the planets' masses, and a planet's mass comes from
     # its RV semi-amplitude: a :TTV_NB planet without :RV (PM_TTV_NB) has mass

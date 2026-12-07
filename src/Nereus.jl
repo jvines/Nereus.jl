@@ -68,6 +68,7 @@ include("noise/parametric_noise.jl")  # ErrorScale / NightlyOffset / HarmonicBlo
 include("noise/noise_menu.jl")        # default_noise_menu (needs all noise structs)
 include("chain_draws.jl")    # _draws: a parameter's draws in one copy
 include("derived.jl")        # stability + derived quantities (needs constants, transit, model)
+include("stability_mardling_aarseth.jl") # true-mass hierarchical prior + per-draw margins
 include("astrometry/projection.jl")  # PlanetOrbits-backed sky projection (needs Theta + parameters.jl)
 include("astrometry/companion_light.jl")  # photocentre of a luminous single-lined companion (needs Theta)
 include("astrometry/likelihood.jl")  # rel + HGCA log-likelihoods (needs projection + Theta)

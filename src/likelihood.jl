@@ -110,7 +110,9 @@ function rv_log_likelihood(theta::Theta{T}, data::Data) where {T}
 
     # --- Stability hard prior (uses sortperm — not Enzyme-safe) ------
     stab = theta.params.config.stability
-    if n_rv_planets >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
+    if stab === :mardling_aarseth
+        _ma_stable(theta) || return convert(T, -Inf)
+    elseif n_rv_planets >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
         Ps = [planet_P(theta, k) for k in p_idx if _is_ordered_planet(theta.params.layout.planet_blocks[k])]
         Ks = [planet_K(theta, k) for k in p_idx if _is_ordered_planet(theta.params.layout.planet_blocks[k])]
         # `T[]` (not `Float64[]`) so `push!` accepts ForwardDiff.Dual
@@ -643,7 +645,9 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
 
     # --- Stability hard prior (workspace-aware) ----------------------
     stab = theta.params.config.stability
-    if n_planet_gate >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
+    if stab === :mardling_aarseth
+        _ma_stable(theta) || return convert(T, -Inf)
+    elseif n_planet_gate >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
         if n_planet_gate == n_rv_buf &&
            all(k -> has_rv(theta.params.config.planet_modes[k]), p_idx)
             # Fast path: the pre-filled buffers are all planets, with no

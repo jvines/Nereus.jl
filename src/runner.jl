@@ -379,7 +379,7 @@ const _KNOWN_PARAMETRIZATIONS = (
     ew   = ("sesinw", "ew"),
     geom = ("b_rr", "b_r"),
 )
-const _KNOWN_STABILITY      = ("none", "amd", "gladman")
+const _KNOWN_STABILITY      = ("none", "amd", "gladman", "mardling_aarseth")
 # Prior `type` names are checked with `is_prior_name`, against PRIOR_ALIASES
 # (src/priors.jl): "NormalPrior", "normal", "gaussian", "norm" are one prior.
 _unknown_prior_hint() =
@@ -1813,7 +1813,8 @@ const _MASS_MODE = Dict(
 const _TIME_ANCHOR = Dict("Tp" => :Tp, "Tc" => :Tc, "Mo" => :Mo, "phic" => :phic)
 const _EW_PARAM   = Dict("sesinw" => :sesinw, "ew" => :ew)
 const _GEOM_PARAM = Dict("b_rr" => :b_rr, "b_r" => :b_r)
-const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman)
+const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman,
+                         "mardling_aarseth" => :mardling_aarseth)
 const _PLANET_MODES = Dict(
     "RV_ONLY" => RV_ONLY, "PM_ONLY" => PM_ONLY,
     "RVPM" => RVPM, "RVAS" => RVAS, "AS_ONLY" => AS_ONLY, "RVPMAS" => RVPMAS,
@@ -3997,6 +3998,10 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # independent.
         is_ensemble = _is_coupled_population(cfg)
 
+        # Evaluate physical pairs before reporting canonicalizes exchangeable
+        # trans-dimensional slots; their active masks refer to the raw slots.
+        ma_health = params.config.stability === :mardling_aarseth ?
+                    _ma_fit_health(chains, params) : nothing
         chains, pnames, active = _fit_health_inputs(chains, params)
         limits = _fit_health_limits(cfg)
 
@@ -4024,12 +4029,22 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
                                      [c.message for c in checks])
         end
 
+        if ma_health !== nothing
+            checks = vcat(report.checks, ma_health[1])
+            report = FitHealthReport(_worst(c.status for c in checks), checks,
+                                     [c.message for c in checks])
+        end
         summary["fit_health"] = Dict{String, Any}(
             "overall"  => String(report.overall),
             "checks"   => Dict{String, Any}(String(c.name) => Dict(
                               "status"  => String(c.status),
                               "message" => c.message) for c in report.checks),
         )
+        if ma_health !== nothing
+            check = Dict{String, Any}(summary["fit_health"]["checks"]["mardling_aarseth"])
+            check["ratios"] = ma_health[2]
+            summary["fit_health"]["checks"]["mardling_aarseth"] = check
+        end
         for c in report.checks
             c.name === :occupancy_stationarity || continue
             summary["fit_health"]["checks"][String(c.name)] = _occupancy_check_dict(c)
