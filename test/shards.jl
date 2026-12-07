@@ -84,6 +84,7 @@ const TEST_UNITS = [
     (name = "astrometry/test_gaia_dr4_release_fixtures.jl", seconds = 5, files = ["astrometry/test_gaia_dr4_release_fixtures.jl"]),
     # The K = 0 single-star astrometric model; one pair of short nested runs. Estimated (2026-12-02).
     (name = "astrometry/test_k0_single_star.jl", seconds = 60, files = ["astrometry/test_k0_single_star.jl"]),
+    (name = "Hipparcos frame and reductions", seconds = 10, files = ["astrometry/test_hip_frame_offset.jl", "astrometry/test_hip_reductions.jl"]),
     (name = "test_builder.jl", seconds = 11, files = ["test_builder.jl"]),
     (name = "test_new_samplers.jl", seconds = 150, files = ["test_new_samplers.jl"]),
     (name = "test_runner_dispatch.jl", seconds = 271, files = ["test_runner_dispatch.jl"]),

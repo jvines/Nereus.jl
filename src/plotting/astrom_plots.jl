@@ -1772,6 +1772,14 @@ function _iad_oc(theta, data)
     n_q = Nereus._iad_n_q(n_inst)
     n > n_q || return nothing
 
+    if Nereus._iad_extended(data)
+        fit=Nereus._iad_frame_fit(theta,data)
+        active_ks,orbs,M_secs=Nereus._iad_active_orbits(theta,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        return (oc=Float64.(fit.oc), σ=Nereus.iad_sigma_eff(theta,iad),
+                chi2=Nereus._iad_residual_chi2(theta,iad,fit.oc),
+                active_ks=active_ks,orbs=orbs,M_secs=M_secs,plx=astrom_plx(theta))
+    end
+
     plx = astrom_plx(theta)
     active_ks, orbs, M_secs = Nereus._iad_active_orbits(theta, astrom_M_pri(theta),
                                                         plx, data.t_ref)

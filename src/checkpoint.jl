@@ -40,11 +40,13 @@ function run_fingerprint(params::Params, data::Data; settings...)
         (; astrom_bound_orbits = 1) : (;)
     dr4_noise = params.config.dr4_transit_jitter ?
         (; dr4_transit_instruments = data.iad === nothing ? Bool[] : copy(data.iad.dr4)) : (;)
+    hip_frame = data.hip_frame_offset === nothing ? (;) :
+        (; hip_frame_instruments = data.iad === nothing ? Bool[] : data.iad.hip_id .> 0)
     return (; names = copy(params.layout.unfrozen_names),
               priors = content_hash(params.config.priors),
               model = content_hash(params.config), data = content_hash(data),
               informed_birth = (GP_INFORMED_BIRTH[], AD_INFORMED_BIRTH[]),
-              density_chart_key(params)..., astrom_domain..., dr4_noise..., settings...)
+              density_chart_key(params)..., astrom_domain..., dr4_noise..., hip_frame..., settings...)
 end
 
 """
@@ -137,11 +139,13 @@ _hash_skip(x::ParametrizationConfig, f::Symbol) =
 _hash_skip(x::Data, f::Symbol) = (f === :hip_scans && x.hip_scans === nothing) ||
                                  (f === :transit_times && isempty(x.transit_times)) ||
                                  (f === :ccf && isempty(x.ccf)) ||
+                                 (f === :hip_frame_offset && x.hip_frame_offset === nothing) ||
                                  f === :t_phot_sorted
 _hash_skip(x::RelAstromData, f::Symbol) = f === :instrument && all(isempty, x.instrument)
 # Provenance changes the likelihood only with the opt-in model. In that case
 # run_fingerprint carries it explicitly; otherwise old data hashes are retained.
-_hash_skip(x::IADData, f::Symbol) = f === :dr4
+_hash_skip(x::IADData, f::Symbol) = f in (:dr4, :hip_id, :hip_reduction) ||
+    (f === :likelihood_weight && all(==(1.0), x.likelihood_weight))
 # CCF options added after 0.9.6, at the values that reproduce its model: no γ
 # trend (and then no use for its reference time), independent widths and
 # pixels.

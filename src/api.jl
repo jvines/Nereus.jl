@@ -227,6 +227,8 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                       # photocentre (`CompanionLight`); `nothing`: `:ms`.
                       companion_light = nothing,
                       dr4_transit_jitter::Bool = false,
+                      hip_frame_offset = false, hip_reduction = "2007",
+                      ra_deg = nothing, dec_deg = nothing,
                       # Per-planet data-source modes (a job config's
                       # `model.planet_modes`), the noise menu block and the
                       # collector for the menu it builds (see `build_target`).
@@ -296,7 +298,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
                     b isa AbstractDict && push!(iad_spec_names, _iad_block_name(b, i))
                 end
             end
-            ch_iad, ch_names, ch_reps = _resolve_iad(get(ch, "iad", nothing))
+            ch_iad, ch_names, ch_reps = _resolve_iad(get(ch, "iad", nothing); hip_reduction)
             if ch_iad !== nothing
                 iad = iad === nothing ? ch_iad : merge_iad(iad, ch_iad)
                 append!(iad_names, ch_names)
@@ -494,6 +496,7 @@ function _target_from(channels::AbstractVector, planets; M_s = NaN,
             _planet_spec(planets) :
             _planet_spec(planets; block = default_astrom_planet())
     kw = Dict{Symbol,Any}(:planets => planet_spec, :rv => rv,
+                          :hip_frame_offset => hip_frame_offset, :ra => ra_deg, :dec => dec_deg,
                           :phot => phot, :iad => iad, :hgca => hgca,
                           :gost => gost, :relAST => relast, :plx => plx,
                           :hip_scans => hip_scans,
@@ -795,10 +798,11 @@ resolve_astrometry(spec) = first(_resolve_iad(spec))
 `<name>` is the spec's `"instrument"` if given, else `HIP<hip>` /
 `GaiaDR4_<source_id>` -- the names a run_job `data.iad` block gets.
 """
-function _resolve_iad(spec)
+function _resolve_iad(spec; hip_reduction="2007")
+    _hip_reduction(hip_reduction)
     spec === nothing && return (nothing, String[], Any[])
     if spec isa AbstractVector && !isempty(spec) && !(spec isa AbstractVector{<:Real})
-        parts = [_resolve_iad(s) for s in spec]
+        parts = [_resolve_iad(s; hip_reduction) for s in spec]
         filter!(p -> p[1] !== nothing, parts)
         isempty(parts) && return (nothing, String[], Any[])
         return (merge_iad(collect(IADData, first.(parts))),
@@ -808,14 +812,14 @@ function _resolve_iad(spec)
     if !(spec isa AbstractDict)                    # already an IADData
         return (spec, spec isa IADData ? fill(_IAD_AUTO_NAME, n_iad_inst(spec)) : String[], Any[])
     end
-    iad = _load_iad_spec(spec)
+    iad = _load_iad_spec(spec; hip_reduction)
     name = _iad_block_name(spec, 1)
     iad, reports = _iad_block_prepare(iad, spec, name)
     jit = _iad_jitter_flag(_get(spec, :jitter; default = true))
-    return (iad, fill(jit ? name : "", n_iad_inst(iad)), reports)
+    return (iad, _hip_iad_names(iad,name,jit), reports)
 end
 
-function _load_iad_spec(spec::AbstractDict)
+function _load_iad_spec(spec::AbstractDict; hip_reduction="2007")
     cat = lowercase(String(get(spec, "catalogue", "")))
     if cat in ("gaia_dr4", "gaia_epoch", "dr4")
         sid = get(spec, "source_id", nothing)
@@ -828,7 +832,7 @@ function _load_iad_spec(spec::AbstractDict)
         # The catalogue reference solution comes from the file header, not
         # from the caller — this used to pass three keywords `fetch_hip_iad`
         # has never accepted, so every hipparcos spec died with a MethodError.
-        return fetch_hip_iad(Int(hip); verbose = false)
+        return fetch_hip_iad(Int(hip); reduction=_hip_reduction(hip_reduction), iad_1997_path=_get(spec,:iad_1997_path;default=nothing), verbose = false)
     end
     error("unknown astrometry catalogue $(repr(cat)). " *
           "Supported: gaia_dr4, hipparcos")
@@ -1567,7 +1571,7 @@ function _split_star_kwargs(kwargs)
     star = Dict{Symbol,Any}(k => v for (k, v) in pairs(kwargs)
                             if k in _STAR_DERIVED_KEYS)
     rest = (; (k => v for (k, v) in pairs(kwargs)
-               if !(k in _STAR_DERIVED_KEYS) || k in (:gaia_id, :name))...)
+               if !(k in _STAR_DERIVED_KEYS) || k in (:gaia_id, :name, :ra_deg, :dec_deg))...)
     return star, rest
 end
 

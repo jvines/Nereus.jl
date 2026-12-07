@@ -71,6 +71,44 @@ the summary and never abort the job.
 
 ## Job kinds
 
+For joint Hipparcos IAD / Gaia DR4 data, the top-level `astrometry` block
+controls reduction and the optional proper-motion frame nuisance:
+
+```json
+"astrometry": {
+  "hip_reduction": "2007",
+  "hip_frame_offset": true
+}
+```
+
+`hip_frame_offset` is **false/absent by default** (bitwise legacy chains).
+`true` uses a zero-mean Gaussian with 0.25 mas/yr per-axis sigma. A per-star
+prior is `{"mean_pmra":0.1,"mean_pmdec":-0.2,"cov":[[0.04,0.01],[0.01,0.09]]}`;
+these numbers are illustrative inputs, not a calibration. The mean is raw
+Hipparcos minus DR4 in `(μα*, μδ)`, mas/yr, covariance in (mas/yr)². The
+nuisance is added only to Hipparcos rows, analytically integrated with its
+normalization, and adds no chain coordinates.
+
+A global input can instead be
+`{"model":{"epsilon0":[0,0,0],"omega":[0.1,0.2,-0.1],"sigma":[0.25,0.25]}}`.
+Set `star.ra_deg` and `star.dec_deg` (ICRS degrees; `ra`/`dec` aliases also
+work). `omega` defines the active field `ω×r` in mas/yr; constant `epsilon0`
+is absorbed by position origins and does not affect PM. Replace `sigma`
+with `cov` for a coefficient covariance (3×3 for spin alone). Optional
+`model.vsh.terms` uses ordered `{kind,l,m,re,im}` entries, degrees 1–10.
+See the [data guide](src/data.md#hipparcosgaia-proper-motion-frame-offset)
+for equations, signs, VSH normalization and covariance ordering. No HGCA or
+EDR3 frame calibration is automatically used.
+
+`hip_reduction` is `"2007"` (default), `"1997"`, or `"composite"` and applies
+to Hipparcos `data.iad` blocks. ESA 1997 records are fetched and cached;
+`"iad_1997_path":"/path/H107122.html"` in that data block provides a local
+record. Only 5/X solutions are supported. Composite uses
+`L_1997^0.6 L_2007^0.4` before marginalization, with separate position origins
+and `_1997`/`_2007` jitter names, shared PM/parallax and one frame nuisance.
+It approximates combining the reductions; it does not reproduce HGCA's
+catalogue covariance combination or inter-reduction correlations.
+
 By default a config describes a **fit**: `run_job` builds the model from
 `data`/`model`/`priors` and runs the sampler in `sampler`. That is everything
 documented below.

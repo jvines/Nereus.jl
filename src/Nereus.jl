@@ -73,6 +73,8 @@ include("astrometry/companion_light.jl")  # photocentre of a luminous single-lin
 include("astrometry/likelihood.jl")  # rel + HGCA log-likelihoods (needs projection + Theta)
 include("astrometry/loaders.jl")     # FITS / orvara-format loaders for catalogs
 include("astrometry/fetchers.jl")    # ESA bundle + GOST scraper (cached)
+include("astrometry/hip1997.jl")     # ESA 1997 correlated-consortia merger
+include("astrometry/hip_frame.jl")   # Hipparcos-only proper-motion nuisance
 include("astrometry/gaia_parallax.jl")  # runtime Gaia DR3 parallax lookup (by id or name, cached)
 include("astrometry/votable.jl")     # dependency-free VOTable reader (TABLEDATA/BINARY/BINARY2)
 include("astrometry/gaia_epoch.jl")  # Gaia DR4 epoch-astrometry reader → IADData (needs IADData)
