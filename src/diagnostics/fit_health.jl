@@ -221,6 +221,7 @@ function assess_fit(
     check_occupancy = nothing,
     move_counts = nothing,
 )
+    move_counts = _discrete_chain_counts(move_counts, chains; n_walkers)
     # ----- which parameters to assess -------------------------------
     names_to_check = _resolve_param_names(chains, param_names)
     masks = _active_masks(chains, active)
@@ -1267,6 +1268,7 @@ end
 # checkpoint draws. The caller supplies the same trim cut as finalization.
 function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
                                move_counts = nothing,
+                               discrete_noise_labels = nothing,
                                trim_rows::Int = 0, flat::Bool = false,
                                check_reporting::Bool = false,
                                rhat_threshold::Real = 1.01,
@@ -1277,6 +1279,10 @@ function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
         _draws_finalize_cube(samples, lp, keep_idx, trim_rows, n_walkers; flat),
         [col_names; :lp])
     flat || (chains = with_density_columns(chains, params))
+    if discrete_noise_labels !== nothing
+        chains = MCMCChains.setinfo(chains,(; n_walkers, discrete_noise_labels))
+    end
+    move_counts = _discrete_chain_counts(move_counts,chains; n_walkers)
     # Reporting chooses circular windows and the spin axis from these draws.
     # Never change the live sampler's windows, transforms or symmetry axis.
     reporting_params = deepcopy(params)

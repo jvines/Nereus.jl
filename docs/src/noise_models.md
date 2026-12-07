@@ -965,15 +965,18 @@ Fit health assesses discrete states as well as active-parameter R-hat. Occupancy
 indicators retain stuck walkers and compare split/between-walker R-hat, plus each
 walker's occupancy against the other walkers within four batch-means standard
 errors (with a binomial variance floor). Adjacent k ratios retain the three
-batch-means-standard-error stationarity screen. A noise menu or variable k also
-fails convergence if its production β=1 proposals have zero accepted switches,
-or acceptance is below 0.001 after at least 1,000 proposals. Both noise switch
-attempts (including rejected/unsupported draws) and planet births/deaths count;
-hot-rung or burn-in acceptance cannot make this screen pass. Raw production cold
-counts are saved in `result.noise_swaps.production_cold` (noise proposed/accepted,
-planet proposed/accepted); direct state switches are also checked separately in
-`production_state_cold`. These counts feed the summary's transition health. `convergence_stop`
-uses the same acceptance and occupancy gates.
+batch-means-standard-error stationarity screen. Noise-menu and variable-k
+exploration reports `mixing`, `decisive`, `stuck`, or `unverified`. Zero production
+β=1 acceptance alone does not fail: a different initial state reaching the cold
+winner via hot swaps can establish a decisive preference. A run retaining its
+start with only hot switches needs an independently started seed and an occupancy
+comparison using `cross_seed_agreement`. No switches anywhere, or no departure
+from initial states, fails as stuck. Raw production cold counts remain in
+`result.noise_swaps.production_cold` and `production_state_cold`; the complete
+per-rung counts, initial/final states and swap evidence are in `discrete_counts`.
+`convergence_stop` uses the same verdicts and occupancy gates. See
+[discrete-state fit health](diagnostics.md#Discrete-state-fit-health) for the
+comparison function, script and uncertainty rule.
 
 The stricter health gate can extend `convergence_stop` runs; the proposal random
 streams remain unchanged when the posterior switch and initial state are unset.

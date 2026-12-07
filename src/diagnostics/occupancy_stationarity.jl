@@ -181,24 +181,7 @@ function _occupancy_request(cfg, engine)
     return td !== nothing && td !== false ? true : nothing
 end
 
-# Zero accepts fail as soon as a cold proposal has been made. With >=1000
-# cold proposals, rates below 0.001 fail too. Report raw counts, never rounding.
-function _check_discrete_transitions(counts)
-    counts === nothing && return nothing
-    problems=String[]; details=Pair{String,Float64}[]
-    for key in ("noise_switch","noise_state_switch","planet_switch")
-        c=get(counts,key,nothing)
-        c === nothing && continue
-        p=get(c,"cold_proposed",0); a=get(c,"cold_accepted",0)
-        append!(details,["$key.cold_proposed"=>Float64(p),"$key.cold_accepted"=>Float64(a)])
-        p>0 && (a==0 || (p>=1000 && a/p<0.001)) && push!(problems,
-            "$key β=1 accepted $a / $p proposals (minimum rate 0.001 after 1000 proposals)")
-    end
-    isempty(details) && return nothing
-    return FitHealthCheck(:discrete_transitions,isempty(problems) ? :ok : :fail,
-        isempty(problems) ? "cold model-transition acceptance screen passed" :
-            "NOT converged: " * join(problems,"; "),details)
-end
+include("discrete_state_health.jl")
 
 function _with_discrete_convergence(health,counts)
     c=_check_discrete_transitions(counts)

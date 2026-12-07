@@ -932,3 +932,58 @@ are deterministic conditional on the **thread count**.
 
 For paper-grade reproducibility, fix both `JULIA_NUM_THREADS` and the
 `seed`. Store both in the script that generated the run.
+
+## Discrete-state fit health
+
+Noise menus and trans-dimensional planet counts share a discrete-state check.
+Zero acceptance at β = 1 is compatible with a decisive posterior preference;
+there is no minimum cold acceptance rate. Each enabled state variable reports:
+
+| Verdict | Status | Evidence |
+| --- | --- | --- |
+| `mixing` | pass | Accepted cold state switches and evidence of leaving the initial state. |
+| `decisive` | pass | The dominant cold state differs from every initial walker state and arrived through swaps from switching hot rungs; or an agreeing run with a different start verifies an otherwise unverified run. |
+| `stuck` | fail | No accepted state switches anywhere in the ladder, or recorded walkers never left their initial states. |
+| `unverified` | fail | Only hot rungs switched and the cold chain retained its start, or the start/swap evidence is missing. Run a seed started in another state (`noise_init_state`, or `noise_menu.init_state`) and compare occupancy. For k, use a different initial planet count. |
+
+The independent occupancy stationarity and between-walker occupancy checks still
+apply. A decisive verdict does not override moving or chain-dependent occupancy,
+continuous-parameter convergence, prior-edge rails, or evidence reliability.
+`convergence_stop` uses the same discrete verdicts as final reporting.
+
+```julia
+using Nereus
+solo = discrete_state_health("/runs/menu_seed1")
+comparison = cross_seed_agreement(["/runs/menu_seed1", "/runs/menu_seed2"])
+comparison["pass"]
+comparison["comparisons"]  # occupancy, difference, combined error and threshold
+comparison["runs"]         # verdicts, including any supported upgrade
+```
+
+Paths may name `summary.json`, its output directory, or the run directory.
+The comparison reads summaries and saved configs, without loading chains or
+modifying files. New summaries carry actual initial walker states, final cold
+states, dominant occupancy, counts per rung and swap arrivals. Older summaries
+can use the adjacent `config.json` for `transdim.noise_init_state` or
+`noise_menu.init_state`. A legacy swap route is explicitly reported as inferred
+from a changed start, zero cold accepts, hot switches and connected swaps.
+Legacy reconstruction requires one explicit exclusion group covering every
+toggleable member; multiple groups or additional independent components require
+recorded joint states. Missing start information fails verification rather than
+assuming a start.
+
+Occupancy comparisons use three combined standard errors. New runs use
+nonoverlapping time-batch means pooled across walkers, with a binomial floor;
+legacy summaries use a binomial estimate with the recorded number of time steps
+(draws divided by walkers), including a finite boundary floor. The comparison
+requires different recorded/configured starts, matching state support, and an
+agreeing decisive or mixing companion before upgrading `unverified` to
+`decisive`. A stuck run cannot be upgraded. The returned pass/fail concerns
+discrete exploration and preserves explicit occupancy-stationarity failures.
+It does not certify the whole fit.
+
+The equivalent script prints JSON and exits with code 0 on agreement, 1 on failure:
+
+```sh
+julia --project=. scripts/cross_seed_agreement.jl /runs/menu_seed1 /runs/menu_seed2
+```

@@ -76,7 +76,7 @@ end
             observer(event,x,lp,ll,beta,step,planet)=event==:initial ? lock(lk) do
                 push!(seen,(beta,collect(x.td.noise_active))); nothing
             end : nothing
-            sample_transdim_pt_emcee(NereusTarget(th.params,data),data;
+            result=sample_transdim_pt_emcee(NereusTarget(th.params,data),data;
                 td,n_temps=3,n_walkers=8,n_steps=2,n_burnin=0,seed=54,
                 show_progress=false,prune_stranded=false,adapt_ladder=false,
                 noise_state_swap=false,n_birth_tries=1,n_birth_refine=0,
@@ -85,6 +85,11 @@ end
             member=only(values(Nereus._noise_initial_members(td,nms)))
             @test all(x->x[2]==[(member==1),(member==2)],seen)
             @test length(unique(first.(seen)))==3
+            label = member == 0 ? "none" : member == 1 ? "GP-Rot" : "AD"
+            evidence = result.noise_swaps.discrete_counts["noise_switch"]
+            @test evidence["start_states"] == [fill(label,8) for _ in 1:3]
+            @test length(evidence["accepted_per_rung"]) == 3
+            @test length(evidence["final_states"]) == 8
         end
     end
     @test_throws ArgumentError Nereus._build_transdim(merge(base,Dict("noise_init_state"=>"AD"));
@@ -121,14 +126,14 @@ end
     ind=hcat(rand(rng,20000).<.47,rand(rng,20000).<.53)
     @test Nereus._occupancy_rhat(ind)<1.01
     @test Nereus._occupancy_stationarity(nothing,["noise"=>ind]).status==:fail
-    for (p,a,want) in ((1,0,:fail),(999,1,:ok),(10000,2,:fail),(1000,1,:ok))
+    for (p,a,want) in ((1,0,:fail),(999,1,:ok),(10000,2,:ok),(1000,1,:ok))
         for key in ("noise_switch","planet_switch")
             counts=Dict(key=>Dict("cold_proposed"=>p,"cold_accepted"=>a))
             @test Nereus._check_discrete_transitions(counts).status==want
         end
     end
     # Same reporting-draw gate used by convergence_stop: even otherwise healthy
-    # independent draws cannot stop a chain with zero accepted model switches.
+    # independent draws cannot stop without state-exploration evidence.
     th,data,_,_=_nsp_fixture(); p=th.params; nw=8; ns=1000
     X=rand(MersenneTwister(988),ns*nw,1).*2 .+ 9
     healthy=Nereus._stop_fit_convergence(X,zeros(ns*nw),ns*nw,nw,p;
@@ -138,6 +143,12 @@ end
         rhat_threshold=1.05,tail_ess_threshold=10,
         move_counts=Dict("noise_switch"=>Dict("cold_proposed"=>4000,"cold_accepted"=>0)))
     @test stuck.status==:fail
+    decisive=Dict("noise_switch"=>Dict{String,Any}("cold_proposed"=>4000,"cold_accepted"=>0,
+        "proposed_per_rung"=>[4000,4000],"accepted_per_rung"=>[0,3],
+        "start_states"=>[fill("AD",nw),fill("AD",nw)],"final_states"=>fill("GP-Rot",nw),
+        "occupancy"=>Dict("GP-Rot"=>1.0),"left_start"=>true,"swap_arrivals"=>Dict("GP-Rot"=>20)))
+    @test Nereus._stop_fit_convergence(X,zeros(ns*nw),ns*nw,nw,p;
+        rhat_threshold=1.05,tail_ess_threshold=10,move_counts=decisive).status==:ok
     # Multiple exclusion groups: scalar label locates its group; none is
     # ambiguous until a group index is supplied; labels cannot cross groups.
     models=NoiseModel[CeleriteRotation(),ActivityDecorrelation(indicators=["bis"]),ErrorScale(),StudentT()]
@@ -227,7 +238,11 @@ end
     @test counts["noise_switch"]["cold_proposed"]>0
     @test counts["noise_state_switch"]["cold_proposed"]==0
     # Exercise reporting without relying on parameter R-hat failure.
-    stuck=merge(r.noise_swaps,(production_cold=[4000,0,0,0],production_state_cold=[4000,0]))
+    evidence=deepcopy(r.noise_swaps.discrete_counts)
+    merge!(evidence["noise_switch"],Dict("cold_proposed"=>4000,"cold_accepted"=>0,
+        "accepted_per_rung"=>[0],"left_start"=>false))
+    stuck=merge(r.noise_swaps,(production_cold=[4000,0,0,0],production_state_cold=[4000,0],
+        discrete_counts=evidence))
     mock=(noise_swaps=stuck,)
     summary=Dict{String,Any}("fit_health"=>Dict{String,Any}("overall"=>"ok","checks"=>Dict{String,Any}(
         "convergence"=>Dict{String,Any}("status"=>"ok","message"=>"parameters passed"))))

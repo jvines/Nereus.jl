@@ -4102,8 +4102,12 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
                               "message" => c.message) for c in report.checks),
         )
         for c in report.checks
-            c.name === :occupancy_stationarity || continue
+            c.name in (:occupancy_stationarity, :discrete_transitions) || continue
             summary["fit_health"]["checks"][String(c.name)] = _occupancy_check_dict(c)
+            if c.name === :discrete_transitions
+                merge!(summary["fit_health"]["checks"][String(c.name)],
+                    _discrete_transition_report(_discrete_chain_counts(nothing,chains)))
+            end
         end
 
         if report.overall === :fail

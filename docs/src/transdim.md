@@ -480,8 +480,11 @@ false` fails the run's convergence verdict (next section).
 accepted moves summed over the ladder, and at the β = 1 rung (`cold_*`): `birth`,
 `death`, `noise_toggle_swap` (noise-model birth, death and within-group swap, which
 the engine counts together) and, for `transdim_pt_emcee`, `planet_noise_swap` (the
-planet ↔ activity-model swap, with both directions). Engines with no move counters (`rjmcmc`, `moms`, `daedalus`) report `up` and `down`, the k changes seen between consecutive recorded draws of a walker (also `transitions_observed` for every engine; a lower bound on the accepted births and deaths). A run whose cold rung accepts
-no birth or death did not move in k, whatever its occupancy says.
+planet ↔ activity-model swap, with both directions). Engines with no move counters (`rjmcmc`, `moms`, `daedalus`) report `up` and `down`, the k changes seen between consecutive recorded draws of a walker (also `transitions_observed` for every engine; a lower bound on the accepted births and deaths). A cold chain can change k through
+temperature swaps even with no accepted cold birth/death. The shared
+[discrete-state health verdict](diagnostics.md#Discrete-state-fit-health) uses
+the initial states, all-rung counters and swap arrivals to distinguish decisive
+preference from stuck or unverified exploration.
 
 ## One convergence verdict, and the evidence of an unconverged fit
 

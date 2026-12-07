@@ -5,6 +5,13 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Discrete fit-health verdicts respect decisive model preference.** Noise-menu
+  and planet-count checks report `mixing`, `decisive`, `stuck` or `unverified`
+  from initial states, switches across the ladder and swap arrivals. Zero cold
+  acceptance alone no longer fails. `cross_seed_agreement` and its Julia script
+  compare independently started runs with occupancy errors and can verify an
+  otherwise unverified run; occupancy stationarity still gates convergence.
+
 - **Posterior noise switches for explicit and joint planet/noise menus.**
   `transdim.noise_state_posterior` and `noise_state_posterior_weight` mirror the
   noise-menu settings. Fixed chains may cover fewer planet slots than the menu;

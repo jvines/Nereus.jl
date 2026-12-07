@@ -1938,11 +1938,15 @@ off. Parameters use the usual initialization draws. Other groups are unchanged.
 Unknown labels, labels outside a selected group, and invalid group indices fail
 validation with valid labels listed. Omission preserves initialization bitwise.
 
-The fit-health convergence gate now also fails on zero accepted production cold
-noise/planet switches, or a rate below 0.001 with at least 1,000 cold proposals.
+The fit-health convergence gate reports noise/planet exploration as `mixing`,
+`decisive`, `stuck`, or `unverified`. Zero production cold acceptance alone does
+not fail. A changed cold winner reached through hot swaps can be decisive;
+retaining the start with only hot switches requires another seed started in a
+different state and a `cross_seed_agreement` occupancy comparison.
 Per-walker occupancy must agree within the documented batch-means/binomial
 screen; within-state R-hat alone cannot establish convergence. These checks also
-apply to `convergence_stop`; see the noise-model documentation for thresholds.
+apply to `convergence_stop`; see the fit-health documentation for verdicts and
+the comparison script.
 The Python client's menu/transdim dictionaries pass these keys through unchanged;
 `TransdimPTEmcee` also declares the two posterior sampler keywords.
 

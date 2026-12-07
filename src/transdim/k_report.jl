@@ -350,6 +350,7 @@ function transdim_move_counts(result)
         P, A = Int.(prop), Int.(acc)
         return Dict{String, Any}("proposed" => sum(P), "accepted" => sum(A),
             "rate" => sum(P) > 0 ? sum(A) / sum(P) : NaN,
+            "proposed_per_rung" => P, "accepted_per_rung" => A,
             "cold_proposed" => P[1], "cold_accepted" => A[1],
             "cold_rate" => P[1] > 0 ? A[1] / P[1] : NaN)
     end
@@ -382,6 +383,7 @@ function transdim_move_counts(result)
             out["noise_state_switch"]=Dict("cold_proposed"=>c[1],"cold_accepted"=>c[2])
         end
     end
+    ns !== nothing && hasproperty(ns,:discrete_counts) && merge!(out,deepcopy(ns.discrete_counts))
     sw = g(:planet_noise_swap)
     sw isa AbstractDict && (out["planet_noise_swap"] = Dict{String, Any}(string(k) => v for (k, v) in sw))
     isempty(out) && return nothing
