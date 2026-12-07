@@ -130,15 +130,22 @@ end
     @test all(isnan, sparse.M_limit_997)
     mktempdir() do dir
         png = joinpath(dir, "mass.png")
-        fig = plot_detection_limits(res; quantity = :mass, filename = png, save_pdf = true)
+        fig = plot_detection_limits(res; quantity = :mass, filename = png,
+                                    save_pdf = true, max_samples = 17)
         @test isfile(png) && filesize(png) > 1000
         @test isfile(joinpath(dir, "mass.pdf"))
         # Curve coordinates retain a NaN break at the empty period bin.
         ax = fig.content[1]
         samples = only(p for p in ax.scene.plots if p isa Nereus.Makie.Scatter &&
                        p.label[] == "Posterior samples")
+        @test length(samples[1][]) == 17
         @test samples.color[] == only(Nereus.cool_pastel(1))
         legend = only(c for c in fig.content if c isa Nereus.Makie.Legend)
+        box = legend.layoutobservables.computedbbox[]
+        area = ax.scene.viewport[]
+        @test all(box.origin .>= area.origin)
+        @test all(box.origin .+ box.widths .<= area.origin .+ area.widths)
+        @test count(p -> p isa Nereus.Makie.Scatter, ax.scene.plots) == 1
         entry = only(e for (_, entries) in legend.entrygroups[] for e in entries
                      if e.attributes[:label][] == "Posterior samples")
         @test only(entry.elements).attributes[:markercolor][] == samples.color[]

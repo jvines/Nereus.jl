@@ -10,9 +10,29 @@ using Random: Random, randperm, MersenneTwister
 Readable, in-range major ticks for a base-10 log axis. Use 1-2-5 per decade,
 then denser mantissas when fewer than three ticks fit. Very narrow intervals
 need decimal spacing; wide intervals use powers of ten alone.
+Returns tick values and labels: decade-only ticks use superscript powers of
+ten, while mixed ticks keep Makie's readable numeric labels. Scientific
+labels for exact decades omit the redundant mantissa, even in mixed ticks.
 Pass this callback as `xticks` or `yticks` so zooming recomputes the ticks.
 """
 function _log_ticks(lo::Real, hi::Real)
+    ticks = _log_tickvalues(lo, hi)
+    exponents = round.(Int, log10.(ticks))
+    decades = ticks .== 10.0 .^ exponents
+    all_decades = all(decades)
+    numeric_labels = Makie.get_ticklabels(Makie.automatic, ticks)
+    labels = map(eachindex(ticks)) do i
+        if decades[i] && (all_decades || occursin("×10", numeric_labels[i]))
+            exponent = replace(string(exponents[i]), "-" => Makie.MINUS_SIGN)
+            rich("10", superscript(exponent; offset = Makie.Vec2f(0.1f0, 0.0f0)))
+        else
+            numeric_labels[i]
+        end
+    end
+    return ticks, labels
+end
+
+function _log_tickvalues(lo::Real, hi::Real)
     (isfinite(lo) && isfinite(hi) && 0 < lo < hi) ||
         throw(ArgumentError("log ticks require finite limits with 0 < lo < hi"))
     loglo, loghi = log10(lo), log10(hi)
@@ -32,6 +52,19 @@ function _log_ticks(lo::Real, hi::Real)
     ticks = Makie.get_tickvalues(Makie.WilkinsonTicks(4; k_min = 3), Float64(lo), Float64(hi))
     filter!(v -> lo <= v <= hi, ticks)
     return length(ticks) >= 3 ? ticks : collect(range(Float64(lo), Float64(hi); length = 3))
+end
+
+# Period limits use decade labels alone. Retain readable numeric ticks when
+# zooming so far in that there is no power of ten in the visible interval.
+function _period_ticks(lo::Real, hi::Real)
+    (isfinite(lo) && isfinite(hi) && 0 < lo < hi) ||
+        throw(ArgumentError("period ticks require finite limits with 0 < lo < hi"))
+    stride = max(1, ceil(Int, (log10(hi) - log10(lo)) / 5))
+    exponents = ceil(Int, log10(lo)):stride:floor(Int, log10(hi))
+    isempty(exponents) && return _log_ticks(lo, hi)
+    labels = [rich("10", superscript(replace(string(e), "-" => Makie.MINUS_SIGN);
+                     offset = Makie.Vec2f(0.1f0, 0.0f0))) for e in exponents]
+    return 10.0 .^ exponents, labels
 end
 
 """
@@ -343,6 +376,28 @@ function _best_legend_corner(xs::AbstractVector, ys::AbstractVector;
         end
     end
     return argmin(cnt)
+end
+
+# Use displayed coordinates for corner density on logarithmic/reversed axes.
+# All entries stay in one box, anchored to the axis viewport by axislegend.
+function _inside_legend!(ax, xs, ys, entries...; kw...)
+    xscale, yscale = ax.xscale[], ax.yscale[]
+    valid = [isfinite(x) && isfinite(y) &&
+             (xscale !== log10 || x > 0) && (yscale !== log10 || y > 0)
+             for (x, y) in zip(xs, ys)]
+    x = xscale.(xs[valid]) .* (ax.xreversed[] ? -1 : 1)
+    y = yscale.(ys[valid]) .* (ax.yreversed[] ? -1 : 1)
+    return axislegend(ax, entries...; position = _best_legend_corner(x, y),
+        framevisible = true, framecolor = (:black, 0.3),
+        backgroundcolor = (:white, 0.85), margin = (10, 10, 10, 10), kw...)
+end
+
+function _inside_legend!(ax; kw...)
+    # Observations determine the corner; fall back to curves for model-only axes.
+    plots = filter(p -> p isa Makie.Scatter, ax.scene.plots)
+    isempty(plots) && (plots = filter(p -> p isa Makie.Lines, ax.scene.plots))
+    points = [q for p in plots for q in p[1][]]
+    return _inside_legend!(ax, first.(points), last.(points); kw...)
 end
 
 """
