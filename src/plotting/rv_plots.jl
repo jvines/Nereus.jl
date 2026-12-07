@@ -672,10 +672,11 @@ function plot_rv_phasefold(chains, params, data;
         end
 
         # The data, line and band share the reference's conjunction origin
-        # and period; posterior draws retain their own fitted ephemerides.
+        # and period; the shape band registers each draw's periastron.
         ph_fine = _rv_fold_phase_grid(theta_med, planet)
         fb = _fold_band(chains, params, data, theta_med, planet, active_idx, ph_fine;
-                        n_draws = n_draws)
+                        n_draws = n_draws, refine = true)
+        ph_fine = fb.ph
         P, t0 = fb.P, fb.t0
 
         # Subtract other planets + gamma + trend
@@ -731,12 +732,8 @@ function plot_rv_phasefold(chains, params, data;
             end
         end
 
-        # The 1/2/3σ bands: the credible draws evaluated at the real times of
-        # the reference cycle centred on the data (`_fold_band`), the spread of
-        # the models where the data are. Not each draw re-folded on its own
-        # conjunction and period: with a broad period, draws that agree at the
-        # data disagree at a common phase, and that band was many times wider
-        # than the models' spread at the data.
+        # Empirical shape intervals of periastron-registered draws;
+        # periods stay unchanged (`_fold_band`).
         ci = fb.band
         band!(ax, ph_fine, ci.lo3, ci.hi3; color=(NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
         band!(ax, ph_fine, ci.lo2, ci.hi2; color=(NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))

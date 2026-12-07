@@ -5,11 +5,16 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
-- **Phase-fold uncertainty bands preserve the fitted ephemeris.** RV and transit
-  bands now evaluate every draw at the reference fold's physical epochs,
-  preserving timing uncertainty without the artificial high-eccentricity smear
-  from matching the reference's apastron longitude or the wall from aligning
-  each draw's conjunction. Combined RV/astrometry folds use the same correction.
+- **Phase-fold bands resolve every posterior periastron.** RV draws are sampled
+  adaptively in true anomaly and registered to the reference periastron without
+  changing their periods. A bounded shared grid resolves narrow cores and broad
+  wings, including the phase seam and repeated passages. Bands show empirical
+  posterior quantiles without expansion to contain the max-lp line.
+  This avoids aliased band edges, the conjunction-alignment wall and
+  the apastron-longitude smear. Transit/PM folds share the registration, as does
+  the combined RV/astrometry figure. Default RV bands use 20000 distinct draws
+  and chunked quantiles to bound memory. Time-series bands remain predictions
+  at physical epochs, as do wholly low-e fold pools where periastron is undefined.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

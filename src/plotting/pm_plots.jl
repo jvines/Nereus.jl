@@ -201,6 +201,23 @@ function plot_pm_phasefold(chains, params, data;
 
         phases = phase_fold(data.t_phot, P, t0)
 
+        # Resolve the periastron cores of the same seeded draws used by the
+        # transit band, including PM_ONLY planets without an RV amplitude.
+        grid_elements = NTuple{6,Float64}[]
+        tdc, cols = _td_cols(chains, params), _chain_cols(chains, params)
+        for idx in _fold_draws(active_idx, 2000, MersenneTwister(1))
+            draw = _theta_from_chain_row(chains, params, idx; tdc, cols)
+            pd = planet_P(draw, planet)
+            ed, wd = planet_e_w(draw, planet)
+            isfinite(pd) && pd > 0 && isfinite(ed) && 0 <= ed < 1 && isfinite(wd) || continue
+            push!(grid_elements, (0.0, pd, ed, wd, 0.0, 0.0))
+        end
+        er, wr = planet_e_w(theta_med, planet)
+        push!(grid_elements, (0.0, P, er, wr, 0.0, 0.0))
+        tp_ref = _fold_periastron(theta_med, data, planet, t0)
+        ph_grid = _fold_refined_grid(collect(range(phase_window...; length=2000)),
+                                     P, (tp_ref-t0)/P, grid_elements)
+
         inst_names = params.config.instruments.pm_names
 
         for (ins_idx, ins) in enumerate(inst_names)
@@ -240,7 +257,7 @@ function plot_pm_phasefold(chains, params, data;
             xlims!(ax_r, ph_lo, ph_hi)
 
             # CI bands on a fine phase grid using active samples only
-            ph_fine = collect(range(ph_lo, ph_hi; length=2000))
+            ph_fine = ph_grid
             t_fine = t0 .+ ph_fine .* P
             # The band samples the credible pool (`pool`), not
             # compute_transit_ci_bands' own lp cut. Passed as indices: copied out
@@ -253,6 +270,8 @@ function plot_pm_phasefold(chains, params, data;
                                              exposure=_instrument_exposure(data, mask),
                                              pool=active_idx,
                                              fold_phase=ph_fine,
+                                             fold_reference=theta_med,
+                                             fold_t0=t0,
                                              n_draws=min(2000,
                                                        length(active_idx)))
 
@@ -295,8 +314,8 @@ function plot_pm_phasefold(chains, params, data;
             band!(ax, ph_fine, ci.lo1, ci.hi1;
                    color=(NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
 
-            # Model line = the bands' own 50% quantile (pointwise median at
-            # the reference fold's physical epochs), inside the bands by
+            # Model line = the bands' own 50% quantile of the shape samples,
+            # inside the bands by
             # construction. A single max-lp
             # draw can be atypical in duration/depth (mild overfit of deep
             # scatter on shallow transits) and poke outside its own bands;

@@ -215,19 +215,53 @@ Writes `models/rv_components.png`.
 RV data phase-folded on one planet's period, all other Keplerians
 subtracted. Points are colour-coded by observation time (`:cool`
 colormap) with a colorbar; matches EMPEROR's `paint_fold_rv`
-(default `n_draws=100000` model/CI draws). `credmass` (default `0.85`)
+(default `n_draws=20000` distinct model/CI draws). `credmass` (default `0.85`)
 sets the credible-band mass; `subtract_gp=true` removes the GP/activity
 contribution. Phase 0 is the conjunction of the max-lp draw of the
 credible region, and the black line is that draw's Keplerian, the model the
 points are de-trended with and the residuals are computed against. The
-1/2/3σ bands are the family of Keplerians of 100000 credible draws (all of them when fewer): each
-draw's curve evaluated at the same physical epochs `t0 + phase * P`, using the
-reference's conjunction nearest the data and its period. The phase grid retains
-1000 uniform points and resolves eccentric periastron passages with extra
-points. Percentiles across draws preserve the posterior's timing uncertainty;
-draws are not re-aligned to their own conjunction or to a common true longitude,
-which can create a wall or smear high-eccentricity bands. When the period posterior of
-the credible draws is multimodal, the band is made of the line's period mode
+1/2/3σ shaded regions summarize periastron-registered orbit shapes (all pool
+draws when fewer than 20000). They are empirical posterior shape intervals,
+not physical-epoch posterior predictive intervals. Let `Tp_ref` be the reference
+periastron nearest `t0`, and `Tp_draw` the draw's periastron nearest that event.
+At reference epoch `t = t0 + phase * P_ref`, evaluate the draw at
+`t + Tp_draw - Tp_ref`. Equivalently translate its plotted periastron by
+`Tp_ref - Tp_draw`; retain its own period, eccentricity, omega and amplitude.
+This global translation removes periastron timing scatter without locking
+conjunction or apastron longitude. It preserves broad-omega shape scatter
+without either the conjunction wall or the apastron smear. When the reference
+and every retained draw have `e < 0.1`, keep physical epochs instead: periastron
+is undefined at zero eccentricity and an unconstrained omega must not broaden
+a well-determined conjunction. Mixed-e pools use the same periastron
+registration for every draw, without an abrupt per-draw cutoff.
+
+Take the empirical 15.87–84.13%, 2.28–97.72% and 0.13–99.87% intervals of
+these registered curves, with their empirical median. The intervals are not
+expanded to contain the max-lp line: a particular joint posterior mode need
+not lie inside every pointwise interval. Data folding, nuisance subtraction
+and residuals continue to use the unmodified reference model. Time-series
+bands retain physical-epoch timing uncertainty.
+
+Every draw is sampled independently at 1441 points spaced by 0.25 degrees in
+true anomaly, then interpolated periodically in mean-anomaly phase. Thus
+at least 721 native points resolve each passage from −90 to +90 degrees,
+regardless of eccentricity or timing. The shared display grid retains the
+1000 uniform phases and the reference's eccentric grid, plus an `asinh` time
+grid around the registered periastron. Its scale is the pool's shortest
+`P_draw * (1-e_draw)^(3/2) / (2pi * sqrt(1+e_draw))`; logarithmic spacing
+resolves both the narrowest core and wider wings. At most 8193 extra display
+points are added for this mesh, which wraps across the phase seam. Repeated
+passages from shorter draw periods get a further mesh over their full phase
+span, with at most 8193 points (18827 total with the reference grid); the native sampling
+bound holds independently of this cap. Quantiles use 128-column chunks,
+avoiding a draws-by-display-grid matrix.
+
+The transit/PM fold and the RV panel of `rv_phasefold_astrom_sky` use the same
+periastron convention. Transit curves retain exposure integration and have
+the baseline trend removed; their displayed median is inside the intervals.
+Astrometric time-series and sky-orbit traces retain their physical epochs.
+
+When the period posterior of the credible draws is multimodal, the band is made of the line's period mode
 only; the fraction used and the other modes go to the run log and to
 `summary.json` (`fold_band_mode`). The y-range holds every point
 with its error bar, the model line and the binned points, never the CI bands;
