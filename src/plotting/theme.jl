@@ -186,6 +186,16 @@ function cool_pastel(n::Integer; strength::Real = 0.45, reverse::Bool = false)
             end for x in xs]
 end
 
+# A time-coloured series has no single representative hue. Show up to three
+# actual observations in its legend, using the plot's colormap and range.
+function _time_legend_style(times)
+    values = sort(unique(times))
+    rows = unique(round.(Int, range(1, length(values); length = min(3, length(values)))))
+    colors = values[rows]
+    xs = length(colors) == 1 ? [0.5] : range(0, 1; length = length(colors))
+    return (; color = colors, points = [Point2f(x, 0.5) for x in xs])
+end
+
 """Marker for instrument index (cycles through INST_MARKERS)."""
 inst_marker(i::Int) = INST_MARKERS[mod1(i, length(INST_MARKERS))]
 

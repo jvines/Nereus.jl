@@ -773,10 +773,13 @@ function plot_rv_phasefold(chains, params, data;
                       strokewidth=1.5, strokecolor=(:black, ma),
                       alpha=min(data_alpha, ma))
             push!(leg_elems, MarkerElement(;
-                      color = color_by === :bjd ? (:white, 0.9) :
-                              inst_color(i, length(inst_names); palette=inst_palette),
+                      (color_by === :bjd ?
+                       (; _time_legend_style(data.t_rv[mask])..., colormap = NEREUS_CMAP,
+                          colorrange = tlim) :
+                       (; color = inst_color(i, length(inst_names); palette=inst_palette)))...,
                       marker = inst_marker(i), markersize = 13,
-                      strokewidth = 1.5, strokecolor = :black))
+                      alpha = min(data_alpha, ma),
+                      strokewidth = 1.5, strokecolor = (:black, ma)))
             (nm = _inst_display(ins); nm in leg_names && (nm = String(ins)); push!(leg_names, nm))
 
             errorbars!(ax_r, phases_data[mask], residuals[mask],
@@ -789,7 +792,7 @@ function plot_rv_phasefold(chains, params, data;
                       alpha=min(data_alpha, ma))
         end
         color_by === :bjd && Colorbar(ga[1:2, 2]; colormap = NEREUS_CMAP,
-                                      limits = tlim, label = "BJD",
+                                      limits = tlim, label = "BJD (d)",
                                       tickformat = vs -> [string(round(Int, v)) for v in vs])
 
         # Phase-binned overlay — occupancy-scaled MEDIAN bins
