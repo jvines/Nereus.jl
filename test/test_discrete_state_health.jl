@@ -85,6 +85,43 @@ end
     @test cross_seed_agreement([a,b])["pass"]
 end
 
+@testset "server-built noise_menu legacy summaries compare across seeds" begin
+    # A server-built menu writes no transdim groups to config.json; its members
+    # are one exclusive group (HD 18599 kxnX s1/s2 shape, both mixing).
+    function menu_run(start; occ_ad=0.998)
+        summary=Dict{String,Any}("n_draws_kept"=>4000,
+            "diagnostics"=>Dict("k_transitions"=>Dict("noise_switch"=>Dict("cold_proposed"=>4000,"cold_accepted"=>30)),
+                "noise_swaps"=>Dict("state_proposed"=>[4000,4000],"state_accepted"=>[30,60]),"acceptance_swap"=>[.8]),
+            "model_selection"=>Dict("noise_models"=>Dict("AD"=>Dict("occupancy"=>occ_ad),
+                "GP-Rot"=>Dict("occupancy"=>1-occ_ad),"ErrorScale"=>Dict("occupancy"=>0.0))))
+        cfg=Dict{String,Any}("transdim"=>Dict{String,Any}(),"noise_menu"=>Dict{String,Any}("init_state"=>start))
+        summary,cfg
+    end
+    runs=Any[]
+    mktempdir() do dir
+        for (i,start) in enumerate(("AD","GP-Rot"))
+            s,c=menu_run(start)
+            d=joinpath(dir,"s$i"); mkpath(joinpath(d,"out"))
+            write(joinpath(d,"out","summary.json"),Nereus.JSON3.write(s))
+            write(joinpath(d,"config.json"),Nereus.JSON3.write(c))
+            push!(runs,d)
+        end
+        h=discrete_state_health(runs[1])["states"]["noise_switch"]
+        @test h["start_states"]==[["AD"]]
+        @test h["occupancy"]["AD"]≈0.998
+        agreement=cross_seed_agreement(runs)
+        @test agreement["pass"]
+        @test !isempty(agreement["comparisons"]) && all(c->c["pass"],agreement["comparisons"])
+        # include_nightly puts NightlyOffset in groups of its own: not one group.
+        for d in runs
+            c=Nereus.JSON3.read(read(joinpath(d,"config.json"),String),Dict{String,Any})
+            c["noise_menu"]["include_nightly"]=true
+            write(joinpath(d,"config.json"),Nereus.JSON3.write(c))
+        end
+        @test isempty(cross_seed_agreement(runs)["comparisons"])
+    end
+end
+
 @testset "discrete verdicts share the parameter convergence gate" begin
     rng=MersenneTwister(339)
     ch=Chains(reshape(randn(rng,4000),1000,1,4),[:x])

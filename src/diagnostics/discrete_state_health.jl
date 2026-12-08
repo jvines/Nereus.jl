@@ -198,8 +198,16 @@ function _summary_discrete_counts(s, cfg)
             # member weights represent joint states only for a complete group.
             groups = get(tc,"noise_exclusion_groups",Any[])
             toggle = get(tc,"toggleable",Any[])
-            complete_group = length(groups)==1 && !isempty(toggle) &&
-                Set(string.(only(groups)))==Set(string.(toggle))
+            # A server-built `noise_menu` writes no groups to config.json. Its
+            # members form ONE exclusive group unless include_nightly adds the
+            # NightlyOffset, which sits in groups of its own (default_noise_menu).
+            has_menu = cfg !== nothing && haskey(cfg,"noise_menu") && cfg["noise_menu"] isa AbstractDict
+            complete_group = if has_menu && isempty(groups)
+                get(menu,"include_nightly",false) !== true && !isempty(occ)
+            else
+                length(groups)==1 && !isempty(toggle) &&
+                    Set(string.(only(groups)))==Set(string.(toggle))
+            end
             start_label = start isa AbstractString ? start :
                 start isa AbstractDict && length(start)==1 ? get(start,"1",get(start,1,nothing)) : nothing
             valid_start = start_label isa AbstractString && (start_label=="none" || haskey(occ,start_label))
