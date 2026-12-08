@@ -122,6 +122,35 @@ end
     end
 end
 
+@testset "resumed run without recorded starts uses the configured init state" begin
+    # Resuming a checkpoint that predates the start record leaves recorded
+    # counts without start_states; config.json still fixes the start.
+    function recorded(start; with_start=true)
+        c=_discrete_fixture(start,"A";cold=20)["noise_switch"]
+        with_start || delete!(c,"start_states")
+        Dict{String,Any}("n_draws_kept"=>4000,
+            "diagnostics"=>Dict("noise_swaps"=>Dict("discrete_counts"=>Dict("noise_switch"=>c))),
+            "model_selection"=>Dict("noise_models"=>Dict("A"=>Dict("occupancy"=>1.0),"B"=>Dict("occupancy"=>0.0))))
+    end
+    mktempdir() do dir
+        runs=String[]
+        for (i,(start,keep)) in enumerate((("A",true),("B",false)))
+            d=joinpath(dir,"s$i"); mkpath(joinpath(d,"out")); push!(runs,d)
+            write(joinpath(d,"out","summary.json"),Nereus.JSON3.write(recorded(start;with_start=keep)))
+            write(joinpath(d,"config.json"),Nereus.JSON3.write(Dict("transdim"=>Dict("noise_init_state"=>start,
+                "toggleable"=>["A","B"],"noise_exclusion_groups"=>[["A","B"]]))))
+        end
+        @test discrete_state_health(runs[2])["states"]["noise_switch"]["initial_states"]==["B"]
+        agreement=cross_seed_agreement(runs)
+        @test agreement["pass"]
+        @test !isempty(agreement["comparisons"])
+        # Without a configured init state the start stays unknown: no comparison.
+        write(joinpath(runs[2],"config.json"),Nereus.JSON3.write(Dict("transdim"=>Dict(
+            "toggleable"=>["A","B"],"noise_exclusion_groups"=>[["A","B"]]))))
+        @test isempty(cross_seed_agreement(runs)["comparisons"])
+    end
+end
+
 @testset "discrete verdicts share the parameter convergence gate" begin
     rng=MersenneTwister(339)
     ch=Chains(reshape(randn(rng,4000),1000,1,4),[:x])

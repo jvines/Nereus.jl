@@ -166,6 +166,31 @@ function _state_summary_input(input; config=nothing)
     return summary, config
 end
 
+# The start state a configured noise init state fixes for every walker at every
+# temperature, as [[label]], or `nothing` when no single complete exclusive
+# group is configured or the label is unknown. Second value: complete group.
+function _configured_noise_start(cfg, tc, menu, occ)
+    start = get(tc,"noise_init_state",get(menu,"init_state",nothing))
+    # A scalar can initialize only ONE of several groups. Marginal
+    # member weights represent joint states only for a complete group.
+    groups = get(tc,"noise_exclusion_groups",Any[])
+    toggle = get(tc,"toggleable",Any[])
+    # A server-built `noise_menu` writes no groups to config.json. Its
+    # members form ONE exclusive group unless include_nightly adds the
+    # NightlyOffset, which sits in groups of its own (default_noise_menu).
+    has_menu = cfg !== nothing && haskey(cfg,"noise_menu") && cfg["noise_menu"] isa AbstractDict
+    complete_group = if has_menu && isempty(groups)
+        get(menu,"include_nightly",false) !== true && !isempty(occ)
+    else
+        length(groups)==1 && !isempty(toggle) &&
+            Set(string.(only(groups)))==Set(string.(toggle))
+    end
+    start_label = start isa AbstractString ? start :
+        start isa AbstractDict && length(start)==1 ? get(start,"1",get(start,1,nothing)) : nothing
+    valid_start = start_label isa AbstractString && (start_label=="none" || haskey(occ,start_label))
+    return (complete_group && valid_start ? [[String(start_label)]] : nothing), complete_group
+end
+
 function _summary_discrete_counts(s, cfg)
     dg = get(s,"diagnostics",Dict()); td = get(get(s,"run_info",Dict()),"transdim",Dict())
     counts = Dict{String,Any}(string(k)=>deepcopy(v) for (k,v) in
@@ -183,7 +208,18 @@ function _summary_discrete_counts(s, cfg)
         c === nothing && continue
         c = Dict{String,Any}(string(k)=>deepcopy(v) for (k,v) in c)
         counts[key] = c
-        haskey(c,"start_states") && continue
+        if get(c,"start_states",nothing) !== nothing
+            continue
+        elseif haskey(get(ns,"discrete_counts",Dict()),key)
+            # Recorded counts without starts: a run resumed from a checkpoint
+            # that predates the start record. The configured init state put
+            # every walker at every temperature in that state, so it is the start.
+            if key == "noise_switch"
+                occ = Dict(string(k)=>v["occupancy"] for (k,v) in get(get(s,"model_selection",Dict()),"noise_models",Dict()))
+                c["start_states"] = _configured_noise_start(cfg, tc, menu, occ)[1]
+            end
+            continue
+        end
         if key == "noise_switch"
             P = get(dg,"noise_td_proposed",nothing); A = get(dg,"noise_td_accepted",nothing)
             if P === nothing || A === nothing
@@ -193,25 +229,7 @@ function _summary_discrete_counts(s, cfg)
             end
             c["kernel_counts"] = deepcopy(ns)
             occ = Dict(string(k)=>v["occupancy"] for (k,v) in get(get(s,"model_selection",Dict()),"noise_models",Dict()))
-            start = get(tc,"noise_init_state",get(menu,"init_state",nothing))
-            # A scalar can initialize only ONE of several groups. Marginal
-            # member weights represent joint states only for a complete group.
-            groups = get(tc,"noise_exclusion_groups",Any[])
-            toggle = get(tc,"toggleable",Any[])
-            # A server-built `noise_menu` writes no groups to config.json. Its
-            # members form ONE exclusive group unless include_nightly adds the
-            # NightlyOffset, which sits in groups of its own (default_noise_menu).
-            has_menu = cfg !== nothing && haskey(cfg,"noise_menu") && cfg["noise_menu"] isa AbstractDict
-            complete_group = if has_menu && isempty(groups)
-                get(menu,"include_nightly",false) !== true && !isempty(occ)
-            else
-                length(groups)==1 && !isempty(toggle) &&
-                    Set(string.(only(groups)))==Set(string.(toggle))
-            end
-            start_label = start isa AbstractString ? start :
-                start isa AbstractDict && length(start)==1 ? get(start,"1",get(start,1,nothing)) : nothing
-            valid_start = start_label isa AbstractString && (start_label=="none" || haskey(occ,start_label))
-            starts = complete_group && valid_start ? [[String(start_label)]] : nothing
+            starts, complete_group = _configured_noise_start(cfg, tc, menu, occ)
             c["marginal_occupancy"] = copy(occ)
             if complete_group
                 occ["none"] = max(0.0,1-sum(values(occ)))
