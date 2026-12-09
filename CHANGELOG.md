@@ -117,6 +117,12 @@ git history (`git log --first-parent develop`).
   ESS failures now explain insufficient per-walker observations or degenerate
   conditional diagnostics and recommend how to obtain a reportable estimate.
 
+- **Validate sampler initialization before sampling.** Positional init vectors
+  and matrices must match the loaded model's free parameter count; errors list
+  both counts and the ordered names. Named init objects validate keys and prior
+  support, fill and log omitted parameters, and avoid shifts when data channels
+  or frozen parameters change. Runner, API and direct Julia sampler paths share
+  the checks; valid positional initializations retain identical results.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

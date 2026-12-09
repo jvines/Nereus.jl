@@ -62,6 +62,8 @@ function run_engine(target, spec::AbstractDict)
         sk = Symbol(k)
         opts[sk] = (sk in SYMBOL_OPTIONS && v isa AbstractString) ? Symbol(v) : v
     end
+    haskey(opts, :init) && _validate_init(opts[:init], target.params;
+                                       param_axis = name == "pt" ? 1 : 2)
     accepted = _kwarg_names(fn)
     unknown = setdiff(keys(opts), accepted)
     isempty(unknown) || throw(ArgumentError(

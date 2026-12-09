@@ -144,7 +144,7 @@ function sample_pt(
     seed::Int = 1,
     show_report::Bool = true,
     td::Union{TransDimConfig, Nothing} = nothing,
-    init::Union{Nothing, AbstractMatrix{<:Real}, NamedTuple} = nothing,
+    init = nothing,
     early_stop_thresh::Real = 0.0,
     early_stop_min_rounds::Int = 8,
     within_model::Symbol = :slice,
@@ -159,6 +159,8 @@ function sample_pt(
     informed_init::Bool = false,
     period_jump_prob::Real = 0.0,
 )
+    named_density_init = init isa AbstractDict && density_active(target.params)
+    init = _prepare_init(init, target; seed, matrix = true, param_axis = 1, n_points = n_chains)
     early_stop_thresh = Float64(early_stop_thresh)   # JSON may deliver an Int
     # Informed starts and the period jump (src/samplers/period_jump.jl) are
     # fixed-k tools: trans-dim births are informed already and have their own
@@ -219,7 +221,13 @@ function sample_pt(
     # The trans-dimensional prior skips inactive planets slot by slot, which the
     # photo-eccentric reparametrization (src/density.jl) does not decompose
     # into: this sampler runs the same model in ρ★ and (e, ω).
-    target = without_density_reparam(target)
+    physical_target = without_density_reparam(target)
+    if named_density_init
+        init_mat = reduce(hcat, [density_old_x(collect(col), target.params,
+                                               physical_target.params)
+                                 for col in eachcol(init_mat)])
+    end
+    target = physical_target
     td_user_supplied = td !== nothing
     td_eff = td_user_supplied ? td :
               TransDimConfig(;
@@ -306,6 +314,7 @@ would.
     informed_init::Bool = false,
     period_jump_prob::Real = 0.0,
 )
+    init = _prepare_init(init, target; seed, matrix = true, param_axis = 1, n_points = n_chains)
     within_model in (:slice, :rwm) || throw(ArgumentError(
         "within_model must be :slice or :rwm; got :$within_model"))
     n_warmup_rounds === nothing || n_warmup_rounds >= 1 || throw(ArgumentError(
@@ -391,8 +400,6 @@ would.
     # to bounded space before being passed to sample_pt's
     # init bridge (handled there).
     if init !== nothing
-        size(init, 1) == n_unfrozen || throw(ArgumentError(
-            "init has $(size(init, 1)) rows, expected $n_unfrozen unfrozen params"))
         size(init, 2) >= n_chains || throw(ArgumentError(
             "init has $(size(init, 2)) columns, need ≥ n_chains = $n_chains"))
     end
@@ -1225,9 +1232,11 @@ function _sample_pt_pigeons(
     seed::Int = 1,
     show_report::Bool = true,
     td::Union{TransDimConfig, Nothing} = nothing,
-    init::Union{Nothing, AbstractMatrix{<:Real}, NamedTuple} = nothing,
+    init = nothing,
     explorer::Symbol = :slice,
 )
+    init = _prepare_init(init, target; seed, matrix = true, param_axis = 1,
+                         n_points = n_chains, space = :unconstrained)
     td === nothing || throw(ArgumentError(
         "_sample_pt_pigeons does not support td; use sample_pt for trans-dim."))
 

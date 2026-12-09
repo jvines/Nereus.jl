@@ -1209,6 +1209,43 @@ prior when that degeneracy is present.
   `status="failed"` (`src/runner.jl:1349`).
 
 ### `sampler`
+
+`sampler.kwargs.init` is accepted by `pt_emcee`, `ensemble`, `ess`, `nuts`,
+`map`, and `pt`. A positional vector must contain exactly one value per free
+(unfrozen) parameter, in `target.params.layout.unfrozen_names` order. A size
+mismatch is rejected when the job's model is loaded, before the sampler starts;
+the error gives the supplied and expected counts and the ordered names. Removing
+a data channel or freezing a parameter can change this order and count.
+
+Prefer a JSON object to avoid positional shifts:
+
+```json
+"sampler": {
+  "name": "pt_emcee",
+  "kwargs": {"init": {"P_k1": 12.3, "K_k1": 20.0, "gamma_HARPS": 0.0}}
+}
+```
+
+Keys must name unfrozen parameters of the loaded model. Unknown names (including
+frozen parameters) are errors, with the valid names listed. Each supplied value
+must be a finite number inside that parameter's prior support; an invalid value
+is an error naming the parameter. Missing names are filled using a seeded normal
+prior initialization, and the filled names and values are logged. ESS uses its
+normal prior midpoint center instead. Named values are always in physical,
+bounded coordinates; MAP converts them to its sampling coordinates internally.
+Circular angles are relabelled into the model's current equivalent window before
+support validation, including when reusing a target from an earlier fit.
+Existing positional inputs retain their sampler's coordinate convention (MAP's
+vector is unconstrained when the target is transformed).
+
+`pt_emcee` and `ensemble` also accept a matrix with one walker per row and one
+free parameter per column (JSON arrays of rows). The number of rows must match
+the sampler's effective walker count. PT retains its existing **parameters ×
+chains** matrix convention, including a Pathfinder result's `.draws` matrix in
+Julia. Each matrix's parameter axis is checked against the same ordered free
+names. Samplers without an `init` keyword, including `transdim_pt_emcee` and the
+nested samplers, reject it rather than ignore it.
+
 - Trans-dim model-selection samplers (`transdim_pt_emcee`, `rjmcmc`, `moms`,
   `daedalus`) require a top-level `transdim` block. `pt` does not require one: if
   a `transdim` block is present it is built and forwarded as `td` (a trans-dim run),
