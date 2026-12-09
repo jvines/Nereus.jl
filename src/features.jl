@@ -481,6 +481,7 @@ function _replay(p)
         "output" => outc,
         "seed" => haskey2(:seed) ? Int(_pget(p, :seed)) : 1,
         "sampler" => Dict{String,Any}("name" => ename, "kwargs" => eopts))
+    recenter_circular!(chains, target.params; transforms = (target.transform,))
     return (; chains, target, cfg, outdir, meta)
 end
 
@@ -509,6 +510,10 @@ function _replay_config(outdir::AbstractString; chains_path::AbstractString)
         params = without_density_reparam(params, data)
         target = NereusTarget(params, data; unconstrained = false)
     end
+    # run_job saves draws after moving circular seams. Rebuilding the config
+    # restores the initial charts, which may exclude those saved representatives.
+    # Restore contiguous charts before a bridge transform can clamp the draws.
+    recenter_circular!(chains, target.params; transforms = (target.transform,))
     get!(cfg, "output", Dict{String,Any}())
     return (; chains, target, cfg, outdir = String(outdir), meta)
 end
