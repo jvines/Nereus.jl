@@ -331,6 +331,7 @@ const TEST_UNITS = [
     (name = "test_activity_corr_plot.jl", seconds = 25, files = ["test_activity_corr_plot.jl"]),
     (name = "test_activity_phase.jl", seconds = 40, files = ["test_activity_phase.jl"]),
     (name = "test_plot_trace_thinning.jl", seconds = 2, files = ["test_plot_trace_thinning.jl"]),
+    (name = "test_histograms.jl", seconds = 10, files = ["test_histograms.jl"]),
     (name = "test_plot_posteriors_thinning.jl", seconds = 3, files = ["test_plot_posteriors_thinning.jl"]),
     # The plotting stage's memory: two `auto` plot sets of 100k and 300k draws,
     # plus 200-walker PNG + PDF traces at 2.1M draws. The original 111 s was

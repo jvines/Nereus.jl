@@ -5,6 +5,10 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Posterior histograms.** Show the central 0.5–99.5% quantile range and clipped
+  count, use log bins for positive ranges spanning more than two decades, overlay
+  a KDE of the same clipped draws on the bars' density scale, and report angles
+  in degrees using the shared science-table units.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and
