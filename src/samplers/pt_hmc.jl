@@ -418,7 +418,7 @@ it needs (`_bridge_guard`); else the tempered
 SS+ when it can be trusted (`tempered_ok`) and agrees with mode-Laplace within
 `laplace_switch_tol`; else mode-Laplace, with a warning (Jose's rule); `NaN`,
 with a warning, only when none of them is available. SS+ is trusted when the
-ladder starts at β = 0 and every adjacent pair of rungs swapped at least
+ladder includes its hottest-rung head and every adjacent pair of rungs swapped at least
 `swap_min` of the time; `tempered_why` gives the reason it is not. A quotable
 SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
 
@@ -438,13 +438,12 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
   β = 0 and −236 at the second of 12 rungs (β = 0.008), and the TI+ segment
   between them, where the integrand climbs through four decades, put log Z at
   −5 (4 rungs: −624 to −1329) where bridge sampling and nested INS give 164 to
-  166. Geometric from 1e-4 without the β = 0 rung, as pt_emcee's ladder is,
-  the integrals start at 1e-4 and leave out a head worth −1.3 in ln Z at i = 5°
+  166. Positive endpoints now include a hottest-rung cumulant head correction
   and −4.5 at i = 89.5° (TI+ 166.9 and 168.4 against bridge 165.5 and 163.9);
   with it, SS+ gives 165.5 and 163.9.
 - `betas=nothing` : custom β-ladder (overrides default + disables adaptation)
-- `swap_min=0.05` : the least swap acceptance between adjacent rungs at which
-  the tempered SS+ is quoted (above).
+- `swap_min=0.05` : the adjacent-rung swap acceptance warning threshold
+  recorded in the tempered evidence diagnostics.
 - `evidence_tol=2.0` : in ln Z; a quotable SS+ this far from bridge is warned
   about.
 - `laplace_switch_tol=50.0` : in ln Z, the Laplace non-Gaussian bias; without a
@@ -664,29 +663,21 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
         @info "  bridge = $(round(ev.bridge, digits=2))  log Z reported: " *
               (isfinite(ev.log_z) ? "$(round(ev.log_z, digits=2)) ($(ev.reported))" : "none")
     end
+    report = _with_bridge_se(report,ev.bridge_se)
     return chains, ev.log_z, report,
-           (; bridge = ev.bridge, laplace = ev.laplace, tempered = report.ss_plus[1],
+           (; bridge = ev.bridge, bridge_se = ev.bridge_se, laplace = ev.laplace, tempered = report.ss_plus[1],
               ev.tempered_ok, ev.tempered_why, ev.reported, betas = copy(βs),
               swap_acc = res.swap_acc)
 end
 
-# Whether the tempered SS+ can be quoted: `(ok, why)`, `why` empty when it can:
-# `_tempered_quotable` (src/samplers/evidence.jl), which pt_emcee and the
-# summary writers share, and SS+ finite. The ladder must reach β = 0, or the
-# [0, β₁] head is not in the integral
-# (it was worth −1.3 to −4.5 in ln Z on the RV + IAD companion from β₁ = 1e-4); and
-# every adjacent pair of rungs must overlap, which a stepping-stone ratio needs
-# and the swaps between them measure: at least `swap_min` of them accepted.
-# SS+ rather than TI+: from β = 0 the integrand climbs through four decades in
-# the first segment, which PCHIP does not resolve -- TI+ came out 1.1 to 3.6
-# in ln Z low at 8 and 12 rungs, its error 6.6 to 42 in ln Z, where SS+ matched
-# bridge sampling to 0.1.
+# The shared gate supports positive endpoints through the hottest-rung head.
+# Refuse non-finite SS+, while retaining head fallback details for reporting.
 function _pt_hmc_tempered_ok(report::EvidenceReport, βs::AbstractVector,
                              swap_acc::AbstractVector, swap_min::Float64)
     ok, why = _tempered_quotable(βs, swap_acc; swap_min, halves = report.halves)
     ok || return (ok, why)
     isfinite(report.ss_plus[1]) || return (false, "SS+ is not finite")
-    return (true, "")
+    return (true,join(filter(!isempty,[why,report.head.why]),"; "))
 end
 
 # The log-evidence pt_hmc reports, as pt_emcee picks its own: bridge sampling
@@ -704,11 +695,12 @@ function _pt_hmc_evidence(target::NereusTarget, chains::MCMCChains.Chains,
                           bridge_proposal::Symbol = :student)
     ok, why = _pt_hmc_tempered_ok(report, βs, swap_acc, swap_min)
     lz_bridge = NaN
+    bridge_se = NaN
     if bridge_n > 0 && target.transform !== nothing
         try
             b = bridge_evidence(target, chains; n_proposal = bridge_n,
                                 proposal = bridge_proposal, seed = seed)
-            b.converged && isfinite(b.log_z) && (lz_bridge = b.log_z)
+            b.converged && isfinite(b.log_z) && (lz_bridge = b.log_z; bridge_se = b.se)
         catch err
             @debug "sample_pt_hmc: bridge evidence unavailable" exception = err
         end
@@ -736,10 +728,10 @@ function _pt_hmc_evidence(target::NereusTarget, chains::MCMCChains.Chains,
             @warn "sample_pt_hmc: bridge and the tempered SS+ differ by " *
                   "$(round(abs(ssp - lz_bridge), digits=1)) in ln Z. Reporting bridge; " *
                   "check that the posterior is not multimodal." bridge = lz_bridge ss_plus = ssp
-        return (; log_z = lz_bridge, bridge = lz_bridge, laplace, tempered_ok = ok,
+        return (; bridge_se, log_z = lz_bridge, bridge = lz_bridge, laplace, tempered_ok = ok,
                   tempered_why = why, reported = "bridge")
     elseif ok && isfinite(laplace) && abs(ssp - laplace) <= laplace_switch_tol
-        return (; log_z = ssp, bridge = NaN, laplace, tempered_ok = ok, tempered_why = why,
+        return (; bridge_se, log_z = ssp, bridge = NaN, laplace, tempered_ok = ok, tempered_why = why,
                   reported = "ss_plus")
     elseif isfinite(laplace)
         # Jose's rule: a tempered value that is not quotable, or that is
@@ -750,18 +742,18 @@ function _pt_hmc_evidence(target::NereusTarget, chains::MCMCChains.Chains,
         @warn "sample_pt_hmc: log_evidence is mode-Laplace, a Gaussian " *
               "approximation at the posterior mode: bridge sampling is unavailable " *
               "and the tempered SS+ is broken ($why_t)." laplace = laplace ss_plus = ssp
-        return (; log_z = laplace, bridge = NaN, laplace, tempered_ok = ok,
+        return (; bridge_se, log_z = laplace, bridge = NaN, laplace, tempered_ok = ok,
                   tempered_why = why, reported = "mode_laplace")
     elseif ok
         @warn "sample_pt_hmc: neither bridge nor mode-Laplace is available. " *
               "log_evidence is the tempered SS+; its ladder can carry it, but " *
               "nothing corroborates it." ss_plus = ssp
-        return (; log_z = ssp, bridge = NaN, laplace, tempered_ok = ok, tempered_why = why,
+        return (; bridge_se, log_z = ssp, bridge = NaN, laplace, tempered_ok = ok, tempered_why = why,
                   reported = "ss_plus")
     end
     @warn "sample_pt_hmc: no quotable log-evidence for this run. The tempered " *
           "stack is not ($why), and neither bridge sampling nor mode-Laplace is " *
           "available. log_evidence is NaN; add rungs (n_temps) or sweeps." ss_plus = ssp ti_plus = report.ti_plus[1]
-    return (; log_z = NaN, bridge = NaN, laplace, tempered_ok = ok, tempered_why = why,
+    return (; bridge_se, log_z = NaN, bridge = NaN, laplace, tempered_ok = ok, tempered_why = why,
               reported = "none")
 end

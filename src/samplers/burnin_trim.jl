@@ -254,7 +254,7 @@ function _evidence_block!(eb::EvidenceBlocks, step::Integer, b_end::Integer,
                           n_chains::Integer)
     if isempty(eb.acc) || ((step - b_end - 1) % eb.len == 0 && eb.start[end] != step)
         push!(eb.start, step)
-        push!(eb.acc, EvidenceAccumulator(n_chains))
+        push!(eb.acc, EvidenceAccumulator(n_chains;keep_blocks=false))
     end
     return eb.acc[end]
 end
@@ -278,15 +278,20 @@ _evidence_cuts(eb::EvidenceBlocks, b_end::Integer, thin::Integer) =
 # The evidence of the blocks from the one starting at step `from` on.
 function _evidence_from(eb::EvidenceBlocks, from::Integer, n_chains::Integer)
     out = EvidenceAccumulator(n_chains)
-    for (s, a) in zip(eb.start, eb.acc)
+    # Rebin once at a common target size. Repeated count-based compaction
+    # during append would leave very large old batches and tiny recent ones.
+    target = max(32,cld(sum(a.n_updates for (s,a) in zip(eb.start,eb.acc) if s>=from;init=0),128))
+    out.block_size = target
+    for (s,a) in zip(eb.start,eb.acc)
         s >= from || continue
-        out.n .+= a.n
-        out.sum_logL .+= a.sum_logL
-        out.sum_logL2 .+= a.sum_logL2
-        out.n_nonfinite .+= a.n_nonfinite
-        out.ss_lse_fwd .= _logaddexp.(out.ss_lse_fwd, a.ss_lse_fwd)
-        out.ss_lse_bwd .= _logaddexp.(out.ss_lse_bwd, a.ss_lse_bwd)
-        out.started |= a.started
+        _merge_evidence!(out,a)
+        for b in (isempty(a.blocks) ? (a,) : a.blocks)
+            if isempty(out.blocks) || out.blocks[end].n_updates >= target
+                push!(out.blocks,deepcopy(b))
+            else
+                _merge_evidence!(out.blocks[end],b)
+            end
+        end
     end
     return out
 end

@@ -345,8 +345,8 @@ default) draw exactly what the samplers drew before.
 
 Returns a `PTemceeResult` with fields `chains`, `log_evidence` (bridge
 sampling on the cold chain when usable; else H⁺ when its ladder is quotable —
-β = 0 reached and every adjacent pair swapping at least `swap_min`, 5% — and
-it agrees with mode-Laplace within `laplace_switch_tol`; else
+valid finite inputs, including the hottest-rung head for positive `beta_min` —
+and it agrees with mode-Laplace within `laplace_switch_tol`; else
 `log_evidence_laplace`, with a warning), `evidence::EvidenceReport` (raw),
 `acceptance_within`, `acceptance_de`,
 `acceptance_swap`, `n_evals`, `drift`, and `ladder::LadderHistory` — the ladder, swap

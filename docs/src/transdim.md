@@ -286,10 +286,9 @@ minimum-size adjustment above. Pooling adjacent rows as a time series can
 turn one long-lived state into thousands of apparent one-step visits.
 
 The result `TransDimPTemceeResult` carries `chains`, `log_evidence`
-(H⁺ → TI⁺ → TI, quoted only when the ladder reaches β = 0 and every adjacent
-pair swapped at least `swap_min`, 5%, of the time — the default ladder stops at
-`beta_min`, so it is `NaN` unless `betas` has a 0 rung; the occupancies do not
-depend on it), `evidence_report` (raw), within/swap/transdim
+(H⁺ → TI⁺ → TI, including the hottest-rung head for positive `beta_min`;
+low swap acceptance and unsettled halves are flagged, and broken inputs give
+`NaN`; the occupancies do not depend on it), `evidence_report` (raw), within/swap/transdim
 acceptance, the β ladder, `n_evals`, the per-step `ladder::LadderHistory`
 (drawn by `plot_ladder_rates` / `plot_beta_ladder`), plus **raw** per-planet
 (`td_proposed`, `td_accepted`) and per-temp noise
@@ -459,7 +458,8 @@ above. It is the engine's own log evidence: a tempered or nested estimator
 integrates the likelihood against the normalised prior of the trans-dim model
 (`method` names the estimator `log_z` came from: `ti_plus`, `hybrid`, `nested`,
 …). It is available only when the engine reports one (the tempered stack needs a
-ladder that reaches β = 0 and swaps ≥ 5%; `rjmcmc` and `moms` have no estimator);
+valid finite ladder statistics, with a hottest-rung head correction for
+positive `beta_min`; `rjmcmc` and `moms` have no estimator);
 otherwise `available = false` and `reason` says so, and the adjacent ln B still
 hold. `ln_z_k` then gives each visited k's evidence,
 ``\ln Z_k = \ln Z + \ln P(k \mid D) − \ln P(k)``.

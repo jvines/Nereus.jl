@@ -5,6 +5,13 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Tempered evidence with positive beta_min.** SS, SS+, TI, TI+ and hybrid
+  include the missing thermodynamic head using hottest-rung cumulants, with
+  batch-means uncertainty and an explicit monotonicity fallback. Summaries
+  report ordinary SS beside bridge, the head separately and SS minus bridge
+  in Δln Z and combined-error sigma. Sampling and ladders are unchanged.
+
+
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

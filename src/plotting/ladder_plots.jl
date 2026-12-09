@@ -199,8 +199,8 @@ function plot_beta_ladder(result;
         rep = _evidence_report_of(result)
         txt = String[]
         shown = NaN
-        # The tempered value only when its ladder can carry it (β = 0 reached,
-        # every pair swapping at least 5%), as in summary.json.
+        # Tempered evidence includes the hottest-rung head for positive
+        # endpoints, using the same input checks as summary.json.
         tq_ok, _ = rep === nothing ? (false, "") : _result_tempered_quotable(result)
         if rep !== nothing && !tq_ok
             push!(txt, "Tempered evidence (TI+): not quotable")

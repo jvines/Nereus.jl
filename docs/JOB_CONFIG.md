@@ -1196,14 +1196,24 @@ prior when that degeneracy is present.
      (`_bridge_guard`). A chain that fails the guard records why in
      `summary.evidence.bridge_not_reported`.
   2. Otherwise the **tempered** estimate (H+ for `pt_emcee`), when it is
-     quotable (the ladder reaches β = 0 and every adjacent pair swapped at least
-     `swap_min` = 5 % of the time) and lies within `laplace_switch_tol`
+     quotable (positive `beta_min` is supported with a hottest-rung cumulant
+     head correction) and lies within `laplace_switch_tol`
      (default 50 in ln Z) of the mode-Laplace value.
   3. Otherwise **mode-Laplace**, with a warning. `log_z` is `NaN` (`null` on
      disk) only when none of the three is available.
   `summary.evidence.reported` names the one used (`"bridge"`, `"hybrid"`,
   `"ti_plus"`, `"ss_plus"`, `"mode_laplace"`, `"nested"`, `"none"`). The nested
   family reports its own evidence and is not re-selected.
+- **Tempered evidence fields:** `summary.evidence.ss` holds ordinary SS
+  (`log_z`, `se`) beside bridge. `head` records its `[0, beta_min]` correction
+  (`log_z`, `se`, `beta_min`, `order`, `method`, `upper_bound`, `omitted_term`,
+  `mc_se`). TI, TI+, SS+ and hybrid include this same head once.
+  `ss_minus_bridge` records `delta_log_z`, combined `se` and signed `sigma`.
+  `bridge_se` preserves the sampler's bridge error. `tempered_check` explains
+  invalid inputs or a nondecreasing head expansion. In the latter case SS is
+  still quoted with a one-sided monotonicity bound and unbounded head error
+  (`Inf` in memory, `null` on disk). No β = 0 rung or additional prior draws
+  are required. See the [evidence guide](src/evidence.md).
 - **`burnin_hold`** (`pt_emcee`, `transdim_pt_emcee`, `pt_whitening`) —
   parameters held at one value, shared by every walker of every rung, for at
   least the first `burnin_hold_frac` (default 0.5) of burn-in, then until the

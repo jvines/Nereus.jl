@@ -242,8 +242,8 @@ function transdim_k_report(np::AbstractVector{<:Integer}, max_k::Integer;
         me["available"] = false
         me["log_z"] = NaN
         me["reason"] = "the engine reports no quotable evidence (a tempered " *
-                       "estimator needs a ladder that reaches β = 0 and swaps " *
-                       "≥ 5%; rjmcmc and moms have no estimator); ln B between " *
+                       "estimator needs valid finite ladder statistics; positive beta_min " *
+                       "uses a hottest-rung head correction; rjmcmc and moms have no estimator); ln B between " *
                        "adjacent k above still holds"
     end
     out["mixture_evidence"] = me

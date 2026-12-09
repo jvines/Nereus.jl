@@ -77,9 +77,7 @@ Container for a `sample_pt_emcee` run.
   (circular angles in the window re-charted at the end of burn-in, so contiguous).
 - `log_evidence::Float64` — evidence to USE: `log_evidence_bridge` when it is
   usable; otherwise the tempered value (H+) when its ladder can carry it (the
-  ladder reaches β = 0 and every adjacent pair swapped at least `swap_min`,
-  0.05, of the time, which the default ladder, geometric down to `beta_min`,
-  never does) and it agrees with the mode-Laplace cross-check within
+  positive-temperature head is included and the inputs are usable) and it agrees with the mode-Laplace cross-check within
   `laplace_switch_tol`; otherwise `log_evidence_laplace`, with a warning (the
   tempered estimators fail catastrophically on phase-transition / signal-locked
   posteriors; mode-Laplace does not). `NaN`, with a warning, only when none of
@@ -1556,9 +1554,9 @@ in place.
   read `Rhat(burn)=` / `ESS(burn)=`: whether the walkers agree with each other
   now, not a statement about the posterior, and never used by
   `convergence_stop`.
-- `swap_min::Real=0.05` — the least swap acceptance between adjacent rungs for
-  the tempered evidence to be quotable (with a ladder that reaches β = 0); one
-  that is not counts as broken, and mode-Laplace takes over. See
+- `swap_min::Real=0.05` — the adjacent-rung swap acceptance warning threshold
+  for the tempered evidence diagnostics (including the hottest-rung head).
+  Low overlap is flagged without suppressing SS. See
   `log_evidence` under [`PTemceeResult`](@ref).
 - `laplace_switch_tol::Real=50.0` — the Laplace non-Gaussian bias, in ln Z: a
   quotable tempered value further than this from mode-Laplace is broken, and
@@ -1990,7 +1988,7 @@ in place.
     # This used to be hardcoded (1/sqrt(5))^i with no beta_min, which puts the
     # hottest rung at 5^(-(n_temps-1)/2) — 0.04 at the default 5 temps. TI and
     # TI+ integrate <logL> only over [beta_min, 1] and ss_plus telescopes
-    # Z(beta_min)->Z(1); neither adds the [0, beta_min] head, so that head was
+    # Z(beta_min)->Z(1); before the cumulant correction the [0, beta_min] head was
     # silently dropped. Measured on the HD 18599 joint fit it is worth ~715 in ln Z
     # between 5 and 10 rungs — an evidence error far larger than any model
     # comparison it would be used for.
@@ -3245,9 +3243,7 @@ in place.
     # bridge, Daedalus and population annealing) SS+ read 157.85 from 8 rungs.
     #
     # So, in order: bridge when it is usable. Else the tempered value when its
-    # ladder can carry it (`_tempered_quotable`: the ladder reaches β = 0 and
-    # every adjacent pair swapped at least `swap_min` of the time, which the
-    # default ladder, geometric down to beta_min, never does) and it agrees with
+    # ladder inputs are usable, including the hottest-rung head, and it agrees with
     # mode-Laplace within `laplace_switch_tol`. Else mode-Laplace, with a
     # warning (Jose's rule above). No number only when none of them exists.
     # Under untemper_transit + photometry there is no switch (above).
@@ -3315,6 +3311,8 @@ in place.
               "stack is not quotable: $tempered_why. log_evidence is NaN."
         log_z = NaN
     end
+
+    ev_report = _with_bridge_se(ev_report,bridge_se)
 
     # Independent of which was chosen: a large tempered/headline gap is the
     # phase-transition signature and worth surfacing, because the tempered
