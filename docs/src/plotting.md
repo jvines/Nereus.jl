@@ -565,7 +565,7 @@ Per-parameter posterior histograms over the central 0.5–99.5% quantile range,
 with Freedman–Diaconis bins (at most 200 by default; `n_bins` overrides the count).
 Positive ranges spanning more than two decades use log bins and density per
 log₁₀ unit. The KDE uses all draws and is scaled by total/retained draw count to
-match the bars' density, without reflection at the plot edges. Positive linear
+match the bars' density, without reflection at the plot edges. Its Gaussian kernel has one bandwidth, half the bin width. Positive linear
 binning and direct Gaussian convolution within eight bandwidths avoid FFT
 aliasing and negative ringing from distant tails. Angles use the science tables'
 degree units. A stats box reports `median`, `+(84%−50%)`,

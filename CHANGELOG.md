@@ -9,7 +9,7 @@ git history (`git log --first-parent develop`).
   count, use Freedman–Diaconis bins (capped at 200 by default) to resolve narrow
   peaks, and use log bins for positive ranges spanning more than two decades.
   Overlay a full-sample KDE scaled by total/retained draw count to match the
-  bars, using positive linear binning and direct Gaussian convolution to avoid
+  bars (Gaussian kernel of half the bin width), using positive linear binning and direct Gaussian convolution to avoid
   distant-tail FFT artefacts, without boundary correction at the clip edges.
   Report angles in degrees using the shared science-table units.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit

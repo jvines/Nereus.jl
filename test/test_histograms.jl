@@ -1,4 +1,5 @@
 using Test, Nereus, MCMCChains, Statistics, Distributions, CairoMakie
+using Random: MersenneTwister
 
 _hist_area(x, y) = sum(diff(x) .* (y[1:end-1] .+ y[2:end]) ./ 2)
 
@@ -98,7 +99,7 @@ end
                                            "K_k1", params)
                 u = d.logx ? log10.(x) : x
                 xs = d.logx ? log10.(d.kde_x) : d.kde_x
-                h = Nereus.PairPlots.KernelDensity.default_bandwidth(u)
+                h = step(range(xs[1], xs[end]; length=length(d.counts) + 1)) / 2
                 expected = [sum(pdf.(Normal(t, h), u)) / length(d.samples) for t in xs]
                 @test all(isapprox.(d.kde_y, expected; rtol=1e-6, atol=0))
             end
@@ -112,7 +113,24 @@ end
             @test d.limits[1] < 700 && d.limits[2] > 5000
             @test length(d.counts) <= 200
             @test maximum(diff(d.edges)) <= 50 / 2
-            @test maximum(d.density) ≈ maximum(d.kde_y) rtol=0.1
+            @test maximum(d.density) ≈ maximum(d.kde_y) rtol=0.05
+        end
+
+        @testset "clip edge through a narrow cluster: no edge spike" begin
+            # 2% of the draws in a 1 d cluster at 180 d: the 0.5% quantile
+            # cuts through it. The curve at the edge stays with the first bar.
+            rng = MersenneTwister(11)
+            x = vcat(180 .+ randn(rng, 20_000), 1237 .+ 30 .* randn(rng, 600_000),
+                     1237 .+ 1500 .* abs.(randn(rng, 380_000)))
+            d = Nereus._histogram_data(Chains(reshape(x, :, 1), [:P_k1]), "P_k1", params)
+            @test d.kde_y[1] <= 1.5 * d.density[1]
+            @test maximum(d.density) ≈ maximum(d.kde_y) rtol=0.05
+            # the sparse tail follows the true density, without sample-scale
+            # wiggles (a Silverman bandwidth, ~1 d here, misses by 20-30%)
+            frac = length(d.samples) / length(x)
+            truth(t) = 0.38 * 2 * pdf(Normal(0, 1500), t - 1237) / frac
+            tail = 2000 .<= d.kde_x .<= 4500
+            @test all(isapprox.(d.kde_y[tail], truth.(d.kde_x[tail]); rtol=0.1))
         end
 
         @testset "Freedman–Diaconis bins in axis coordinates" begin
@@ -148,7 +166,7 @@ end
                 @test all(diff(d.kde_y[end-99:end]) .< 0)
                 # Direct full-sample Gaussian KDE: clipped draws still contribute
                 # kernels near the edges, and scaling uses counts, not curve area.
-                bw = Nereus.PairPlots.KernelDensity.default_bandwidth(u)
+                bw = step(range(xs[1], xs[end]; length=length(d.counts) + 1)) / 2
                 for i in (1, 20, 100, 513, 926, 1006, 1025)
                     expected = sum(pdf.(Normal(xs[i], bw), u)) / length(d.samples)
                     @test d.kde_y[i] ≈ expected rtol=0.005

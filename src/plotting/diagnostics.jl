@@ -41,7 +41,7 @@ end
 
 Histogram of the central 99% of draws, in the science tables' units, with
 Freedman–Diaconis bins (at most 200 unless `n_bins` is specified). The KDE uses
-all draws and is scaled by the retained fraction to match the bars' conditional
+all draws, a Gaussian kernel of half the bin width, and is scaled by the retained fraction to match the bars' conditional
 density. Plot quantiles are not support boundaries. On a log axis both densities
 are per unit log10(x). Statistics retain the full sample. A constant central
 range (including a constant chain) has no density.
@@ -77,11 +77,14 @@ function _histogram_data(chains, name, params; n_bins::Union{Nothing,Int}=nothin
     end
     density = counts ./ (length(samples) .* diff(edges_u))
 
-    kd = PairPlots.KernelDensity
     # Nonpositive draws lie outside the log coordinate's domain. They cannot
     # contribute to a log-density; the count scaling below preserves their mass.
     all_values = logx ? log10.(filter(>(0), samp)) : samp
-    bandwidth = kd.default_bandwidth(all_values)
+    # One bandwidth, half the bin width: the curve carries the bars'
+    # resolution. A per-sample rule (Silverman) is far narrower than the
+    # capped bins at millions of draws: a spike above the tallest bar, a jagged
+    # sparse tail, and a jump at a clip edge cutting through a narrow cluster.
+    bandwidth = step(edges_u) / 2
     kde_u = collect(range(first(edges_u), last(edges_u); length=1025))
     kde_y = _histogram_kde(all_values, kde_u; bandwidth)
     # Match the bars' N_in_range normalisation without renormalising the curve
