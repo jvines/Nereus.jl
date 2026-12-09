@@ -1,4 +1,4 @@
-using Nereus, Test, MCMCChains
+using Nereus, Test, MCMCChains, Random, Statistics
 
 # One reference and one displaced posterior draw, represented with every time
 # anchor. The median reproduces the registered draw; the envelopes include the
@@ -140,4 +140,71 @@ end
         planet=1,pool=[2],n_draws=1,fold_phase=ph[151:end],fold_reference=ref,trend=false)
     @test minimum(ci.median) < 0.999
     @test cropped == NamedTuple{propertynames(ci)}(Tuple(getfield(ci,k)[151:end] for k in propertynames(ci)))
+end
+
+@testset "high-e line is exactly the band's pointwise median" begin
+    params, data, chains = _epoch_band_fixture(:Tp)
+    data.t_rv .= 110 .+ 10 .* vcat(range(-0.45,-0.06; length=20),range(0.06,0.45; length=21))
+    ref = Nereus._theta_from_chain_row(chains, params, 1)
+    ph = Nereus._rv_fold_phase_grid(ref, 1)
+    fb = Nereus._fold_band(chains, params, data, ref, 1, [2], ph; n_draws=1, refine=true)
+    violation = maximum(max.(fb.band.lo3 .- fb.line, fb.line .- fb.band.hi3, 0.0))
+    rejected = Nereus.compute_rv_model_planet(ref,data,fb.t,1)
+    before = maximum(max.(fb.band.lo3 .- rejected,rejected .- fb.band.hi3,0.0))
+    @info "Synthetic high-e envelope violation (m/s)" before after=violation
+    @test before > 150
+    @test fb.line == fb.band.median
+    @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+end
+
+@testset "period mode is selected before thinning and stays fixed over the grid" begin
+    params, data, base = _epoch_band_fixture(:Tp)
+    nm = String.(names(base))
+    arr = repeat(base.value.data[1:1, :, :], 240, 1, 1)
+    rng = Random.MersenneTwister(205577)
+    for i in 1:240
+        p = (i <= 80 ? 2378.0 : 3830.0) * (1 + 0.002randn(rng))
+        for (name, value) in (("P_k1", p), ("Tp_k1", 110.0),
+                               ("K_k1", 300 * (1 + 0.05randn(rng))), ("lp", -0.001i))
+            arr[i, findfirst(==(name), nm), 1] = value
+        end
+    end
+    chains = Chains(arr, Symbol.(nm))
+    ref = Nereus._theta_from_chain_row(chains, params, 180)
+    fb = Nereus._fold_band(chains, params, data, ref, 1, collect(1:240),
+        Nereus._rv_fold_phase_grid(ref, 1); n_draws=20, refine=true)
+    @test fb.mode["multimodal"]
+    @test all(planet_P(Nereus._theta_from_chain_row(chains, params, i), 1) > 3100 for i in fb.draw_idx)
+    ci = Nereus.compute_ci_bands(chains,params,data,fb.t; planet=1,pool=collect(1:240),
+        n_draws=20,fold_phase=fb.ph,fold_t0=fb.t0,fold_reference=ref)
+    @test ci == fb.band
+    outer = collect(81:240)
+    phot = Nereus.compute_transit_ci_bands(chains,params,data,fb.t,1; planet=1,
+        pool=collect(1:240),n_draws=20,fold_phase=fb.ph,fold_t0=fb.t0,fold_reference=ref,trend=false)
+    phot_outer = Nereus.compute_transit_ci_bands(chains,params,data,fb.t,1; planet=1,
+        pool=outer,n_draws=20,fold_phase=fb.ph,fold_t0=fb.t0,fold_reference=ref,trend=false)
+    @test phot == phot_outer
+    width = maximum(fb.band.hi3 .- fb.band.lo3)
+    for edge in (:median, :lo1, :hi1, :lo2, :hi2, :lo3, :hi3)
+        @test maximum(abs, diff(getfield(fb.band, edge))) < 0.1width
+    end
+end
+
+@testset "high-e plotted RV line and residuals use the retained draws" begin
+    params, data, chains = _epoch_band_fixture(:Tp)
+    ref, pool = Nereus._fold_reference(chains, params, 1; credmass=1.0)
+    fb = Nereus._fold_band(chains, params, data, ref, 1, pool,
+        Nereus._rv_fold_phase_grid(ref, 1); n_draws=2, refine=true)
+    fig = plot_rv_phasefold(chains, params, data; n_draws=2, credmass=1.0, subtract_gp=false)
+    axes = filter(c -> c isa Nereus.Axis, fig.content)
+    Mk = Nereus.CairoMakie.Makie
+    line = only(p for p in axes[1].scene.plots if p isa Mk.Lines)
+    @test last.(Tuple.(line[1][])) ≈ fb.band.median
+    wide = first(p for p in axes[1].scene.plots if p isa Mk.Band)
+    yline = last.(Tuple.(line[1][]))
+    @test all(last.(Tuple.(wide[1][])) .- 1e-4 .<= yline .<= last.(Tuple.(wide[2][])) .+ 1e-4)
+    models = reduce(vcat, [rv_predictions(Nereus._theta_from_chain_row(chains, params, i), data)[1]' for i in fb.draw_idx])
+    expected = data.rv .- vec(median(models; dims=1))
+    scatter = only(p for p in axes[2].scene.plots if p isa Mk.Scatter)
+    @test last.(Tuple.(scatter[1][])) ≈ expected atol=1e-4
 end

@@ -80,9 +80,9 @@ both of them, and every panel of each, picture one and the same fit.
 catalogue marginalisation has parameters, companion `planet_idx` carries no
 astrometric orbit, or a trans-dim chain never has it active.
 
-The draw is the maximum-log-posterior one among those in which the companion
-exists (`_planet_draw`), the O−C are the likelihood's (`_epoch_astrometry_oc`),
-with every other active companion already removed from the data.
+The curve and O−C are pointwise medians of the same retained draws. Each
+draw removes its own catalogue solution and every other active companion
+through `_epoch_astrometry_oc` before these summaries are formed.
 """
 function _astrometry_model_scene(chains, params, data, planet_idx::Int;
                                  bf_cutoff::Real = 5.0,
@@ -97,52 +97,67 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     _has_astrom_orbit(params, planet_idx) || return nothing
     drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
     drawn === nothing && return nothing
-    theta = first(drawn)
+    theta, pool = drawn
     fit = _epoch_astrometry_oc(theta, data, planet_idx)
     fit === nothing && return nothing
-    (; orb, M_sec, oc, σ) = fit
-
-    np = _iad_normal_points(iad, oc, normal_point_gap; psi_tol = psi_tol, σ = σ, theta)
-    mod_np = [star_reflex_offset(orb, t, M_sec) for t in np.t]
-    xm = Float64[p[1] for p in mod_np]
-    ym = Float64[p[2] for p in mod_np]
-    xn = xm .+ np.e .* np.ux
-    yn = ym .+ np.e .* np.uy
-
-    # The orbit, traced uniformly in eccentric anomaly so periastron is on it.
+    (; orb, M_sec) = fit
     P_d = _orbit_period_days(theta, planet_idx)
-    tp  = PlanetOrbits.periastron(orb)
+    tp = PlanetOrbits.periastron(orb)
     e_orb = PlanetOrbits.eccentricity(orb)
-    trk = [star_reflex_offset(orb, tp + P_d / 2π * (E - e_orb * sin(E)), M_sec)
-           for E in range(0, 2π; length = n_track)]
-    x_t = Float64[p[1] for p in trk]
-    y_t = Float64[p[2] for p in trk]
-    peri = star_reflex_offset(orb, tp, M_sec)
-
-    # Sense of motion: a short step a tenth of a period past periastron.
-    p1 = star_reflex_offset(orb, tp + 0.1 * P_d, M_sec)
-    p2 = star_reflex_offset(orb, tp + 0.1 * P_d + P_d / 200, M_sec)
-
-    # The zoom is on the mission that resolves the orbit best: the one whose
-    # binned abscissae have the smallest errors. One mission needs no zoom.
+    track_t = [tp + P_d / 2π * (E - e_orb*sin(E)) for E in range(0,2π; length=n_track)]
+    mark_t = [tp, tp + 0.1P_d, tp + 0.1P_d + P_d/200]
+    # Fix grouping, scan directions and evaluation times before looking at
+    # draw-dependent nuisance solutions. All quantities are reduced together.
+    grouping = _iad_normal_points(iad, zeros(n_iad(iad)), normal_point_gap; psi_tol)
+    relative = _am_relative_scene(orb,M_sec,data,planet_idx,tp,P_d)
+    idx = _fold_draws(pool,1000,MersenneTwister(1))
+    ps = _posterior_summary(chains,params,idx) do draw
+        f = _epoch_astrometry_oc(draw,data,planet_idx)
+        f === nothing && return nothing
+        xy = [star_reflex_offset(f.orb,t,f.M_sec) for t in vcat(track_t,mark_t)]
+        bin = _iad_normal_points(iad,f.oc,normal_point_gap; psi_tol,σ=f.σ,theta=draw)
+        pts = [star_reflex_offset(f.orb,t,f.M_sec) for t in grouping.t]
+        xm,ym = first.(pts),last.(pts)
+        row = (; x=first.(xy), y=last.(xy), oc=f.oc, sigma=f.σ, chi2=f.chi2,
+                 bin_e=bin.e, bin_sigma=bin.σ, xm,ym,
+                 xn=xm .+ bin.e .* grouping.ux, yn=ym .+ bin.e .* grouping.uy)
+        if relative !== nothing
+            r = _am_relative_scene(f.orb,f.M_sec,data,planet_idx,tp,P_d)
+            row = merge(row,(; rel_xm=r.xm,rel_ym=r.ym,rel_xn=r.xn,rel_yn=r.yn,
+                               rel_σx=r.σx,rel_σy=r.σy,rel_factor=[r.factor]))
+        end
+        return row
+    end
+    oc,σ = ps.bands.oc.median,ps.bands.sigma.median
+    np = merge(grouping,(; e=ps.bands.bin_e.median,σ=ps.bands.bin_sigma.median))
+    xm,ym = ps.bands.xm.median,ps.bands.ym.median
+    xn,yn = ps.bands.xn.median,ps.bands.yn.median
+    x_t,y_t = ps.bands.x.median[1:n_track],ps.bands.y.median[1:n_track]
+    peri = (ps.bands.x.median[n_track+1],ps.bands.y.median[n_track+1])
+    p1 = (ps.bands.x.median[n_track+2],ps.bands.y.median[n_track+2])
+    p2 = (ps.bands.x.median[n_track+3],ps.bands.y.median[n_track+3])
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
     zoom = n_inst >= 2 ? argmin(med_σ) : 0
-
-    relative = _am_relative_scene(orb, M_sec, data, planet_idx, tp, P_d)
+    if relative !== nothing
+        relative = merge(relative,(; (k => ps.bands[Symbol("rel_",k)].median
+                                      for k in (:xm,:ym,:xn,:yn,:σx,:σy))...),
+                         (; factor=only(ps.bands.rel_factor.median)))
+    end
     # Named relative series and absolute missions share a single palette;
     # independently sampling both palettes would repeat the magenta endpoint.
     # Keep the historical absolute colours for unnamed/no relative data.
     n_relative = relative !== nothing && any(g -> !isempty(g.key), relative.groups) ?
                  length(unique(data.relastrom.instrument)) : 0
     cols = cool_pastel(n_inst + n_relative)[1:n_inst]
-    return (; iad, oc, σ, chi2 = fit.chi2, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
+    return (; iad, oc, σ, chi2 = ps.bands.chi2.median, draw_idx=ps.draw_idx,
+              band_x=ps.bands.x, band_y=ps.bands.y, track_t, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
               cols, relative)
 end
 
 """
 The companion-relative measurements of companion `planet_idx`, scaled onto the
-host's photocentre orbit, or `nothing` without any. The factor is the best-fit
+host's photocentre orbit, or `nothing` without any. The factor is each
 draw's photocentre semi-major axis over the relative one with the sign flipped
 (the host moves opposite to the companion): `-(B - β)`, `B = M2/(M1+M2)`, the
 one `star_reflex_offset` applies with the effective `M_sec`. It is read off the
@@ -337,7 +352,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         end
     end
     lines!(ax, S.x_t, S.y_t; color = NEREUS_COLORS.model, linewidth = 2,
-           label = "Best fit")
+           label = "Posterior median")
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
@@ -570,7 +585,7 @@ Companion `planet_idx` of an RV + epoch-astrometry fit in one figure.
 
   Top: the RV phase fold of [`plot_rv_phasefold`](@ref), drawn by it -- other
        signals subtracted, the 1/2/3σ bands of `n_draws` posterior draws and
-       the max-lp model, residuals below. `color_by = :instrument` (default) gives every
+       the posterior median model, residuals below. `color_by = :instrument` (default) gives every
        instrument its pastel `cool` colour and a legend entry; `color_by = :bjd`
        colours the points by BJD on the `cool` colormap, with a colorbar.
 
@@ -680,8 +695,8 @@ agreement across the scan is not evidence. This is a picture of the fit, not
 2-D astrometry.
 
 This is the same scene [`plot_astrometry_model`](@ref) draws, drawn by the
-same routines -- its sky panel IS that figure's panel (a): the same maximum-
-log-posterior draw, the same binning (`normal_point_gap`, `psi_tol`), the same
+same routines -- its sky panel IS that figure's panel (a): the same pointwise posterior
+median, the same binning (`normal_point_gap`, `psi_tol`), the same
 line and marker for an abscissa, the same mission colours, the same frame
 (`orbit_frame` orbit extents; a mission that does not resolve the orbit runs
 off the edge). The two differ only in what the O−C is plotted against: epoch

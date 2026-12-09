@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Credible-band curves use their own draw medians.** RV, transit, astrometry, sky, proper-motion and activity plots share posterior draws for curves, corrections and residuals; folds select a coherent period mode before thinning and keep one periastron registration across the grid.
+
 - **Plot colours carry information.** Use single pastel cool colours for
   detection-limit samples, occupancy bars, time-axis astrometric residuals and
   beta-ladder points. Label the remaining density, noise-state, ladder-rung and

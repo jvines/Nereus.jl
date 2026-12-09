@@ -117,7 +117,7 @@ end
     ph = Nereus._rv_fold_phase_grid(ref, 1)
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool, ph; n_draws=3)
     @test fb.t == fb.t0 .+ ph .* fb.P
-    @test fb.line == Nereus.compute_rv_model_planet(ref, data, fb.t, 1)
+    @test fb.line == fb.band.median
     @test all(length(getfield(fb.band, k)) == length(ph) for k in propertynames(fb.band))
     # Restricting the same draws to the old shared phases leaves their values
     # unchanged: the adaptive grid changes evaluation density, not anchoring.

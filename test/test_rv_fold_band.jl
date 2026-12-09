@@ -2,7 +2,7 @@
 # the family of the posterior's Keplerians.
 #
 # Every draw is sampled adaptively and registered at periastron. The line is
-# the unchanged max-lp model; intervals remain empirical posterior quantiles.
+# the pointwise median of the same draws as the empirical intervals.
 # Conjunction locking and apastron-longitude matching remain excluded.
 #
 # RV error bars are drawn as plot_rv_timeseries draws them: opaque, in the
@@ -215,29 +215,19 @@ end
         end
     end
 
-    @testset "plot_rv_phasefold: the line is the max-lp model, phase 0 at its conjunction" begin
+    @testset "plot_rv_phasefold: line and phases use the posterior summary" begin
         target, chains, nm, arr = _fb_joint_target()
         params, data = target.params, target.data
-        fA = plot_rv_phasefold(chains, params, data; n_draws = 2000)
-        axA = first(_fb_axes(fA))
-        refA, _ = Nereus._fold_reference(chains, params, 1)
-        ngA = length(Nereus._rv_fold_phase_grid(refA, 1))
-        lineA = only(p for p in axA.scene.plots if p isa _FMk.Lines)
-        xA, yA = _fb_xs(lineA), _fb_ys(lineA, 1)
-        @test Nereus._fold_band_pool(chains, params, 1)[1] ==
-              Nereus._fold_reference(chains, params, 1)[2]
-        θ7 = Theta{Float64}(params)
-        for (j, x) in enumerate(nm)
-            set_param!(θ7, x, arr[7, j, 1])
-        end
-        @test 7 in Nereus._fold_band_pool(chains, params, 1)[1]
-        P7 = planet_P(θ7, 1)
-        t0 = Nereus._fold_epoch(θ7, data, 1)
-        @test yA ≈ Nereus.compute_rv_model_planet(θ7, data, t0 .+ xA .* P7, 1)
-        # the points sit at their phase from that conjunction
-        sA = [p for p in axA.scene.plots if p isa _FMk.Scatter]
-        xs = sort(reduce(vcat, [_fb_xs(p) for p in sA]))
-        @test xs ≈ sort(Nereus.phase_fold(data.t_rv, P7, t0))
+        fig = plot_rv_phasefold(chains, params, data; n_draws=2000)
+        ax = first(_fb_axes(fig))
+        ref, pool = Nereus._fold_reference(chains,params,1)
+        fb = Nereus._fold_band(chains,params,data,ref,1,pool,
+                Nereus._rv_fold_phase_grid(ref,1); n_draws=2000,refine=true)
+        line = only(p for p in ax.scene.plots if p isa _FMk.Lines)
+        @test _fb_ys(line,1) ≈ fb.band.median
+        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        xs = sort(reduce(vcat,[_fb_xs(p) for p in ax.scene.plots if p isa _FMk.Scatter]))
+        @test xs ≈ sort(Nereus.phase_fold(data.t_rv,fb.P,fb.t0))
     end
 
     @testset "low-e bands retain physical epochs; joint folds register periastron" begin
@@ -262,7 +252,7 @@ end
         Random.seed!(1)
         fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 3000)
         P, t0 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
-        @test fb.line ≈ Nereus.compute_rv_model_planet(θ, data, t0 .+ ph .* P, 1)
+        @test fb.line == fb.band.median
         @test all(fb.band.lo3 .<= fb.band.median .<= fb.band.hi3)
         # Independent physical-epoch curves keep the low-e phase cancellation
         # and period scatter, without expanding the empirical quantiles.
@@ -287,7 +277,8 @@ end
         phref = _fb_xs(line)
         shared = [searchsortedfirst(phref, p) for p in range(-0.5, 0.5; length=1000)]
         tj = Nereus._fold_epoch(ref, target.data, 1) .+ phref[shared] .* planet_P(ref, 1)
-        @test _fb_ys(line, 1)[shared] ≈ Nereus.compute_rv_model_planet(ref, target.data, tj, 1)
+        expected_median = Nereus._fold_band(jchains,target.params,target.data,ref,1,jpool,phref; n_draws=Nereus.RV_FOLD_N_DRAWS).band.median
+        @test _fb_ys(line,1)[shared] ≈ expected_median[shared]
         jsel = Nereus._given_band_pool(jchains, target.params, 1, jpool)
         jm = reduce(vcat, [_fb_registered_model(
             Nereus._theta_from_chain_row(jchains, target.params, i), ref, target.data, tj, 1)' for i in jsel])
@@ -349,14 +340,14 @@ end
         @test only(pm.info["other_modes"])["fraction"] ≈ 1 - pm.info["fraction_used"]
         # the fold: its band is the band of the line's mode alone
         θ, pool = Nereus._fold_reference(chains, params, 1)
-        @test planet_P(θ, 1) ≈ 2400.0
+        @test planet_P(θ, 1) > 3100.0
         ph = collect(range(-0.5, 0.5; length = 400))
         Random.seed!(7)
         fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 4000)
         @test fb.mode["multimodal"]
         sub = Nereus._fold_period_mode(chains, params, 1, Nereus._given_band_pool(chains, params, 1, pool),
                                        planet_P(θ, 1)).idx
-        @test all(<(3100), Pcol[sub])
+        @test all(>(3100), Pcol[sub])
         # the band is the mode's alone: as narrow as the band of the mode's draws
         Random.seed!(7)
         fbs = Nereus._fold_band(chains, params, data, θ, 1, sub, ph; n_draws = 4000)
@@ -364,7 +355,7 @@ end
         w(b) = median(b.hi2 .- b.lo2)
         @test isapprox(w(fb.band), w(fbs.band); rtol = 0.1)
         pool2 = Nereus._given_band_pool(chains, params, 1, pool)
-        @test isapprox(fb.mode["fraction_used"], mean(Pcol[pool2] .< 3100); atol = 0.03)
+        @test isapprox(fb.mode["fraction_used"], mean(Pcol[pool2] .> 3100); atol = 0.03)
         # every draw of the pool when it holds fewer than n_draws: the band of the
         # whole pool, split in place, is exactly the band of the mode's draws
         fba = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 10^6)

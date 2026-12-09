@@ -313,6 +313,7 @@ const TEST_UNITS = [
     # Adaptive eccentric RV fold grid; estimate pending a Julia run.
     (name = "test_rv_fold_grid.jl", seconds = 10, files = ["test_rv_fold_grid.jl"]),
     (name = "test_fold_band_epochs.jl", seconds = 10, files = ["test_fold_band_epochs.jl"]),
+    (name = "test_plot_band_medians.jl", seconds = 30, files = ["test_plot_band_medians.jl"]),
     (name = "test_periodogram_plot_limits.jl", seconds = 1, files = ["test_periodogram_plot_limits.jl"]),
     (name = "test_rv_timeseries_plot.jl", seconds = 7, files = ["test_rv_timeseries_plot.jl"]),
     (name = "test_rv_model_ylims.jl", seconds = 20, files = ["test_rv_model_ylims.jl"]),
