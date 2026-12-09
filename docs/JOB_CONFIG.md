@@ -335,7 +335,7 @@ rather than a single number trusted.
                                            //   instrument, or {"PEST": 1, "TESS": 0} per instrument
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
-    "stability": "none",                   // none | amd | gladman (src/runner.jl:293,1169)
+    "stability": "none",                   // none | amd | gladman | mardling_aarseth | ma01
     // companion_light: light of a single-lined astrometric companion in the photocentre
     //   (absolute astrometry only; see "Luminous single-lined companions" below).
     //   "ms" (default) | "dark" | one entry per planet | {"k1": entry}; entry =
@@ -1124,7 +1124,51 @@ jitter. An unknown series, or one in two groups of the same category, is an
 error.
 
 ### `model.stability`
-`none | amd | gladman` (`src/runner.jl:293,1169`). AMD/Gladman both need `M_s`.
+`none | amd | gladman | mardling_aarseth | ma01`. The default remains `none`.
+`ma01` is an alias for `mardling_aarseth`, with identical prior and reporting.
+AMD/Gladman use minimum RV masses and need `M_s`.
+
+`mardling_aarseth` is a per-draw hard hierarchical-triple prior for multiple
+companions, including stellar-mass RV + astrometric companions. Bodies are
+sorted by period; every adjacent active pair is checked using the sampled
+true `M_sec_kN` and `M_pri` (fixed `M_s` when there is no primary-mass slot).
+The model derives the same true masses in `M_sec_driven`, `a_driven`, and
+`K_driven` with inclination; it never substitutes `msini`. Without an
+inclination constraint, the existing RV mass-function convention is edge-on.
+The criterion applies equally to dark and luminous companions: companion light
+affects photocentre astrometry, while stability uses the sampled true masses.
+
+For inner body k, `M_in = M_pri + Σ(j≤k) M_j`. Kepler III gives `a_in` from
+`P_k, M_in` and the Jacobi `a_out` from `P_(k+1), M_in + M_(k+1)`, using the
+repository's Kepler year and nominal solar GM. With `q_out = M_(k+1)/M_in`, require
+
+```text
+a_out/a_in > 2.8 (1+q_out)^(2/5) (1+e_out)^(2/5)
+                (1-e_out)^(-6/5) (1 - 0.3 i_mut/180°)
+a_in (1+e_in) < a_out (1-e_out)
+```
+
+The first inequality is [Mardling & Aarseth (2001), MNRAS 321, 398,
+eq. 90](https://doi.org/10.1046/j.1365-8711.2001.03974.x), rewritten from
+outer pericentre to semi-major axis. The second is an additional non-crossing
+requirement. There is no near-resonance exemption. Violations return `−Inf`.
+The mutual inclination uses both inclinations and the astrometric nodes Ω:
+`cos i_mut = cos i_in cos i_out + sin i_in sin i_out cos(Ω_in−Ω_out)`.
+If either node is unavailable (e.g. RV-only), use the prescribed coplanar
+fallback `i_mut = 0`; construction emits one warning for that model.
+
+Derived tables and the summary report unitless `stab_ma_ratio_k1k2` margins
+for each adjacent pair, `(a_out/a_in)/critical`; a margin above one is
+necessary, together with non-crossing. Inactive/non-adjacent pairs have NaN
+per-draw margins and are excluded from their summaries. Fit health reports
+the pair minima and violation counts. Walker initialization rejects invalid
+draws and fails clearly if it cannot find finite starts.
+Use `ForwardDiff` for gradient samplers: the Enzyme RV-only target refuses
+this prior. The RV-observable-only `check_stability` API also refuses this
+mode because its arguments cannot supply the true masses and geometry.
+As at the existing stability gates, transit-only and SB2 binary blocks are
+excluded; the stellar-companion use case here uses the single-lined `RVAS`
+mass slots.
 
 ### Activity indicators — scaling
 

@@ -552,6 +552,24 @@ function _ensemble_chain(target::NereusTarget, n_walkers::Int, n_steps::Int,
         end
         for j in 1:n_walkers
             lastll[j] = logpost(x[:, j])
+            if params.config.stability === :mardling_aarseth
+                # User-supplied init used to bypass rejection, and exhausted
+                # prior draws could leave walkers at the finite sampler floor.
+                # Preserve the old initialization and RNG stream for other modes.
+                for _ in 1:1000
+                    lastll[j] > -1e200 && break
+                    if init !== nothing
+                        x[:, j] = center .+ 1e-4 .* randn(rng, n_dim)
+                    else
+                        xb = _draw_from_prior(target, rng; transit_jitter_start = true)
+                        x[:, j] = has_transform ? transform_forward(xb, target.transform) : xb
+                    end
+                    lastll[j] = logpost(x[:, j])
+                end
+                lastll[j] > -1e200 || throw(ArgumentError(
+                    "mardling_aarseth: could not initialize a finite stable walker; " *
+                    "check the prior support or provide a stable init."))
+            end
         end
     else
         # --- Resume: put the saved run back exactly as it stopped -------

@@ -2234,6 +2234,11 @@ in place.
         end
     end
     end   # _sigint_deferred
+    if ck === nothing && params.config.stability === :mardling_aarseth &&
+       !(all(isfinite, logπ_arr) && all(isfinite, logL_arr))
+        throw(ArgumentError("mardling_aarseth: could not initialize finite stable PT walkers; " *
+                            "check the prior support or provide a stable init."))
+    end
     # Started walkers that sit on a circular seam (transit_init puts every walker
     # at one transit phase, and a phase at ±π is where a reference epoch half a
     # period from a transit puts it) are re-charted before the first step: the

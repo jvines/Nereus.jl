@@ -94,6 +94,15 @@ git history (`git log --first-parent develop`).
   probabilities, including rejected attempts, with CSV job output and a BSM
   adjacent-model ln Bayes factor helper with temporal-batch uncertainty.
 
+- **Hierarchical-triple stability prior.** Add `model.stability =
+  "mardling_aarseth"` (alias `"ma01"`) for per-draw true-mass, mutually inclined
+  multi-companion fits in every mass parametrization, including active trans-dimensional
+  slots. Apply the Mardling–Aarseth threshold and a non-crossing condition
+  with cumulative Jacobi masses; report per-pair stability margins in derived
+  tables, summaries and fit health. Warn once when missing nodes require
+  the coplanar fallback, and reject non-finite walker initialization.
+  Dark and luminous companions use the same sampled-mass criterion.
+  Existing stability defaults and AMD/Gladman calculations are unchanged.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

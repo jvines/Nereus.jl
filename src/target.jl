@@ -415,6 +415,7 @@ function EnzymeGradientConfig(target::NereusTarget{PackedTransforms})
     # a DIFFERENT posterior, silently. Refuse instead.
     cfg = target.params.config
     dropped = String[]
+    cfg.stability === :mardling_aarseth && push!(dropped, "Mardling–Aarseth stability prior")
     isempty(target.data.tomo) || push!(dropped, "Doppler tomography")
     isempty(cfg.noise_models) || push!(dropped, "noise models")
     isempty(target.data.t_phot) || push!(dropped, "transit photometry")

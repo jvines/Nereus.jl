@@ -680,7 +680,7 @@ Params(;
     phot_trend_order = 0,                        # baseline polynomial order: Int, or Dict(instrument => order)
     external_priors::Vector{ExternalPrior} = ExternalPrior[],
     sharing::Dict{Symbol, Vector{Vector{String}}} = Dict(),  # see below
-    stability::Symbol = :amd,                    # :none, :amd, :gladman
+    stability::Symbol = :amd,                    # :none, :amd, :gladman, :mardling_aarseth
 )
 ```
 
@@ -729,12 +729,53 @@ param_index(params, "K_k1")   # index into the theta vector
 ### `stability` — multi-planet stability prior
 
 A hard prior rejecting dynamically unstable multi-planet configs.
-One of `:none`, `:amd` (AMD criterion), or `:gladman` (Gladman 1993
-Hill-stability), validated in `src/params_constructor.jl:100`. The
+One of `:none`, `:amd` (AMD criterion), `:gladman` (Gladman 1993
+Hill-stability), or `:mardling_aarseth`, validated in `src/params_constructor.jl`. The
 Julia `Params` default is `:amd` (`src/params_constructor.jl:85`); the
 run_job default is `none` (`src/runner.jl:1169`). A non-`:none` choice
-requires a finite `M_s` for `max_kplanet ≥ 2`
-(`src/params_constructor.jl:102`).
+requires `M_s` for `max_kplanet ≥ 2`; `:mardling_aarseth` uses the sampled
+`M_pri` slot when the model carries astrometry, including its default prior.
+
+For massive or mutually inclined companions, select `:mardling_aarseth`.
+This hard prior sorts active bodies by period and treats each adjacent pair
+as a hierarchical triple. It uses true masses from `planet_M_sec`, sampled
+`M_pri` (otherwise fixed `M_s`), and inclinations from the model accessors in
+all three mass parametrizations. `K_driven` inverts the full mass function
+at the sampled inclination, including stellar-mass companions. RV-only
+models without an inclination constraint retain the edge-on mass convention.
+
+For pair k,k+1 the enclosed inner mass is
+`M_in = M_pri + Σ(j≤k) M_j`. Compute `a_in` using `P_k, M_in`, and the Jacobi
+`a_out` using `P_(k+1), M_in+M_(k+1)` with Kepler III and the repository's
+`KEPLER_YEAR_DAYS`/nominal solar GM constants. With
+`q_out = M_(k+1)/M_in`, the critical semi-major-axis ratio is
+
+```math
+\mathcal C = 2.8(1+q_{\rm out})^{2/5}(1+e_{\rm out})^{2/5}
+ (1-e_{\rm out})^{-6/5}(1-0.3i_{\rm mut}/180^\circ).
+```
+
+Require **both** `a_out/a_in > C` and non-crossing
+`a_in(1+e_in) < a_out(1-e_out)`. This is
+[Mardling & Aarseth 2001, MNRAS 321, 398, eq. 90](https://doi.org/10.1046/j.1365-8711.2001.03974.x)
+rewritten from outer pericentre, with an additional non-crossing condition.
+There is no AMD/Gladman near-resonance exemption for this mode.
+
+The mutual inclination is computed from
+`cos i_mut = cos i_k cos i_(k+1) + sin i_k sin i_(k+1) cos(Ω_k−Ω_(k+1))`
+using astrometric Ω. When either orbit lacks Ω (including RV-only modes),
+the prescribed fallback is `i_mut = 0`, with one warning at model construction.
+The derived system quantities and science summary contain unitless
+`stab_ma_ratio_k1k2 = (a_out/a_in)/C` for each adjacent active pair;
+inactive/non-adjacent pair draws are NaN. Fit health includes their minima
+and violation counts. Both likelihood paths enforce the prior, including
+trans-dimensional active slots. Ensemble and PT starts must have finite
+posteriors; an impossible initialization raises an error.
+The Enzyme RV-only target refuses this prior; use `ForwardDiff` for gradient
+sampling. The RV-observable-only `check_stability` API also refuses this
+mode, which needs the full sampled state. As at the existing gates,
+transit-only and SB2 binary blocks are excluded; stellar companions in this
+criterion use the single-lined `RVAS` mass slots.
 
 ### `sharing` — parameter group sharing
 

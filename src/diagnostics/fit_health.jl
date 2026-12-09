@@ -65,6 +65,27 @@ end
 FitHealthCheck(name, status, message) =
     FitHealthCheck(name, status, message, Pair{String, Float64}[])
 
+# Inspect the same per-draw pairs as the prior, including the additional
+# non-crossing condition. Medians alone can hide individual violating draws.
+function _ma_fit_health(chains, params::Params)
+    ratios = Dict{String, Any}()
+    violations = 0
+    for (key, draws) in _ma_draws(chains, params)
+        used = count(draws.evaluated)
+        used == 0 && continue
+        finite = filter(isfinite, draws.ratio[draws.evaluated])
+        bad = count(draws.evaluated .& .!draws.stable)
+        violations += bad
+        ratios[key] = Dict("min" => isempty(finite) ? NaN : minimum(finite),
+                           "median" => isempty(finite) ? NaN : median(finite),
+                           "n_used" => used, "n_violating" => bad)
+    end
+    status = violations == 0 ? :ok : :fail
+    message = "Mardling–Aarseth: $violations violating adjacent-pair draws " *
+              "(threshold and non-crossing)."
+    return FitHealthCheck(:mardling_aarseth, status, message), ratios
+end
+
 """
     FitHealthReport
 

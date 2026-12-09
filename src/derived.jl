@@ -405,9 +405,16 @@ protected configurations like GJ 876 b+c (Deck+ 2013).
 - `M_s`  : stellar mass (M_sun)
 - `mode` : `:amd` or `:gladman`
 
+`:mardling_aarseth` cannot be evaluated from RV observables alone and is
+refused here. Configure that prior on `Params` to use sampled true masses,
+inclinations and nodes at the likelihood gate.
+
 Returns `true` if stable (or if n < 2).
 """
 function check_stability(Ps, Ks, es, M_s::Real, mode::Symbol)
+    mode === :mardling_aarseth && throw(ArgumentError(
+        "mardling_aarseth requires sampled true masses and orbital geometry; " *
+        "configure model.stability on the fit instead of the RV-only check_stability API"))
     n = length(Ps)
     n >= 2 || return true
 
@@ -453,6 +460,9 @@ function check_stability(Ps, Ks, es, M_s::Real, mode::Symbol,
                          order_buf::AbstractVector{Int},
                          masses_buf::AbstractVector{Float64},
                          sma_buf::AbstractVector{Float64})
+    mode === :mardling_aarseth && throw(ArgumentError(
+        "mardling_aarseth requires sampled true masses and orbital geometry; " *
+        "configure model.stability on the fit instead of the RV-only check_stability API"))
     n = length(Ps)
     n >= 2 || return true
 
@@ -1408,6 +1418,12 @@ function compute_derived_system(chains, params::Params;
     tovec(x::AbstractVector) = Float64.(x)
     col(nm) = Symbol(nm) in syms ? _draws(chains, Symbol(nm)) :
               fill(Float64(get_param(Theta{Float64}(params), nm)), n)
+
+    if config.stability === :mardling_aarseth
+        for (key, draws) in _ma_draws(chains, params)
+            out[key] = draws.ratio
+        end
+    end
 
     # --- RV trend ---------------------------------------------------
     if config.trend_order >= 1 && haskey(params.layout.name_to_idx, "dvdt") &&

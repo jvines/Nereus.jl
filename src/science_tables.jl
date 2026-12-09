@@ -515,6 +515,7 @@ const _DERIVED_UNITS = Dict{String, String}(
 # per-LD-group physical coefficients are keyed `u1_<label>`/`u2_<label>`.
 function _derived_unit_lookup(key::AbstractString)
     haskey(_DERIVED_UNITS, key) && return _DERIVED_UNITS[key]
+    startswith(key, "stab_ma_ratio_") && return ""
     (startswith(key, "u1_") || startswith(key, "u2_")) && return ""
     # ActivityDecorrelation(phase=true): amplitude C and phase φ of the term
     startswith(key, "Camp_") && return "m/s"
@@ -636,7 +637,8 @@ function science_derived(chains, params::Params;
         s = filter(isfinite, samp)
         isempty(s) && continue
         e = (stats=ParamStats!(s), unit=get(_DERIVED_UNITS, key, ""),
-             occupancy = 1.0, n_used = length(s))
+             occupancy = startswith(key, "stab_ma_ratio_") ? length(s) / length(samp) : 1.0,
+             n_used = length(s))
         push!(entries, key => sci_entry_dict(e))
     end
     conditioning = Dict{String, Any}("n_planets" => modal_np,
@@ -749,6 +751,8 @@ _texlabel(s) = "\$" * _texsub(s) * "\$"
 # subscript; everything else falls back to clean math (`_texlabel`), not \texttt.
 function _texsym(name::AbstractString)
     s = String(name)
+    pair = match(r"^stab_ma_ratio_k(\d+)k(\d+)$", s)
+    pair === nothing || return "\$\\mathcal{R}_{\\mathrm{MA},$(pair[1]),$(pair[2])}\$"
     m = match(r"^(.*)_k(\d+)$", s)
     if m !== nothing
         base, k = m.captures[1], m.captures[2]

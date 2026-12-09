@@ -2000,11 +2000,30 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             t = (task_idx - 1) ÷ n_walkers_eff + 1
             w = (task_idx - 1) % n_walkers_eff + 1
             rng = MersenneTwister(init_seeds[task_idx])
-            for _ in 1:200
+            for attempt in 1:200
+                if params.config.stability === :mardling_aarseth && td.planets && attempt == 200
+                    # Inclusion odds near one can make feasible lower counts
+                    # essentially unreachable by Bernoulli retries. Try the
+                    # empty model explicitly before declaring init impossible.
+                    fill!(td_states[t, w].planet_active, false)
+                    td_states[t, w].n_planets_active = 0
+                elseif params.config.stability === :mardling_aarseth && td.planets && attempt > 1
+                    # Some masks have no hierarchical support at all, while
+                    # their lower-count models are viable. Retry the mask as
+                    # well as its values; fixed-count fits keep every slot.
+                    for k in 1:max_k
+                        if rand(rng) < inclusion_prior
+                            activate_planet!(td_states[t, w], k)
+                        else
+                            deactivate_planet!(td_states[t, w], k)
+                        end
+                    end
+                end
                 # allow_nonfinite: the bare target scores all noise active (−Inf for
                 # eval-incompatible menu members); the real gate is eval_bounded!
                 # against this walker's toggled td_state, below.
-                x_b = _draw_from_prior(target, rng; allow_nonfinite=true, transit_jitter_start = true)
+                x_b = _draw_from_prior(target, rng; allow_nonfinite=true, transit_jitter_start = true,
+                    max_attempts=params.config.stability === :mardling_aarseth ? 1 : 1000)
                 tinit_plan === nothing ||
                     _transit_init_draw!(x_b, tinit_plan, target.params.layout.unfrozen_priors, rng)
                 @inbounds for d in 1:n_dim
@@ -2023,6 +2042,11 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 end
             end
         end
+    end
+    if ck === nothing && params.config.stability === :mardling_aarseth &&
+       !(all(isfinite, logπ_arr) && all(isfinite, logL_arr))
+        throw(ArgumentError("mardling_aarseth: could not initialize finite stable " *
+                            "trans-dimensional walkers; check the prior support."))
     end
     # Transit-informed starts sit at one transit phase, which can be on the
     # circular seam: re-chart before the first step, as pt_emcee does.
@@ -2070,6 +2094,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 t = (task_idx - 1) ÷ n_walkers_eff + 1
                 w = (task_idx - 1) % n_walkers_eff + 1
                 trng_s = MersenneTwister(_walker_seed(seed, 3, task_idx))
+                saved = params.config.stability === :mardling_aarseth ?
+                        copy(@view(state[t, w, :])) : nothing
                 @inbounds for (uf_pos, prior_ps) in cov_seed_slots
                     v = quantile(prior_ps, 0.25 + 0.5 * rand(trng_s))
                     isfinite(v) || continue
@@ -2080,6 +2106,10 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 if isfinite(lp) && isfinite(ll)
                     logπ_arr[t, w] = lp
                     logL_arr[t, w] = ll
+                elseif saved !== nothing
+                    # A failed noise re-seed must retain the valid state that
+                    # the saved scores describe.
+                    state[t, w, :] .= saved
                 end
             end
         end
