@@ -190,7 +190,8 @@ _pt_hmc_snapshot(sweep, βs, states, sweep_rng, sumL, sumL2, nL, evidence_acc,
     (; sweep, betas = βs, θ = map(st -> st.θ, states),
        logL = map(st -> st.logL, states), Minv = map(st -> st.Minv, states),
        ε = map(st -> st.ε, states), sweep_rng, sumL, sumL2, nL,
-       evidence = evidence_acc, cold_ys, swap_acc, evidence_blocks = ev_blocks)
+       evidence = evidence_acc, cold_ys, swap_acc,
+       evidence_blocks = _evidence_blocks_checkpoint(ev_blocks))
 
 """
     _pt_hmc_core(parts, dim, init_ys, βs; kwargs...) -> NamedTuple
@@ -221,7 +222,8 @@ function _pt_hmc_core(parts, dim::Int,
                        rng::AbstractRNG, label::String = "PT-HMC",
                        saved::Union{Nothing,NamedTuple} = nothing,
                        save = nothing, checkpoint_interval::Real = Inf,
-                       recut::Union{Nothing,NamedTuple} = nothing)
+                       recut::Union{Nothing,NamedTuple} = nothing,
+                       history_checkpoint = nothing, record_cold::Bool = true)
     n_temps = length(βs)
     states = Matrix{_HMCTempState}(undef, n_temps, W)
     warmup_saved = saved !== nothing && hasproperty(saved, :warmup)
@@ -315,7 +317,7 @@ function _pt_hmc_core(parts, dim::Int,
     sweep0 = saved === nothing ? 0 : saved.sweep::Int
     sweep_rng = saved === nothing ? MersenneTwister(rand(rng, UInt64)) :
                 copy(saved.sweep_rng::MersenneTwister)
-    cold_ys = saved === nothing ? Vector{Vector{Float64}}() :
+    cold_ys = saved === nothing || !record_cold ? Vector{Vector{Float64}}() :
               copy(saved.cold_ys::Vector{Vector{Float64}})
     evidence_acc = saved === nothing ? EvidenceAccumulator(n_temps) :
                    deepcopy(saved.evidence::EvidenceAccumulator)
@@ -323,7 +325,8 @@ function _pt_hmc_core(parts, dim::Int,
     # (`_evidence_halves`, `TEMPERED_SETTLE_TOL`): 64 blocks over the run. A
     # checkpoint written before they were kept resumes with its accumulator as
     # the first block.
-    ev_blocks = EvidenceBlocks(max(1, n_sweeps ÷ 64), Int[], EvidenceAccumulator[])
+    ev_blocks = DiskEvidenceBlocks(1; len = max(1, n_sweeps ÷ 64),
+                                    checkpoint = history_checkpoint)
     saved === nothing || _evidence_blocks_restore!(ev_blocks, saved, evidence_acc, 0)
     logL_buf = Vector{Float64}(undef, n_temps)
     # running mean/var of per-temp ⟨logL⟩ (walker-averaged) for ladder adaptation
@@ -379,7 +382,9 @@ function _pt_hmc_core(parts, dim::Int,
             update_evidence!(evidence_acc, logL_buf, βs)
             update_evidence!(_evidence_block!(ev_blocks, sweep, 0, n_temps), logL_buf, βs)
         end
-        for w in 1:W; push!(cold_ys, copy(states[n_temps, w].θ)); end
+        if record_cold
+            for w in 1:W; push!(cold_ys, copy(states[n_temps, w].θ)); end
+        end
         update!(pb; n_done = sweep,
                 fields = (:logL => round(states[n_temps, 1].logL, digits = 2),))
         signal_stop = _checkpoint_stop_requested(save, sweep)
@@ -622,8 +627,12 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
                              W = W, progress = progress, rng = rng, label = "PT-HMC pilot",
                              saved = phase === :pilot ? ck.core : nothing,
                              save = saver(:pilot),
-                             checkpoint_interval = checkpoint_interval, recut)
+                             checkpoint_interval = checkpoint_interval, recut,
+                             history_checkpoint = ck_path, record_cold = false)
         βs = _adapt_ladder(βs, pilot.varlogL)
+        # A legacy pilot checkpoint may still own its unused cold history.
+        ck = nothing
+        resume && GC.gc()
     elseif phase === :final
         βs = copy(ck.core.betas::Vector{Float64})
     end
@@ -634,7 +643,9 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
                        swap_interval = swap_interval, target_accept = target_accept,
                        W = W, progress = progress, rng = rng,
                        saved = phase === :final ? ck.core : nothing,
-                       save = saver(:final), checkpoint_interval = checkpoint_interval, recut)
+                       save = saver(:final), checkpoint_interval = checkpoint_interval, recut,
+                       history_checkpoint = ck_path)
+    ck = nothing
 
     n_post = length(res.cold_ys)
     pnames = vcat(Symbol.(target.params.layout.unfrozen_names), [:lp])
@@ -645,6 +656,10 @@ SS+ more than `evidence_tol` (in ln Z) from bridge is warned about.
         pj, ll = _logdensity_parts(target, y)
         mat[i, dim + 1] = (isfinite(pj) && isfinite(ll)) ? pj + ll : -Inf
     end
+    # The bounded-space output replaces the sampler-space draws. Do not carry
+    # an extra complete parameter history into density expansion and bridge.
+    empty!(res.cold_ys)
+    GC.gc()
     # ρ★ and (e, ω) beside ρ_circ and η (src/density.jl); the evidence reads
     # the sampled columns by name.
     chains = with_density_columns(MCMCChains.Chains(mat, pnames), target.params)

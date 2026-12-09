@@ -94,6 +94,10 @@ end
                            (:final, 7))
         p = joinpath(dir, "stop_$(phase)_$(sweep).jls")
         _ph_stop_at(phase, sweep, 30; checkpoint = p)
+        core = open(Nereus.deserialize, p).state.core
+        if phase === :pilot && hasproperty(core, :cold_ys)
+            @test isempty(core.cold_ys)   # adaptation consumes moments only
+        end
         @test _ph_same(_ph_run(30; checkpoint = p, resume = true), full)
     end
 

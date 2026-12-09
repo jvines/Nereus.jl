@@ -25,14 +25,14 @@ Rungs are ordered as `result.betas` is: cold (`β = 1`) first. A "pair" `k`
 is the adjacent rungs `(k, k + 1)`.
 
 # Fields
-- `betas::Matrix{Float64}` — `(n_steps, n_temps)`. The ladder at the END of
+- `betas::AbstractMatrix{Float64}` — `(n_steps, n_temps)`. The ladder at the END of
   each step, i.e. after that step's adaptation, so the last row is
   `result.betas`. Constant unless `adapt_ladder = true`, and then only up to
   `n_burnin`.
-- `swap_rate::Matrix{Float64}` — `(n_steps, n_temps - 1)`. Fraction of the
+- `swap_rate::AbstractMatrix{Float64}` — `(n_steps, n_temps - 1)`. Fraction of the
   step's swap proposals for each pair that were accepted. Every step proposes
   the same number per pair, so the column means are `result.acceptance_swap`.
-- `swap_distance::Matrix{Float64}` — `(n_steps, n_temps - 1)`. The swap mean
+- `swap_distance::AbstractMatrix{Float64}` — `(n_steps, n_temps - 1)`. The swap mean
   distance (SMD) of reddemcee: the mean, over the step's swap proposals for
   the pair, of the distance the exchange moved the walker, counting a rejected
   proposal as zero. The distance is Euclidean with every dimension divided by
@@ -47,13 +47,17 @@ is the adjacent rungs `(k, k + 1)`.
 - `n_burnin::Int` — steps before recording of the chain (and of `mean_logL`)
   began.
 
+The matrices are backed by diagnostic files, with one row buffered in RAM.
+Indexing reads the original values; `Matrix(L.betas)` explicitly materializes
+one. With checkpointing, keep the companion files referenced by the checkpoint.
+
 Angles are not wrapped in `swap_distance`: two walkers on either side of a
 seam count as far apart, as they do in reddemcee.
 """
 struct LadderHistory
-    betas::Matrix{Float64}
-    swap_rate::Matrix{Float64}
-    swap_distance::Matrix{Float64}
+    betas::AbstractMatrix{Float64}
+    swap_rate::AbstractMatrix{Float64}
+    swap_distance::AbstractMatrix{Float64}
     mean_logL::Vector{Float64}
     n_burnin::Int
 end
