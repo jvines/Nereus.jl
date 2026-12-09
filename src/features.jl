@@ -501,6 +501,7 @@ function _replay_config(outdir::AbstractString; chains_path::AbstractString)
     data, irv, ipm, ias, iiad, _ = _build_data(_get(cfg, :data; default = Dict());
                                        star = _get(cfg, :star; default = nothing),
                                                obliquity = _obliquity_cfg(cfg),
+                                               astrometry = _get(cfg, :astrometry; default=Dict()),
                                                pm_planets = _cfg_pm_planets(cfg))
     star = _build_star(_get(cfg, :star; default = Dict()))
     gaia = _resolve_gaia_plx(cfg, star)

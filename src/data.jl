@@ -118,6 +118,7 @@ struct Data
     # CCF profiles fitted as Gaussian line components (src/ccf_data.jl), one
     # set per instrument. Empty unless given; the CCF term is then exactly zero.
     ccf::Vector{CCFSet}
+    hip_frame_offset::Union{Nothing,HipFrameOffset}
 end
 
 """
@@ -172,6 +173,7 @@ function Data(;
     hip_scans::Union{Nothing, IADData} = nothing,
     transit_times::AbstractVector{TransitTimeSet} = TransitTimeSet[],
     ccf::AbstractVector{CCFSet} = CCFSet[],
+    hip_frame_offset = false, ra_deg = nothing, dec_deg = nothing,
 )
     n_rv = length(t_rv)
     n_phot = length(t_phot)
@@ -504,6 +506,7 @@ function Data(;
         relastrom, hgca, iad, gost, g23h, gaia_dr3, tomo, hip_geom, tt_sets,
         issorted(t_phot_vec) ? t_phot_vec : sort(t_phot_vec),
         ccf_sets,
+        _resolve_hip_frame_offset(iad, hip_frame_offset; ra_deg, dec_deg),
     )
 end
 

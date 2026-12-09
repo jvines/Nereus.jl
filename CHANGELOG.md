@@ -123,6 +123,12 @@ git history (`git log --first-parent develop`).
   support, fill and log omitted parameters, and avoid shifts when data channels
   or frozen parameters change. Runner, API and direct Julia sampler paths share
   the checks; valid positional initializations retain identical results.
+- **Opt-in Hipparcos frame offset and reduction selection.** Add normalized
+  Gaussian PM-offset marginalization with per-star or global spin/VSH inputs,
+  zero-mean 0.25 mas/yr default prior when enabled, and unchanged default-off
+  chains. Support cached/local ESA 1997 IAD and a documented fractional
+  60% 1997 / 40% 2007 composite. No HGCA/EDR3 calibration is hard-coded.
+
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

@@ -89,6 +89,7 @@ function run_job(cfg::AbstractDict)
             iad_outliers, gaia_dr4_prov = _build_data(_get(cfg, :data; default = Dict());
                                        star = _get(cfg, :star; default = nothing),
                                        obliquity = _obliquity_cfg(cfg),
+                                       astrometry = _get(cfg, :astrometry; default=Dict()),
                                        pm_planets = _cfg_pm_planets(cfg))
         gaia_dr4_prov === nothing || (summary["gaia_dr4"] = gaia_dr4_prov)
         isempty(iad_outliers) ||
@@ -447,6 +448,12 @@ const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
 # message with everything wrong instead of fix-one-rerun-cycle hell.
 function _validate_config(cfg::AbstractDict)
     errs = String[]
+    try
+        _hip_reduction(_get(_get(cfg, :astrometry; default=Dict()), :hip_reduction; default="2007"))
+        _validate_hip_frame_spec(_get(_get(cfg,:astrometry;default=Dict()),:hip_frame_offset;default=false))
+    catch err
+        push!(errs, sprint(showerror, err))
+    end
     _has(cfg, :output_dir) || push!(errs, "missing `output_dir`")
     _has(cfg, :sampler)    || push!(errs, "missing `sampler` block")
     _has(cfg, :model)      || push!(errs, "missing `model` block")
@@ -857,7 +864,8 @@ end
 # Data builder
 # =====================================================================
 
-function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing)
+function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing,
+                     astrometry = Dict())
     # Every time read here goes to full BJD_TDB (src/timebase.jl): a block's
     # `time_format` (mjd, rjd, btjd, bkjd, hjd_utc, hjd_tdb, ...) or `source`
     # (TESS, Kepler, K2) says what it is in; undeclared it must be full BJD.
@@ -945,13 +953,13 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
         iad_block = _get(data_cfg, :iad)
         blocks = iad_block isa AbstractVector ? iad_block : [iad_block]
         for (i, b) in enumerate(blocks)
-            d = _parse_iad_block(b)
+            d = _parse_iad_block(b; hip_reduction=_get(astrometry, :hip_reduction; default="2007"))
             name = _iad_block_name(b, i)
             push!(iad_names, name)
             d, reps = _iad_block_prepare(d, b, name)
             append!(iad_outliers, reps)
             jit = _iad_jitter_flag(_get(b, :jitter; default = true))
-            append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
+            append!(inst_names_iad, _hip_iad_names(d,name,jit))
             push!(parsed, d)
         end
     end
@@ -973,6 +981,11 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
     end
     if !isempty(parsed)
         kw[:iad] = merge_iad(parsed)
+        kw[:hip_frame_offset] = _get(astrometry, :hip_frame_offset; default=false)
+        if star !== nothing
+            kw[:ra_deg] = _get(star,:ra_deg;default=_get(star,:ra))
+            kw[:dec_deg] = _get(star,:dec_deg;default=_get(star,:dec))
+        end
         any(!isempty, inst_names_iad) || empty!(inst_names_iad)
     end
 
@@ -1388,10 +1401,10 @@ function _iad_block_name(block, i::Int)
     return "AS$i"
 end
 
-function _parse_iad_block(block)
+function _parse_iad_block(block; hip_reduction="2007")
     if _has(block, :hip_id)
         hip = Int(_get(block, :hip_id))
-        return fetch_hip_iad(hip; verbose = false)
+        return fetch_hip_iad(hip; reduction=_hip_reduction(hip_reduction), iad_1997_path=_get(block,:iad_1997_path;default=nothing), verbose = false)
     elseif _has(block, :source_id)
         # Gaia DR4 epoch astrometry. Same container, same likelihood — the
         # DR4 per-CCD abscissa model IS the Hipparcos IAD model.
@@ -1416,6 +1429,8 @@ function _parse_iad_block(block)
                              [Tuple(Float64.(_get(vals, :ref_params)))] : nothing,
             abscissa_kind  = Symbol(_get(vals, :abscissa_kind; default = "absolute")),
             dr4            = _get(vals, :dr4; default = false),
+            hip_id         = _get(vals, :hip_id; default = 0),
+            hip_reduction  = Symbol(_get(vals, :hip_reduction; default = "unknown")),
         )
     else
         error("iad block needs `hip_id` (Hipparcos auto-fetch), " *

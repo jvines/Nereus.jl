@@ -1254,7 +1254,21 @@ function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Rea
     # using BOTH Hipparcos abscissae and the Gaia 5-param solution as
     # constraints on a single shared `q = (α₀, δ₀, ϖ, μα*, μδ)`.
     if data.gaia_dr3 !== nothing && data.gost !== nothing
+        _iad_extended(data) && throw(ArgumentError(
+            "Hipparcos frame nuisance/composite with a Gaia DR3 catalogue constraint is unsupported; use DR4 rows alone"))
         return _iad_gaia_joint_log_likelihood(theta, data, iad; sink)
+    end
+
+    if _iad_extended(data)
+        fit = _iad_frame_fit(theta,data)
+        if sink !== nothing
+            sink["chi2"]=Float64(fit.chi2); sink["n"]=n
+            sink["n_marginalized"]=fit.n_flat
+            sink["n_effective"]=fit.neff
+            sink["frame_prior_chi2"]=Float64(fit.prior_chi2)
+            _iad_frame_diagnostics!(sink,theta,data,fit)
+        end
+        return fit.ll
     end
 
     M_pri  = astrom_M_pri(theta)
@@ -1306,6 +1320,9 @@ function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Rea
     χ²_min, log_det_A = solved
     sink === nothing || (sink["chi2"] = Float64(χ²_min); sink["n"] = n;
                          sink["n_marginalized"] = n_q)
+    if sink !== nothing && any(iad.dr4) && any(>(0),iad.hip_id)
+        _iad_frame_diagnostics!(sink,theta,data,_iad_frame_fit(theta,data;residual=r))
+    end
 
     # Marginalized log-likelihood:
     #   −½ χ²_min − Σ log σ_i − ½ log det A − (n − n_q)/2 · log(2π)
