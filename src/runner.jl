@@ -2453,7 +2453,10 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         chains, log_z = res[1], res[2]
         n_ev = length(res) >= 3 ? res[3] : 0
         return (chains = chains, log_evidence = log_z,
-                 acceptance_within = Float64[], acceptance_swap = Float64[],
+                 evidence = get(chains.info,:evidence,nothing),
+                 betas = get(chains.info,:betas,Float64[]),
+                 acceptance_within = Float64[],
+                 acceptance_swap = get(chains.info,:acceptance_swap,Float64[]),
                  n_evals = n_ev)
     elseif name == "pt_hmc"
         # Hamiltonian parallel tempering (fixed-dim, differentiable). Returns
@@ -4257,6 +4260,7 @@ function _augment_evidence!(summary, params, data, chains;
                                 "overlap" => Float64(b.overlap),
                                 "n_proposal" => bridge_n,
                                 "proposal" => String(b.proposal))
+            _ss_bridge_comparison!(ev)
             # mode-Laplace beside the bridge that comes before it: its distance
             # (in `mode_laplace_check`), and a warning past the multimodal gap.
             # The sampler already compared its own bridge with Laplace and
@@ -4295,7 +4299,7 @@ function _postfit_select!(summary, ev, lap::Float64; why_bridge::AbstractString,
     laplace_check || return                           # untemper_transit + photometry
     lz = get(summary, "log_z", NaN)
     lz = lz isa Real ? Float64(lz) : NaN
-    tempered = rep in ("hybrid", "ti_plus", "ss_plus", "ti") && isfinite(lz)
+    tempered = rep in ("ss", "hybrid", "ti_plus", "ss_plus", "ti") && isfinite(lz)
     if tempered && isfinite(lap) && abs(lz - lap) <= tol
         # quotable and corroborated: kept
     elseif isfinite(lap)
@@ -4494,8 +4498,7 @@ function _populate_summary!(summary, result, params, chains)
     # low on a signal-locked posterior while doing so. Recording the spread is
     # what makes a Bayes factor between two runs defensible.
     #
-    # The tempered stack goes in only when its ladder can carry it (the ladder
-    # reaches β = 0 and every adjacent pair swapped at least 5% of the time),
+    # The tempered stack includes the hottest-rung head for positive endpoints,
     # and mode-Laplace is labelled as the approximation it is
     # (`_evidence_summary`, src/sampler_diagnostics.jl). A nested engine's
     # log Z goes in with its error (src/samplers/ns_error.jl).

@@ -312,6 +312,7 @@ const TEST_UNITS = [
     (name = "test_bls_informed_phot.jl", seconds = 4, files = ["test_bls_informed_phot.jl"]),
     (name = "test_transit_init.jl", seconds = 30, files = ["test_transit_init.jl"]),
     (name = "test_evidence_curved.jl", seconds = 4, files = ["test_evidence_curved.jl"]),
+    (name = "test_evidence_head.jl", seconds = 3, files = ["test_evidence_head.jl"]),
     (name = "test_evidence_gaussian.jl", seconds = 0, files = ["test_evidence_gaussian.jl"]),
     (name = "test_evidence_settling.jl", seconds = 20, files = ["test_evidence_settling.jl"]),
     (name = "test_evidence_settling_samplers.jl", seconds = 60, files = ["test_evidence_settling_samplers.jl"]),

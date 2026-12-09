@@ -880,9 +880,9 @@ scores the shifted posterior, including the offset priors. Set
   src/samplers/burnin_trim.jl.
 - `betas::Union{Nothing,Vector{Float64}} = nothing`
 - `swap_min::Real = 0.05` — `log_evidence` is the tempered value (H+), which
-  is quoted only when the ladder reaches β = 0 and every adjacent pair swapped
-  at least this often; otherwise it is `NaN`, with a warning saying why. The
-  default ladder stops at `beta_min`, so a log Z needs `betas` with a 0 rung.
+  includes the hottest-rung head; every adjacent pair should have swapped
+  at least this often. Lower acceptance is flagged in the evidence diagnostics.
+  Positive `beta_min` is supported without another rung.
   The posterior model probabilities (`n_planets`) do not depend on it.
 - `beta_min::Real = 1e-4` — hottest inverse-temperature. The default ladder is
   geometric across `[beta_min, 1]` (`β_i = beta_min^(i/(n_temps-1))`), so adding
@@ -3992,7 +3992,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         @warn "sample_transdim_pt_emcee: no quotable log-evidence for this run: the " *
               "tempered stack is not quotable ($(tq_ok ? "it is not finite" : tq_why)). " *
               "log_evidence is NaN; the posterior model probabilities are unaffected. " *
-              "A log Z needs `betas` with a β = 0 rung." tempered = log_z
+              "Check ladder inputs and run diagnostics." tempered = log_z
         log_z = NaN
     end
 

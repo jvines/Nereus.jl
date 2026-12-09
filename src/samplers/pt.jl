@@ -101,9 +101,9 @@ estimate.
   the evidence accumulates only after them. `nothing` is `max(1, n_rounds ÷ 2)`,
   or, with `resume = true`, the warmup of the run being continued, so extending
   a run does not move its warmup.
-- `swap_min::Real=0.05` : the log-evidence (TI+) is returned only when every
-  adjacent pair of chains swapped at least this often after the warmup (the
-  ladder starts at β = 0); otherwise it is `NaN`, with a warning saying why.
+- `swap_min::Real=0.05` : flag adjacent pairs that swapped less often after
+  warmup. TI+ includes the hottest-rung head; broken inputs give `NaN` with
+  a reason, while overlap and settling warnings remain in the diagnostics.
 - `checkpoint=nothing` : path of a state file. The sampler writes its whole
   state there (every replica's position, model state and cached log-densities,
   every RNG stream, the RWM step sizes and their counters, the likelihood
@@ -924,6 +924,8 @@ would.
         log_ev = NaN
     end
 
+    chains = MCMCChains.setinfo(chains,merge(chains.info,
+        (;evidence=report,betas=copy(betas),acceptance_swap=swap_rate)))
     total_evals = sum(c.count for c in chain_ctrs)
     return chains, log_ev, total_evals
 end

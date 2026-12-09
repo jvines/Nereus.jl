@@ -128,6 +128,12 @@ git history (`git log --first-parent develop`).
   zero-mean 0.25 mas/yr default prior when enabled, and unchanged default-off
   chains. Support cached/local ESA 1997 IAD and a documented fractional
   60% 1997 / 40% 2007 composite. No HGCA/EDR3 calibration is hard-coded.
+- **Tempered evidence with positive beta_min.** SS, SS+, TI, TI+ and hybrid
+  include the missing thermodynamic head using hottest-rung cumulants, with
+  batch-means uncertainty and an explicit monotonicity fallback. Summaries
+  report ordinary SS beside bridge, the head separately and SS minus bridge
+  in Δln Z and combined-error sigma. Sampling and ladders are unchanged.
+
 
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
