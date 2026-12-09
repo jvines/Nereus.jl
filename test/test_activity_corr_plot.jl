@@ -108,6 +108,7 @@ end
         axes = filter(c -> c isa Axis, fig.content)
         @test length(axes) == 4                       # 2 indicators x (RV, residuals)
         @test length(filter(c -> c isa Colorbar, fig.content)) == 1
+        @test endswith(only(c for c in fig.content if c isa Colorbar).label[], " (d)")
         # Pearson r of the first instrument, RV vs BIS, printed top-left
         m = data.rv_inst .== 1
         r = cor(data.indicators["bis"][m], data.rv[m] .- 0.0)

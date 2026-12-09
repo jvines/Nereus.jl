@@ -25,7 +25,7 @@
 # The SB2 time series and binary fold frame the same way, and `robust_ylim`
 # reaches every RV figure from `output.plot_kwargs`.
 
-using Nereus, Test, Random, MCMCChains
+using Nereus, Test, Random, MCMCChains, Statistics
 using CairoMakie: Axis, Legend
 
 # y of every marker a panel draws
@@ -220,47 +220,41 @@ function _curve(ax, label)
     return Float64[q[1] for q in p[1][]], Float64[q[2] for q in p[1][]]
 end
 
-@testset "RV trend: time-series curve is the likelihood model (trend_order = $order)" for order in (1, 2)
-    params, data, chains = _trend_rv_fixture(order)
-    theta = Theta{Float64}(params)
-    Nereus.set_theta_best_lp!(theta, chains, params, collect(1:size(chains, 1)))
-    preds = rv_predictions(theta, data)[1]
-    gam = [rv_gamma(theta, i) for i in data.rv_inst]
+@testset "RV trend: posterior curve and per-draw corrections (order = $order)" for order in (1,2)
+    params,data,chains = _trend_rv_fixture(order)
+    pool = Nereus._top_lp_draw_pool(chains; bf_cutoff=10.0)
+    theta = Nereus._theta_from_chain_row(chains,params,first(pool))
+    preds = rv_predictions(theta,data)[1]
+    gam = [rv_gamma(theta,i) for i in data.rv_inst]
+    at_data = Nereus.compute_rv_model_on_grid(theta,data,data.t_rv; include_trend=true)
+    @test maximum(abs,at_data .- (preds .- gam)) < 1e-9
+    @test maximum(abs,Nereus.rv_trend(theta,data,data.t_rv) .-
+        (at_data .- Nereus.compute_rv_model_on_grid(theta,data,data.t_rv))) < 1e-9
     tmin = minimum(data.t_rv)
-
-    # the curve routine at the data times is the likelihood's mean minus γ
-    at_data = Nereus.compute_rv_model_on_grid(theta, data, data.t_rv; include_trend = true)
-    @test maximum(abs, at_data .- (preds .- gam)) < 1e-9
-    @test maximum(abs, Nereus.rv_trend(theta, data, data.t_rv) .-
-                       (at_data .- Nereus.compute_rv_model_on_grid(theta, data, data.t_rv))) < 1e-9
-
-    fig = plot_rv_timeseries(chains, params, data)
-    ax, ax_r = filter(c -> c isa Axis, fig.content)
-    x, y = _curve(ax, "Keplerian + trend")
-    @test maximum(abs, y .- Nereus.compute_rv_model_on_grid(theta, data, x .+ tmin;
-                                                            include_trend = true)) < 1e-9
-    # the curve follows the data: residuals about it are the noise, not the drift
-    @test sort(_marker_ys(ax_r)) ≈ sort(data.rv .- preds) atol = 1e-9
-
-    figc = Nereus.plot_rv_components(chains, params, data)
-    axc, axc_r = filter(c -> c isa Axis, figc.content)
-    xt, yt = _curve(axc, "trend")
-    @test maximum(abs, yt .- Nereus.rv_trend(theta, data, xt .+ tmin)) < 1e-9
-    xT, yT = _curve(axc, "total")
-    @test maximum(abs, yT .- Nereus.compute_rv_model_on_grid(theta, data, xT .+ tmin;
-                                                             include_trend = true)) < 1e-9
-    @test sort(_marker_ys(axc_r)) ≈ sort(data.rv .- preds) atol = 1e-9
-
-    # the phase-fold takes the trend OUT of the data instead of drawing it
-    figf = plot_rv_phasefold(chains, params, data; planet = 1)
-    axf = first(filter(c -> c isa Axis, figf.content))
-    folded = data.rv .- (preds .- Nereus.compute_rv_model_planet(theta, data, data.t_rv, 1))
-    @test sort(_marker_ys(axf)) ≈ sort(folded) atol = 1e-9
-
-    # every trend coefficient carries its unit in the fitted table
-    ents = Nereus.science_fitted(chains, params)
-    ents isa Tuple && (ents = first(ents))
-    units = Dict(k => v["unit"] for (k, v) in ents)
+    ts = Nereus._rv_timeseries_summary(chains,params,data,pool,
+        collect(range(extrema(data.t_rv)...; length=4000)),[1]; show_activity=false)
+    fig = plot_rv_timeseries(chains,params,data)
+    ax,ax_r = filter(c -> c isa Axis,fig.content)
+    x,y = _curve(ax,"Keplerian + trend")
+    @test y ≈ ts.bands.curve.median atol=1e-9
+    @test sort(_marker_ys(ax_r)) ≈ sort(ts.bands.residuals.median) atol=1e-9
+    figc = Nereus.plot_rv_components(chains,params,data)
+    axc,axc_r = filter(c -> c isa Axis,figc.content)
+    _,yt = _curve(axc,"trend")
+    @test yt ≈ ts.bands.trend.median atol=1e-9
+    _,yT = _curve(axc,"total")
+    @test yT ≈ ts.bands.total.median atol=1e-9
+    @test sort(_marker_ys(axc_r)) ≈ sort(ts.bands.residuals.median) atol=1e-9
+    # The fold removes each draw's own trend, offset and other planets.
+    figf = plot_rv_phasefold(chains,params,data; planet=1)
+    axf = first(filter(c -> c isa Axis,figf.content))
+    ref,fpool = Nereus._fold_reference(chains,params,1)
+    fb = Nereus._fold_band(chains,params,data,ref,1,fpool,
+        Nereus._rv_fold_phase_grid(ref,1); n_draws=Nereus.RV_FOLD_N_DRAWS)
+    @test sort(_marker_ys(axf)) ≈ sort(fb.folded) atol=1e-9
+    ents = Nereus.science_fitted(chains,params)
+    ents isa Tuple && (ents=first(ents))
+    units = Dict(k => v["unit"] for (k,v) in ents)
     @test units["dvdt"] == "m/s/day"
     order >= 2 && @test units["d2vdt2"] == "m/s/day^2"
 end

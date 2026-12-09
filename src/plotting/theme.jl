@@ -79,7 +79,7 @@ function _font_available(name::AbstractString)
         f = Logging.with_logger(Logging.NullLogger()) do
             Makie.to_font(String(name))
         end
-        got = lowercase(String(Makie.FreeTypeAbstraction.family_name(f)))
+        got = lowercase(String(f.family_name))
         want = lowercase(String(name))
         return got == want || startswith(got, want) || startswith(want, got)
     catch
@@ -184,6 +184,16 @@ function cool_pastel(n::Integer; strength::Real = 0.45, reverse::Bool = false)
                 Makie.RGBAf(c.r + (1 - c.r) * s, c.g + (1 - c.g) * s,
                             c.b + (1 - c.b) * s, c.alpha)
             end for x in xs]
+end
+
+# A time-coloured series has no single representative hue. Show up to three
+# actual observations in its legend, using the plot's colormap and range.
+function _time_legend_style(times)
+    values = sort(unique(times))
+    rows = unique(round.(Int, range(1, length(values); length = min(3, length(values)))))
+    colors = values[rows]
+    xs = length(colors) == 1 ? [0.5] : range(0, 1; length = length(colors))
+    return (; color = colors, points = [Point2f(x, 0.5) for x in xs])
 end
 
 """Marker for instrument index (cycles through INST_MARKERS)."""

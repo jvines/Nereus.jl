@@ -4,11 +4,11 @@
     plot_pm_timeseries(chains, params, data;
                         output=nothing, fmt=:png, figsize=FIG_PM)
 
-Transit photometry over time with best-fit transit model and
+Transit photometry over time with pointwise posterior-median transit model and
 data-minus-model residuals. Per-instrument panels.
 
-The model is the median-θ transit evaluated on a fine time grid
-(overlay) and at each cadence (for residuals). Y-axes are scaled
+The model is the pointwise median of the posterior draws evaluated at
+each cadence, with the same predictions used for residuals. Y-axes are scaled
 to the actual data range, not auto-scaled, so transits don't get
 swallowed by white space.
 """
@@ -36,10 +36,7 @@ function plot_pm_timeseries(chains, params, data;
             active_idx = 1:_n_flat_draws(chains)
             theta_med = Theta{Float64}(params)
         end
-        # Max-lp draw of the winning model, with its active set -- NOT
-        # per-parameter medians, whose (rho_s, b, rr, Tc) is off the posterior
-        # ridge (see `set_theta_best_lp!` and the phase-fold below).
-        set_theta_best_lp!(theta_med, chains, params, collect(active_idx))
+        theta_med = _theta_median(chains, params; active_idx=collect(active_idx))
 
         inst_names = params.config.instruments.pm_names
 
@@ -53,10 +50,11 @@ function plot_pm_timeseries(chains, params, data;
 
             # Real transit model at every cadence (for residuals), integrated
             # over each cadence's exposure as in the likelihood
-            model_at_data = compute_transit_model_on_grid(theta_med, data,
-                                                           t_i, ins_idx;
-                                                           exposure = _cadence_exposures(data, mask))
-            res_ppm = (flux_i .- model_at_data) .* 1e6
+            ps = _transit_posterior(chains, params, data, t_i, ins_idx;
+                    pool=collect(active_idx), exposure=_cadence_exposures(data, mask),
+                    n_draws=min(2000,length(active_idx)), data_mask=mask)
+            model_at_data = ps.bands.curve.median
+            res_ppm = ps.bands.residuals.median .* 1e6
 
             fig = Figure(; size = figsize)
             ga  = fig[1, 1] = GridLayout()
@@ -119,7 +117,7 @@ end
                        n_bins=nothing,
                        phase_window=(-0.025, 0.025))
 
-Transit data phase-folded on one planet's period, with median-θ
+Transit data phase-folded on one planet's period, with a pointwise posterior-median
 transit model overlaid and data-minus-model residuals. The other planets'
 transits are subtracted from the folded data, and every model is integrated
 over the cadences' exposure times as in the likelihood.
@@ -178,12 +176,8 @@ function plot_pm_phasefold(chains, params, data;
             isempty(cut) || (active_idx = cut)
         end
 
-        # Reference theta = the MAX-LP sample among the active draws, NOT
-        # per-parameter marginal medians: the θ-median's jointly-inconsistent
-        # (rho_s, b, rr, Tc) lies off the posterior ridge and its transit can
-        # fall entirely OUTSIDE the (correct, predictive) CI bands — measured
-        # on the WASP-47 trans-dim folds. Median is the no-:lp fallback.
-        set_theta_best_lp!(theta_med, chains, params, collect(active_idx))
+        # Parameter medians define phase coordinates only.
+        theta_med = _theta_median(chains, params; active_idx=collect(active_idx))
         # Is this SLOT live in the winning model? Not `planet ≤ modal_np`:
         # after a death mid-list the live slots are not 1:modal_np.
         if theta_med.td !== nothing && !(planet in planet_indices(theta_med))
@@ -193,13 +187,26 @@ function plot_pm_phasefold(chains, params, data;
         end
 
         P  = planet_P(theta_med, planet)
-        ta = planet_time_anchor(theta_med, planet)
-        parametrization = params.config.parametrization
-        t0 = parametrization.time === :Tc   ? ta :
-             parametrization.time === :phic ? phic_to_tc(ta, P, parametrization.t_ref_c) :
-             parametrization.time === :Tp   ? ta : data.t_ref
+        t0 = _planet_Tc(theta_med, data, planet)
 
         phases = phase_fold(data.t_phot, P, t0)
+
+        # Resolve the periastron cores of the same seeded draws used by the
+        # transit band, including PM_ONLY planets without an RV amplitude.
+        grid_elements = NTuple{6,Float64}[]
+        tdc, cols = _td_cols(chains, params), _chain_cols(chains, params)
+        for idx in _fold_draws(active_idx, 2000, MersenneTwister(1))
+            draw = _theta_from_chain_row(chains, params, idx; tdc, cols)
+            pd = planet_P(draw, planet)
+            ed, wd = planet_e_w(draw, planet)
+            isfinite(pd) && pd > 0 && isfinite(ed) && 0 <= ed < 1 && isfinite(wd) || continue
+            push!(grid_elements, (0.0, pd, ed, wd, 0.0, 0.0))
+        end
+        er, wr = planet_e_w(theta_med, planet)
+        push!(grid_elements, (0.0, P, er, wr, 0.0, 0.0))
+        tp_ref = _fold_periastron(theta_med, data, planet, t0)
+        ph_grid = _fold_refined_grid(collect(range(phase_window...; length=2000)),
+                                     P, (tp_ref-t0)/P, grid_elements)
 
         inst_names = params.config.instruments.pm_names
 
@@ -212,8 +219,17 @@ function plot_pm_phasefold(chains, params, data;
             err_i  = data.flux_err[mask]
             t_i    = data.t_phot[mask]
 
-            flux_i, model_at_data = _pm_fold_data(theta_med, data, mask, ins_idx, planet)
-            res_ppm = (flux_i .- model_at_data) .* 1e6
+            ph_fine = ph_grid
+            t_fine = t0 .+ ph_fine .* P
+            ps = _transit_posterior(chains, params, data, t_fine, ins_idx;
+                    planet, trend=false, exposure=_instrument_exposure(data, mask),
+                    pool=collect(active_idx), fold_phase=ph_fine,
+                    fold_reference=theta_med, fold_t0=t0,
+                    n_draws=min(2000, length(active_idx)), data_mask=mask)
+            ci = ps.bands.curve
+            flux_i = ps.bands.folded.median
+            model_at_data = ps.bands.signal.median
+            res_ppm = ps.bands.residuals.median .* 1e6
 
             fig = Figure(; size = figsize)
             ga  = fig[1, 1] = GridLayout()
@@ -238,23 +254,6 @@ function plot_pm_phasefold(chains, params, data;
             ph_lo, ph_hi = phase_window
             xlims!(ax,   ph_lo, ph_hi)
             xlims!(ax_r, ph_lo, ph_hi)
-
-            # CI bands on a fine phase grid using active samples only
-            ph_fine = collect(range(ph_lo, ph_hi; length=2000))
-            t_fine = t0 .+ ph_fine .* P
-            # The band samples the credible pool (`pool`), not
-            # compute_transit_ci_bands' own lp cut. Passed as indices: copied out
-            # as a sub-chain it cost every column at 85% of the draws, once per
-            # instrument.
-            # The curve is drawn over binned cadences: integrate it over the
-            # instrument's exposure, or long-cadence ingress looks too sharp.
-            ci = compute_transit_ci_bands(chains, params, data, t_fine,
-                                             ins_idx; planet=planet, trend=false,
-                                             exposure=_instrument_exposure(data, mask),
-                                             pool=active_idx,
-                                             fold_phase=ph_fine,
-                                             n_draws=min(2000,
-                                                       length(active_idx)))
 
             # Binned overlay — robust occupancy-scaled median bins over the
             # window by default (`bin_phasefold` picks the bin count from the
@@ -295,12 +294,7 @@ function plot_pm_phasefold(chains, params, data;
             band!(ax, ph_fine, ci.lo1, ci.hi1;
                    color=(NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
 
-            # Model line = the bands' own 50% quantile (pointwise median of
-            # the per-draw PHASE-ALIGNED curves) — inside the bands by
-            # construction and smooth for aligned transits. A single max-lp
-            # draw can be atypical in duration/depth (mild overfit of deep
-            # scatter on shallow transits) and poke outside its own bands;
-            # best-lp remains the residual-panel reference below.
+            # The curve and cadence corrections summarize the same draws.
             lines!(ax, ph_fine, ci.median;
                     color=NEREUS_COLORS.model, linewidth=MODEL_LW)
 

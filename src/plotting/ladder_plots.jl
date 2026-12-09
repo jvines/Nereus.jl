@@ -72,9 +72,13 @@ function plot_ladder_rates(result;
         cols  = cool_pastel(n_temps)
         steps = 1:n_steps
         fig = Figure(; size = figsize)
-        ax_T = Axis(fig[1, 1]; ylabel = "T", xscale = log10, yscale = log10)
-        ax_s = Axis(fig[2, 1]; ylabel = rich("T", subscript("swap")), xscale = log10)
-        ax_d = Axis(fig[3, 1]; ylabel = "SMD", xlabel = "Step", xscale = log10)
+        ax_T = Axis(fig[1, 1]; ylabel = "T", xscale = log10, yscale = log10,
+                    xticks = _log_ticks, yticks = _log_ticks,
+                    xminorticks = _LogMinorTicks(), yminorticks = _LogMinorTicks())
+        ax_s = Axis(fig[2, 1]; ylabel = rich("T", subscript("swap")), xscale = log10,
+                    xticks = _log_ticks, xminorticks = _LogMinorTicks())
+        ax_d = Axis(fig[3, 1]; ylabel = "SMD", xlabel = "Step", xscale = log10,
+                    xticks = _log_ticks, xminorticks = _LogMinorTicks())
         linkxaxes!(ax_T, ax_s, ax_d)
         hidexdecorations!(ax_T; ticks = false, minorticks = false)
         hidexdecorations!(ax_s; ticks = false, minorticks = false)
@@ -92,6 +96,9 @@ function plot_ladder_rates(result;
                    color = (cols[t], 0.85), linewidth = 1.5)
         end
         xlims!(ax_d, 1, n_steps)
+        Colorbar(fig[1:3, 2]; colormap = cgrad(cols; categorical = true),
+                 limits = (0.5, n_temps + 0.5), ticks = collect(1:n_temps),
+                 label = "Ladder rung (cold → hot)")
 
         if output !== nothing
             mkpath(joinpath(output, "betas"))
@@ -134,7 +141,7 @@ end
                      figsize=(900, 700))
 
 The thermodynamic-integration integrand of a tempered run: `⟨log L⟩` at each
-rung against its `β`, one point per rung coloured cold to hot. The area
+rung against its `β`, one pastel point per rung. The area
 between the curve and zero, shaded, is `log Z` by thermodynamic integration.
 
 A horizontal bar through a point spans the `β` that rung held after burn-in;
@@ -166,7 +173,7 @@ function plot_beta_ladder(result;
     length(keep) >= 2 || return Figure()
 
     with_theme(nereus_theme()) do
-        cols = cool_pastel(n_temps)
+        color = only(cool_pastel(1))
         fig = Figure(; size = figsize)
         ax = Axis(fig[1, 1]; xlabel = "β", xticks = 0:0.2:1,
                   ylabel = rich("E[log ", rich("L"; font = :italic), "]",
@@ -180,16 +187,15 @@ function plot_beta_ladder(result;
         # The β each rung held while the integrand was being accumulated.
         post = (L.n_burnin + 1):n_steps
         if !isempty(post)
-            seg = Point2f[]; segcol = eltype(cols)[]
+            seg = Point2f[]
             for t in keep
                 lo, hi = extrema(view(L.betas, post, t))
                 hi > lo || continue
                 push!(seg, Point2f(lo, L.mean_logL[t]), Point2f(hi, L.mean_logL[t]))
-                push!(segcol, cols[t], cols[t])
             end
-            isempty(seg) || linesegments!(ax, seg; color = segcol, linewidth = 3)
+            isempty(seg) || linesegments!(ax, seg; color = color, linewidth = 3)
         end
-        scatter!(ax, β[keep], L.mean_logL[keep]; color = cols[keep],
+        scatter!(ax, β[keep], L.mean_logL[keep]; color = color,
                  markersize = 16, strokewidth = 1.0, strokecolor = :black)
 
         span = max(maximum(y) - minimum(y), 1e-9)

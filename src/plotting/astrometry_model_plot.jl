@@ -80,9 +80,10 @@ both of them, and every panel of each, picture one and the same fit.
 catalogue marginalisation has parameters, companion `planet_idx` carries no
 astrometric orbit, or a trans-dim chain never has it active.
 
-The draw is the maximum-log-posterior one among those in which the companion
-exists (`_planet_draw`), the O−C are the likelihood's (`_epoch_astrometry_oc`),
-with every other active companion already removed from the data.
+The sky curve is the medoid orbit of the retained draws; O−C remains their
+pointwise median. Each
+draw removes its own catalogue solution and every other active companion
+through `_epoch_astrometry_oc` before these summaries are formed.
 """
 function _astrometry_model_scene(chains, params, data, planet_idx::Int;
                                  bf_cutoff::Real = 5.0,
@@ -97,52 +98,69 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     _has_astrom_orbit(params, planet_idx) || return nothing
     drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
     drawn === nothing && return nothing
-    theta = first(drawn)
+    theta, pool = drawn
     fit = _epoch_astrometry_oc(theta, data, planet_idx)
     fit === nothing && return nothing
-    (; orb, M_sec, oc, σ) = fit
-
-    np = _iad_normal_points(iad, oc, normal_point_gap; psi_tol = psi_tol, σ = σ, theta)
-    mod_np = [star_reflex_offset(orb, t, M_sec) for t in np.t]
-    xm = Float64[p[1] for p in mod_np]
-    ym = Float64[p[2] for p in mod_np]
-    xn = xm .+ np.e .* np.ux
-    yn = ym .+ np.e .* np.uy
-
-    # The orbit, traced uniformly in eccentric anomaly so periastron is on it.
+    (; orb, M_sec) = fit
     P_d = _orbit_period_days(theta, planet_idx)
-    tp  = PlanetOrbits.periastron(orb)
-    e_orb = PlanetOrbits.eccentricity(orb)
-    trk = [star_reflex_offset(orb, tp + P_d / 2π * (E - e_orb * sin(E)), M_sec)
-           for E in range(0, 2π; length = n_track)]
-    x_t = Float64[p[1] for p in trk]
-    y_t = Float64[p[2] for p in trk]
-    peri = star_reflex_offset(orb, tp, M_sec)
-
-    # Sense of motion: a short step a tenth of a period past periastron.
-    p1 = star_reflex_offset(orb, tp + 0.1 * P_d, M_sec)
-    p2 = star_reflex_offset(orb, tp + 0.1 * P_d + P_d / 200, M_sec)
-
-    # The zoom is on the mission that resolves the orbit best: the one whose
-    # binned abscissae have the smallest errors. One mission needs no zoom.
+    tp = PlanetOrbits.periastron(orb)
+    track_t = _sky_track_times(orb,P_d,n_track)
+    mark_t = [tp, tp + 0.1P_d, tp + 0.1P_d + P_d/200]
+    # Fix grouping, scan directions and evaluation times before looking at
+    # draw-dependent nuisance solutions. All quantities are reduced together.
+    grouping = _iad_normal_points(iad, zeros(n_iad(iad)), normal_point_gap; psi_tol)
+    relative = _am_relative_scene(orb,M_sec,data,planet_idx,tp,P_d)
+    idx = _fold_draws(pool,1000,MersenneTwister(1))
+    ps = _posterior_summary(chains,params,idx) do draw
+        f = _epoch_astrometry_oc(draw,data,planet_idx)
+        f === nothing && return nothing
+        xy = [star_reflex_offset(f.orb,t,f.M_sec) for t in vcat(track_t,mark_t)]
+        bin = _iad_normal_points(iad,f.oc,normal_point_gap; psi_tol,σ=f.σ,theta=draw)
+        pts = [star_reflex_offset(f.orb,t,f.M_sec) for t in grouping.t]
+        xm,ym = first.(pts),last.(pts)
+        row = (; x=first.(xy), y=last.(xy), oc=f.oc, sigma=f.σ, chi2=f.chi2,
+                 bin_e=bin.e, bin_sigma=bin.σ, xm,ym,
+                 xn=xm .+ bin.e .* grouping.ux, yn=ym .+ bin.e .* grouping.uy)
+        if relative !== nothing
+            r = _am_relative_scene(f.orb,f.M_sec,data,planet_idx,tp,P_d)
+            row = merge(row,(; rel_xm=r.xm,rel_ym=r.ym,rel_xn=r.xn,rel_yn=r.yn,
+                               rel_σx=r.σx,rel_σy=r.σy,rel_factor=[r.factor]))
+        end
+        return row
+    end
+    oc,σ = ps.bands.oc.median,ps.bands.sigma.median
+    np = merge(grouping,(; e=ps.bands.bin_e.median,σ=ps.bands.bin_sigma.median))
+    xm,ym = ps.bands.xm.median,ps.bands.ym.median
+    xn,yn = ps.bands.xn.median,ps.bands.yn.median
+    medoid = _sky_medoid(chains,params,data,ps,planet_idx,track_t; reflex=true)
+    track_t = _sky_track_times(medoid.orb,planet_P(medoid.theta,planet_idx),n_track)
+    xy = [star_reflex_offset(medoid.orb,t,medoid.M_sec) for t in track_t]
+    x_t,y_t = first.(xy),last.(xy)
+    med_tp,med_P = PlanetOrbits.periastron(medoid.orb),planet_P(medoid.theta,planet_idx)
+    peri,p1,p2 = [star_reflex_offset(medoid.orb,t,medoid.M_sec)
+                  for t in (med_tp,med_tp+0.1med_P,med_tp+0.1med_P+med_P/200)]
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
     zoom = n_inst >= 2 ? argmin(med_σ) : 0
-
-    relative = _am_relative_scene(orb, M_sec, data, planet_idx, tp, P_d)
+    if relative !== nothing
+        relative = merge(relative,(; (k => ps.bands[Symbol("rel_",k)].median
+                                      for k in (:xm,:ym,:xn,:yn,:σx,:σy))...),
+                         (; factor=only(ps.bands.rel_factor.median)))
+    end
     # Named relative series and absolute missions share a single palette;
     # independently sampling both palettes would repeat the magenta endpoint.
     # Keep the historical absolute colours for unnamed/no relative data.
     n_relative = relative !== nothing && any(g -> !isempty(g.key), relative.groups) ?
                  length(unique(data.relastrom.instrument)) : 0
     cols = cool_pastel(n_inst + n_relative)[1:n_inst]
-    return (; iad, oc, σ, chi2 = fit.chi2, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
+    return (; iad, oc, σ, chi2 = ps.bands.chi2.median, draw_idx=ps.draw_idx,
+              band_x=ps.bands.x, band_y=ps.bands.y, track_t, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
               cols, relative)
 end
 
 """
 The companion-relative measurements of companion `planet_idx`, scaled onto the
-host's photocentre orbit, or `nothing` without any. The factor is the best-fit
+host's photocentre orbit, or `nothing` without any. The factor is each
 draw's photocentre semi-major axis over the relative one with the sign flipped
 (the host moves opposite to the companion): `-(B - β)`, `B = M2/(M1+M2)`, the
 one `star_reflex_offset` applies with the effective `M_sec`. It is read off the
@@ -274,9 +292,7 @@ function _am_sky_axis(pos; kw...)
     return ax
 end
 
-_am_legend!(pos, ax; kw...) =
-    Legend(pos, ax; framevisible = false, labelsize = 16, orientation = :horizontal,
-           tellheight = true, tellwidth = false, kw...)
+_am_legend!(ax; kw...) = _inside_legend!(ax; labelsize = 13, kw...)
 
 """
 Draw a sky panel into `ax`: the orbit, and for each instrument in `insts` its
@@ -339,7 +355,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         end
     end
     lines!(ax, S.x_t, S.y_t; color = NEREUS_COLORS.model, linewidth = 2,
-           label = "Best fit")
+           label = "Medoid draw")
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
@@ -506,14 +522,14 @@ function plot_astrometry_model(chains, params, data;
                 ax = _am_sky_axis(fig[1, 1])
                 _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                               linewidth = wide_lw)
-                _am_legend!(fig[2, 1], ax; nbanks = 2)
+                _am_legend!(ax; nbanks = 2)
                 save_fig(fig, "_sky")
             end
             if S.zoom != 0
                 fig = Figure(; size = (1000, 1100))
                 ax = _am_sky_axis(fig[1, 1])
                 _am_draw_sky!(ax, S, [S.zoom]; frame = frame_zoom)
-                _am_legend!(fig[2, 1], ax; nbanks = 2)
+                _am_legend!(ax; nbanks = 2)
                 save_fig(fig, "_sky_" * _mission_slug(S.names[S.zoom]))
             end
             for m in insts
@@ -528,18 +544,18 @@ function plot_astrometry_model(chains, params, data;
         tag(extra = "") = "(" * string(popfirst!(letters)) * ")" *
                           (isempty(extra) ? "" : " " * extra)
         fig = Figure(; size = something(figsize, S.zoom == 0 ? (1000, 1350) : (1650, 1080)))
-        # Row 1 is the legend, row 2 the panels.
-        ax_a = _am_sky_axis(fig[2, 1])
+        # The legend shares the sky panel; all layout rows contain data.
+        ax_a = _am_sky_axis(fig[1, 1])
         _am_draw_sky!(ax_a, S, insts; frame = frame_all, box = frame_zoom,
                       tag = tag(), linewidth = wide_lw)
         if S.zoom == 0
             # One mission: its O−C under the orbit.
-            _am_draw_oc!(oc_axis(fig[3, 1]), S, 1; tag = tag(S.names[1]))
-            rowsize!(fig.layout, 3, Makie.Relative(0.24))
-            _am_legend!(fig[1, 1], ax_a)
+            _am_draw_oc!(oc_axis(fig[2, 1]), S, 1; tag = tag(S.names[1]))
+            rowsize!(fig.layout, 2, Makie.Relative(0.24))
+            _am_legend!(ax_a)
         else
             # Left: the wide view, square. Right: the zoom over the O−C panels.
-            gr = fig[2, 2] = GridLayout()
+            gr = fig[1, 2] = GridLayout()
             ax_b = _am_sky_axis(gr[1, 1]; yaxisposition = :right)
             _am_draw_sky!(ax_b, S, [S.zoom]; frame = frame_zoom,
                           tag = tag(S.names[S.zoom]))
@@ -548,8 +564,8 @@ function plot_astrometry_model(chains, params, data;
                 _am_draw_oc!(oc_axis(gr[1 + i, 1]; yaxisposition = :right), S, m;
                              tag = tag(S.names[m]))
             end
-            colsize!(fig.layout, 1, Makie.Aspect(2, 1.0))
-            _am_legend!(fig[1, 1:2], ax_a)
+            colsize!(fig.layout, 1, Makie.Aspect(1, 1.0))
+            _am_legend!(ax_a)
         end
         save_fig(fig, "")
         fig
@@ -572,7 +588,7 @@ Companion `planet_idx` of an RV + epoch-astrometry fit in one figure.
 
   Top: the RV phase fold of [`plot_rv_phasefold`](@ref), drawn by it -- other
        signals subtracted, the 1/2/3σ bands of `n_draws` posterior draws and
-       the max-lp model, residuals below. `color_by = :instrument` (default) gives every
+       the posterior median model, residuals below. `color_by = :instrument` (default) gives every
        instrument its pastel `cool` colour and a legend entry; `color_by = :bjd`
        colours the points by BJD on the `cool` colormap, with a colorbar.
 
@@ -635,7 +651,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         ax = _am_sky_axis(fig[2, 1])
         _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                       linewidth = _am_wide_linewidth(S))
-        leg = _am_legend!(fig[3, 1], ax; nbanks = 2)
+        _am_legend!(ax; nbanks = 2)
         rowsize!(fig.layout, 1, Makie.Relative(0.40))
         save_fig(fig, "")
         if S.zoom != 0 && base !== nothing
@@ -648,7 +664,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                               bin, gaia_rv_alpha, _into = (fz, fz[1, 1]))
             axz = _am_sky_axis(fz[2, 1])
             _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
-            _am_legend!(fz[3, 1], axz; nbanks = 2)
+            _am_legend!(axz; nbanks = 2)
             rowsize!(fz.layout, 1, Makie.Relative(0.40))
             save_fig(fz, "_" * _mission_slug(S.names[S.zoom]))
         end
@@ -682,8 +698,8 @@ agreement across the scan is not evidence. This is a picture of the fit, not
 2-D astrometry.
 
 This is the same scene [`plot_astrometry_model`](@ref) draws, drawn by the
-same routines -- its sky panel IS that figure's panel (a): the same maximum-
-log-posterior draw, the same binning (`normal_point_gap`, `psi_tol`), the same
+same routines -- its sky panel IS that figure's panel (a): the same medoid-draw
+orbit, the same binning (`normal_point_gap`, `psi_tol`), the same
 line and marker for an abscissa, the same mission colours, the same frame
 (`orbit_frame` orbit extents; a mission that does not resolve the orbit runs
 off the edge). The two differ only in what the O−C is plotted against: epoch
@@ -733,21 +749,21 @@ function plot_epoch_astrometry_orbit(chains, params, data;
         # Room on the right for the last phase tick label, which sits on the edge.
         fig = Figure(; size = something(figsize, (1000, 1130 + strip_h * S.n_inst)),
                      figure_padding = (10, 30, 10, 10))
-        # Row 1 is the legend, row 2 the sky panel, then one strip per mission.
-        ax = _am_sky_axis(fig[2, 1])
+        # The sky panel contains its legend, followed by one strip per mission.
+        ax = _am_sky_axis(fig[1, 1])
         _am_draw_sky!(ax, S, insts; frame = _am_wide_frame(S, orbit_frame),
                       linewidth = _am_wide_linewidth(S))
         for (i, m) in enumerate(insts)
             last = i == length(insts)
-            ax_r = Axis(fig[2 + i, 1]; xlabel = "Orbital phase", ylabel = _am_oc_label("mas"),
+            ax_r = Axis(fig[1 + i, 1]; xlabel = "Orbital phase", ylabel = _am_oc_label("mas"),
                         xlabelvisible = last, xticklabelsvisible = last)
             _am_draw_oc!(ax_r, S, m; x = :phase, tag = S.names[m])
-            rowsize!(fig.layout, 2 + i, strip_h - (last ? 0 : 50))
+            rowsize!(fig.layout, 1 + i, strip_h - (last ? 0 : 50))
         end
-        _am_legend!(fig[1, 1], ax)
+        _am_legend!(ax)
         # The sky frame is square: give it a square cell, and let the figure
         # take the height that leaves, rather than float the panel in slack.
-        rowsize!(fig.layout, 2, Makie.Aspect(1, 1.0))
+        rowsize!(fig.layout, 1, Makie.Aspect(1, 1.0))
         figsize === nothing && resize_to_layout!(fig)
 
         if output !== nothing

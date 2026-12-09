@@ -121,16 +121,9 @@ end
 """
     _theta_best_lp(chains, params; active_idx=nothing) -> Theta
 
-Theta at the MAXIMUM-log-posterior sample (within `active_idx` when
-given), with that draw's trans-dim active set. This is the EMPEROR best-fit
-convention and the right CENTRAL CURVE for overlays and residuals: it is a
-real, smooth model on the posterior ridge. The per-parameter
-marginal-median theta is NOT (circular Ω/Mo and the sesinw/secosw mapping
-put it off-ridge — its curve sat ~90 mas off the HD 159062 fan, and on
-Gaia-4 the IAD χ²/N is 1.65 there against 1.38 at max lp), and a
-pointwise predictive median is an order statistic that kinks wherever the
-draw curves cross. Falls back to `_theta_median` when the chain carries no
-finite `:lp`.
+Theta at the maximum-log-posterior draw, for diagnostics explicitly
+requiring a single model. Credible-band plots use pointwise draw summaries.
+Falls back to `_theta_median` without a finite `:lp`.
 """
 function _theta_best_lp(chains, params; active_idx = nothing)
     best = _best_lp_row(chains, active_idx)
@@ -153,7 +146,7 @@ _has_astrom_orbit(params, k::Int) =
 
 The draw a per-companion figure pictures, and the pool its posterior fan
 samples: the draws in which companion `planet_idx` EXISTS, cut to the
-best-fit cluster (`_top_lp_draw_pool`), and the max-lp one of them with its
+best-fit cluster (`_top_lp_draw_pool`), and median parameters with their modal
 active set attached. `nothing` when a trans-dim chain never has the
 companion active -- the figure has nothing to show.
 
@@ -167,7 +160,7 @@ function _planet_draw(chains, params, planet_idx::Int; bf_cutoff::Real)
     isempty(present) && return nothing
     pool = _sorted_intersect(present, _top_lp_draw_pool(chains; bf_cutoff = bf_cutoff))
     isempty(pool) && (pool = present)
-    return _theta_best_lp(chains, params; active_idx = pool), pool
+    return _theta_median(chains, params; active_idx = pool), pool
 end
 
 """
@@ -325,17 +318,83 @@ _check_orbit_frame(orbit_frame) = orbit_frame >= 1 || throw(ArgumentError(
 # 1. Sky-plane orbit overlay
 # =====================================================================
 
+# Common physical epochs for the posterior sky coordinates and projected data.
+function _sky_posterior(chains, params, data, idx, planet, times; reflex=false)
+    _posterior_summary(chains, params, idx) do theta
+        orb, Ms = _planet_orbit(theta,planet,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        xy = [_sky_offset(orb,t,reflex ? Ms : nothing) for t in times]
+        return (; x=first.(xy), y=last.(xy))
+    end
+end
+
+# Select one physical orbit from exactly the panel's retained draws. Minimizing
+# squared distance is equivalent to minimizing RMS distance on this common grid;
+# observation and marker epochs outside the track do not enter the score.
+function _sky_medoid(chains, params, data, ps, planet, times; reflex=false)
+    tdc,cols = _td_cols(chains,params),_chain_cols(chains,params)
+    best,score = nothing,Inf
+    for i in ps.draw_idx
+        theta = _theta_from_chain_row(chains,params,i; tdc,cols)
+        orb,Ms = _planet_orbit(theta,planet,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        distance = 0.0
+        for (j,t) in enumerate(times)
+            x,y = _sky_offset(orb,t,reflex ? Ms : nothing)
+            distance += abs2(x-ps.bands.x.median[j])+abs2(y-ps.bands.y.median[j])
+        end
+        if distance < score
+            best = (; theta,orb,M_sec=Ms,draw_idx=i)
+            score = distance
+        end
+    end
+    return best
+end
+
+# Trace a complete ellipse with smooth sampling even near a high-e periastron.
+function _sky_track_times(orb, P, n)
+    tp,e = PlanetOrbits.periastron(orb),PlanetOrbits.eccentricity(orb)
+    return [tp+P/2π*(E-e*sin(E)) for E in range(0,2π; length=n)]
+end
+
+# Unwrap each draw continuously on the same time grid and choose its angular
+# branch once. This prevents a 359/1-degree family from acquiring a 180-degree median.
+function _relastrom_posterior(chains,params,data,idx,planet,times)
+    tdc,cols = _td_cols(chains,params),_chain_cols(chains,params)
+    starts,valid = Float64[],Int[]
+    for i in idx
+        theta = _theta_from_chain_row(chains,params,i; tdc,cols)
+        first_pa = _posterior_value(theta) do draw
+            orb,_ = _planet_orbit(draw,planet,astrom_M_pri(draw),astrom_plx(draw),data.t_ref)
+            return (; angle=[last(_sep_pa_from_offset(relastrom_offset(orb,minimum(times))...))])
+        end
+        first_pa === nothing && continue
+        push!(starts,only(first_pa.angle)); push!(valid,i)
+    end
+    anchor = mod(rad2deg(atan(sum(sind,starts),sum(cosd,starts))),360)
+    order = sortperm(times)
+    _posterior_summary(chains,params,valid) do theta
+        orb, _ = _planet_orbit(theta,planet,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        sd = [_sep_pa_from_offset(relastrom_offset(orb,t)...) for t in times]
+        pa = last.(sd)
+        prev = anchor
+        for j in order
+            pa[j] = prev + mod(pa[j]-prev+180,360)-180
+            prev = pa[j]
+        end
+        return (; sep=first.(sd), pa)
+    end
+end
+
 """
     plot_orbit_skyplane(chains, params, data;
                         n_draws=100, planet_idx=1,
                         output=nothing, fmt=:png, figsize=(900, 900))
 
 Sky-plane (ΔRA·cos δ, Δδ) overlay of the relative-astrometry data with
-the best-fit (max-lp) orbit + a faint fan of `n_draws` posterior-sampled
+the medoid-draw orbit + a faint fan of `n_draws` posterior-sampled
 orbits.
 
 The host star sits at the origin (star glyph, which no other element of the
-figure uses); periastron of the best-fit orbit is a red diamond. The x-axis is
+figure uses); the medoid draw's periastron is a red diamond. The x-axis is
 reversed so RA increases to the LEFT (north up, east left convention).
 
 A companion with no relAST rows has no measured relative orbit: the figure then
@@ -369,7 +428,7 @@ function plot_orbit_skyplane(chains, params, data;
                    aspect = DataAspect())
         _flip_xaxis!(ax)
 
-        # The best-fit draw and the fan pool: draws in which this companion
+        # The reference and the fan pool: draws in which this companion
         # exists, in the EMPEROR best-fit cluster (see `_planet_draw`). A
         # trans-dim slot that is never active has no orbit to draw.
         drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
@@ -378,12 +437,13 @@ function plot_orbit_skyplane(chains, params, data;
         tdc = _td_cols(chains, params)
         cols = _chain_cols(chains, params)   # ONCE, not once per draw
 
-        n_samples = length(active_idx)
+        times = collect(range(data.t_ref, data.t_ref + planet_P(theta_best,planet_idx); length=600))
+        idx = _fold_draws(active_idx, n_draws > 0 ? n_draws : 1000, MersenneTwister(1))
+        ps = _sky_posterior(chains,params,data,idx,planet_idx,vcat(times,data.t_rv); reflex)
 
         # ---- 1. Posterior fan -------------------------------------
-        ndraw = min(n_draws, n_samples)
-        if ndraw > 0
-            draw_idx = active_idx[rand(1:n_samples, ndraw)]
+        if n_draws > 0
+            draw_idx = ps.draw_idx
             for i in draw_idx
                 theta = _theta_from_chain_row(chains, params, i; tdc = tdc, cols = cols)
                 P = _orbit_period_days(theta, planet_idx)
@@ -393,9 +453,8 @@ function plot_orbit_skyplane(chains, params, data;
                 try
                     orb, Ms = Nereus._planet_orbit(theta, planet_idx,
                                                     M_pri, plx, data.t_ref)
-                    Δra, Δdec, _ = _trace_orbit(orb, data.t_ref, P;
-                                                  n_pts = 250,
-                                                  M_sec = reflex ? Ms : nothing)
+                    xy = [_sky_offset(orb,t,reflex ? Ms : nothing) for t in times]
+                    Δra, Δdec = first.(xy), last.(xy)
                     lines!(ax, Δra, Δdec;
                             color = (NEREUS_COLORS.ci, 0.15),
                             linewidth = 0.8)
@@ -405,84 +464,36 @@ function plot_orbit_skyplane(chains, params, data;
             end
         end
 
-        # ---- 2. Best-fit orbit (max-lp draw; EMPEROR convention) ----
-        theta_med = theta_best
-        P_med = _orbit_period_days(theta_med, planet_idx)
-        periastron_pos = nothing  # set after orbit trace; drawn last
-        orbit_xspan = 0.0; orbit_yspan = 0.0   # sky extent → drives figure aspect
-        if isfinite(P_med) && P_med > 0
-            M_pri_med = astrom_M_pri(theta_med)
-            plx_med   = astrom_plx(theta_med)
-            try
-                orb_med, Ms_med = Nereus._planet_orbit(theta_med, planet_idx,
-                                                    M_pri_med, plx_med,
-                                                    data.t_ref)
-                Ms_sky = reflex ? Ms_med : nothing
-                Δra_m, Δdec_m, ts_m = _trace_orbit(orb_med, data.t_ref,
-                                                     P_med; n_pts = 600,
-                                                     M_sec = Ms_sky)
-                orbit_xspan = maximum(Δra_m) - minimum(Δra_m)
-                orbit_yspan = maximum(Δdec_m) - minimum(Δdec_m)
-                lines!(ax, Δra_m, Δdec_m;
-                        color = NEREUS_COLORS.model,
-                        linewidth = 2.5,
-                        label = reflex ? "Stellar reflex (best fit)" : "Best fit")
+        # Choose on the common panel grid, then close the selected draw's own
+        # orbit. Coordinate-wise medians need not lie on any Keplerian ellipse.
+        medoid = _sky_medoid(chains,params,data,ps,planet_idx,times; reflex)
+        track_t = _sky_track_times(medoid.orb,planet_P(medoid.theta,planet_idx),length(times))
+        xy = [_sky_offset(medoid.orb,t,reflex ? medoid.M_sec : nothing) for t in track_t]
+        Δra_m,Δdec_m = first.(xy),last.(xy)
+        orbit_xspan = maximum(Δra_m)-minimum(Δra_m)
+        orbit_yspan = maximum(Δdec_m)-minimum(Δdec_m)
+        lines!(ax,Δra_m,Δdec_m; color=NEREUS_COLORS.model,linewidth=2.5,
+               label=reflex ? "Stellar reflex (medoid draw)" : "Medoid draw")
+        tp = PlanetOrbits.periastron(medoid.orb)
+        periastron_pos = _sky_offset(medoid.orb,tp,reflex ? medoid.M_sec : nothing)
 
-                # Compute periastron position now, defer the scatter
-                # call so it sits on top of the data markers.
-                _, ω_med = planet_e_w(theta_med, planet_idx)
-                t_anc = planet_time_anchor(theta_med, planet_idx)
-                time_kind = params.config.parametrization.time
-                e_med, _ = planet_e_w(theta_med, planet_idx)
-                tp_med = anchor_to_tp(time_kind, t_anc, P_med, e_med, ω_med, data.t_ref,
-                                      params.config.parametrization.t_ref_c)
-                periastron_pos = _sky_offset(orb_med, tp_med, Ms_sky)
-            catch err
-                @warn "Could not trace median orbit" exception=err
-            end
-        end
-
-        # ---- 4. RV-epoch markers on the orbit ---------------------
-        # Project each RV observation onto the median sky-plane orbit.
-        # Per-instrument marker shape, colour-coded by BJD with the
-        # cool colormap (matches plot_rv_phasefold's convention).
         plotted_inst_obs = false
-        if isfinite(P_med) && P_med > 0 && n_rv(data) > 0
-            try
-                orb_for_obs, Ms_obs = Nereus._planet_orbit(theta_med, planet_idx,
-                                                       astrom_M_pri(theta_med),
-                                                       astrom_plx(theta_med),
-                                                       data.t_ref)
-                Ms_obs_sky = reflex ? Ms_obs : nothing
-                t_obs = data.t_rv
-                t_min = minimum(t_obs)
-                t_max = maximum(t_obs)
-                inst_names = params.config.instruments.rv_names
-                for (i, ins) in enumerate(inst_names)
-                    mask = data.rv_inst .== i
-                    any(mask) || continue
-                    t_i = t_obs[mask]
-                    Δra_i  = Vector{Float64}(undef, length(t_i))
-                    Δdec_i = Vector{Float64}(undef, length(t_i))
-                    @inbounds for k in eachindex(t_i)
-                        Δra_i[k], Δdec_i[k] = _sky_offset(orb_for_obs, t_i[k], Ms_obs_sky)
-                    end
-                    scatter!(ax, Δra_i, Δdec_i;
-                              color = t_i .- t_min,
-                              colormap = NEREUS_CMAP,
-                              colorrange = (0, t_max - t_min),
-                              marker = sky_inst_marker(i),
-                              markersize = 11,
-                              strokewidth = 1.0, strokecolor = :black,
-                              label = _inst_display(ins))
-                end
-                Colorbar(ga[1, 2]; colormap = NEREUS_CMAP,
-                          limits = (0, t_max - t_min),
-                          label = "BJD - $(round(Int, t_min))")
-                plotted_inst_obs = true
-            catch err
-                @warn "Could not project RV epochs onto orbit" exception=err
+        if n_rv(data) > 0
+            t_obs = data.t_rv
+            t_min,t_max = extrema(t_obs)
+            for (i,ins) in enumerate(params.config.instruments.rv_names)
+                mask = data.rv_inst .== i
+                any(mask) || continue
+                t_i = t_obs[mask]
+                sel = findall(mask) .+ length(times)
+                scatter!(ax,ps.bands.x.median[sel],ps.bands.y.median[sel];
+                    color=t_i .- t_min,colormap=NEREUS_CMAP,colorrange=(0,t_max-t_min),
+                    marker=sky_inst_marker(i),markersize=11,strokewidth=1.0,strokecolor=:black,
+                    label=_inst_display(ins) => _time_legend_style(t_i .- t_min))
             end
+            Colorbar(ga[1,2]; colormap=NEREUS_CMAP,limits=(0,t_max-t_min),
+                     label="BJD - $(round(Int,t_min)) (d)")
+            plotted_inst_obs = true
         end
 
         # ---- 5. relAST data points — drawn AFTER the RV-epoch markers:
@@ -528,19 +539,13 @@ function plot_orbit_skyplane(chains, params, data;
                   strokecolor = :black,
                   label = reflex ? "Barycentre" : "Host star")
 
-        # Legend below the axis to keep the orbit/markers unobscured
-        # regardless of orientation.
-        Legend(ga[2, 1], ax;
-                framevisible = false, labelsize = 14,
-                orientation = :horizontal,
-                tellheight = true, tellwidth = false,
-                nbanks = 2)
+        _inside_legend!(ax; labelsize = 13, nbanks = 2)
 
         # The sky-plane axis uses DataAspect() (equal RA/Dec so the orbit is
         # geometrically true); on a wide-short orbit a square frame then wastes
         # vertical space and stretches the colorbar. Size the figure to the
         # orbit's own aspect so the panel fills the frame. Colorbar (~190 px) and
-        # the bottom legend (~150 px) add fixed margins.
+        # the axis decorations add fixed margins.
         if orbit_xspan > 0 && orbit_yspan > 0
             pw = 720.0
             ph = clamp(pw * orbit_yspan / orbit_xspan, 200.0, 720.0)
@@ -575,11 +580,10 @@ Two-panel along-scan residual diagnostic for intermediate astrometry
 For each transit `j`:
   residual_j = abscissa_j  −  Δη_orbit_j(θ)  −  ϖ(θ)·f_ϖ,j  −  X_jᵀ q_opt
 
-where `θ` is the max-lp draw of the best-fit cluster (with its trans-dim
-active set), `Δη_orbit_j` the along-scan reflex of every astrometrically
-active companion, and `q_opt` the catalogue correction the marginalisation
-fits — all through the likelihood's own helpers (`_iad_oc`), so χ²/N is
-`χ²_min / N` of `iad_log_likelihood`. Per-transit `σ_j` is shown as
+Evaluate this for every retained draw, with its own active companions,
+parallax and fitted catalogue correction `q_opt`, through `_iad_oc`.
+The plotted residual is the pointwise median; χ²/N summarizes the same
+draws' marginalized likelihood statistic. Per-transit `σ_j` is shown as
 errorbars — the error the likelihood used, i.e. `√(σ_j² + s_m²)` when the
 instrument carries a `sigma_iad_<name>` jitter, as RV error bars include
 `sigma_<inst>`.
@@ -591,8 +595,8 @@ Panels:
 Multi-instrument aware: the marginalisation it subtracts is the same one
 `iad_log_likelihood` performs — a shared (μα*, μδ) and one along-scan
 zero point per instrument, the sampled parallax subtracted — so the
-residuals shown are the residuals the fit actually sees. Instruments are distinguished by marker shape; colour
-stays on time.
+residuals shown are the residuals the fit actually sees. Instruments are
+distinguished by marker shape; colour shows time in the scan-angle panel.
 
 Returns the `Figure`. No-op (returns empty Figure) if `data.iad` is
 nothing or has no more transits than the marginalisation has parameters
@@ -620,19 +624,13 @@ function plot_iad_residuals(chains, params, data;
                        xlabel = "BJD",
                        ylabel = _abscissa_label("mas"))
 
-        # The max-lp draw of the best-fit cluster, with its trans-dim active
-        # set. NOT the per-parameter median: on Gaia-4 that sits off the ridge
-        # (χ²/N 1.45 in this cluster against 1.38 at max lp), and on a
-        # trans-dim chain a Theta without the active set counts parked slots
-        # as companions.
-        theta = _theta_best_lp(chains, params;
-                               active_idx = _top_lp_draw_pool(chains; bf_cutoff = bf_cutoff))
-        # The likelihood's own residuals (`_iad_oc`): every active companion's
-        # reflex and the sampled parallax subtracted, the catalogue solution
-        # marginalised. So the χ²/N below is χ²_min/N of the fit.
-        fit = _iad_oc(theta, data)
-        resid = fit.oc
-        σs = fit.σ          # jitter included: what the likelihood weighted by
+        pool = _top_lp_draw_pool(chains; bf_cutoff)
+        ps = _posterior_summary(chains,params,_fold_draws(pool,1000,MersenneTwister(1))) do draw
+            f = _iad_oc(draw,data)
+            f === nothing && return nothing
+            return (; oc=f.oc, sigma=f.σ, chi2=f.chi2)
+        end
+        resid, σs = ps.bands.oc.median, ps.bands.sigma.median
 
         # Marker shape carries the instrument; colour is already spent on time.
         _inst_marker = (:circle, :rect, :utriangle, :diamond, :cross, :star5)
@@ -654,9 +652,7 @@ function plot_iad_residuals(chains, params, data;
         errorbars!(ax_t, iad.t, resid, σs;
                     color = :black, linewidth = ERRBAR_LW)
         scatter!(ax_t, iad.t, resid;
-                  color = iad.t .- minimum(iad.t),
-                  colormap = NEREUS_CMAP,
-                  colorrange = (0, maximum(iad.t) - minimum(iad.t)),
+                  color = only(cool_pastel(1)),
                   marker = markers,
                   markersize = 11, strokewidth = 1.0,
                   strokecolor = :black)
@@ -664,17 +660,17 @@ function plot_iad_residuals(chains, params, data;
 
         # Summary statistics as a corner annotation (titles are not used
         # in Nereus plots; goodness-of-fit info goes in a small text box).
-        rms = sqrt(sum(fit.chi2) / n)
+        rms = sqrt(sum(ps.bands.chi2.median) / n)
         text!(ax_psi, 0.02, 0.95;
                text = "χ²/N = $(round(rms^2; digits=2))",
                align = (:left, :top), space = :relative, fontsize = 16)
 
-        # Colorbar for the time encoding (markers colored by BJD)
+        # Time is a third quantity only in the scan-angle panel.
         t_min_iad = minimum(iad.t); t_span_iad = maximum(iad.t) - t_min_iad
-        Colorbar(fig[1:2, 2];
+        Colorbar(fig[1, 2];
                   colormap = NEREUS_CMAP,
                   limits = (0.0, t_span_iad),
-                  label = "BJD − $(round(Int, t_min_iad))",
+                  label = "BJD − $(round(Int, t_min_iad)) (d)",
                   labelsize = 16, ticklabelsize = 14)
 
         _angle_units!([ax_psi, ax_t]; dims = :y, label = _abscissa_label)
@@ -792,7 +788,7 @@ fit's, not an approximation of it:
   - `μ_model` is `_hgca_model_pm`, the model `hgca_log_likelihood` uses
     (every active companion's reflex; the Hipparcos epoch a fit through the
     Hipparcos scans, the Gaia epoch one through the DR3 GOST window, the
-    Hipparcos–Gaia epoch their positional difference), at the max-lp draw
+    Hipparcos–Gaia epoch their positional difference), evaluated per draw
     in which companion `planet_idx` exists;
   - `μ_b` is the barycentric PM, analytically marginalized with the same
     2×2 within-epoch covariances as the likelihood.
@@ -819,42 +815,17 @@ function plot_pm_residuals(chains, params, data;
 
         labels = ("Hipparcos", "Hipparcos–Gaia", "Gaia")
 
-        # The max-lp draw among those in which this companion exists, with its
-        # trans-dim active set (see `_planet_draw`) -- not per-parameter
-        # medians, which are not a model on the posterior ridge.
+        # The companion-present draw pool (see `_planet_draw`).
         drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
         drawn === nothing && return Figure()
         theta_med = first(drawn)
 
-        # The model PM the likelihood compares with the catalogue: EVERY
-        # active companion's reflex, the Hipparcos and Gaia epochs as fits
-        # through their scans, the Hipparcos–Gaia epoch as the positional
-        # difference between those fits (`_hgca_model_pm`, shared with
-        # `hgca_log_likelihood`). This figure used to take planet
-        # `planet_idx`'s instantaneous reflex alone, so its residuals and χ²
-        # were not the fit's whenever there were other companions or the
-        # period was comparable to the 25-yr baseline.
-        med_μra, med_μdec = try
-            Nereus._hgca_model_pm(theta_med, hgca, data, astrom_M_pri(theta_med),
-                                  astrom_plx(theta_med), data.t_ref)
-        catch err
-            @warn "plot_pm_residuals: the HGCA model failed at the best-fit draw; " *
-                  "nothing to plot" exception = err
-            return Figure()
-        end
-        # The barycentric PM, marginalized as in `hgca_log_likelihood`.
-        mb = _hgca_mub(hgca, med_μra, med_μdec)
-        if mb === nothing
-            @warn "plot_pm_residuals: singular HGCA covariance; nothing to plot"
-            return Figure()
-        end
-        μb1, μb2, chi2_total = mb
+        idx = _fold_draws(last(drawn),1000,MersenneTwister(1))
+        ps = _posterior_summary(theta -> _pm_catalogue_values(theta,data),chains,params,idx)
+        res_ra, res_dec = ps.bands.hg_res_ra.median, ps.bands.hg_res_dec.median
+        chi2_total = only(ps.bands.hg_chi2.median)
         med_ok = true
-
-        # Per-epoch residuals + 1-σ errors (diagonal σ from cov_ep)
-        ts_ep    = collect(hgca.epochs)
-        res_ra   = Float64[hgca.pmra[k]  - med_μra[k]  - μb1 for k in 1:3]
-        res_dec  = Float64[hgca.pmdec[k] - med_μdec[k] - μb2 for k in 1:3]
+        ts_ep = collect(hgca.epochs)
         σ_ra_ep  = Float64[sqrt(hgca.cov_ep[k][1, 1]) for k in 1:3]
         σ_dec_ep = Float64[sqrt(hgca.cov_ep[k][2, 2]) for k in 1:3]
 
@@ -868,20 +839,15 @@ function plot_pm_residuals(chains, params, data;
         hlines!(ax_ra,  0; color = :black, linestyle = :dash, linewidth = 1)
         hlines!(ax_dec, 0; color = :black, linestyle = :dash, linewidth = 1)
 
-        t_min = minimum(ts_ep); t_span = maximum(ts_ep) - t_min
         errorbars!(ax_ra, ts_ep, res_ra, σ_ra_ep;
                     color = :black, linewidth = ERRBAR_LW)
         scatter!(ax_ra, ts_ep, res_ra;
-                  color = ts_ep .- t_min,
-                  colormap = NEREUS_CMAP,
-                  colorrange = (0.0, t_span),
+                  color = only(cool_pastel(1)),
                   markersize = 14, strokewidth = 1.0, strokecolor = :black)
         errorbars!(ax_dec, ts_ep, res_dec, σ_dec_ep;
                     color = :black, linewidth = ERRBAR_LW)
         scatter!(ax_dec, ts_ep, res_dec;
-                  color = ts_ep .- t_min,
-                  colormap = NEREUS_CMAP,
-                  colorrange = (0.0, t_span),
+                  color = only(cool_pastel(1)),
                   markersize = 14, strokewidth = 1.0, strokecolor = :black)
 
         # Epoch labels offset from each point (anchored in data coords)
@@ -897,12 +863,6 @@ function plot_pm_residuals(chains, params, data;
                    text = "marginalized χ² = $(round(chi2_total; digits=2))",
                    align = (:left, :bottom), space = :relative, fontsize = 14)
         end
-
-        Colorbar(fig[1:2, 2];
-                  colormap = NEREUS_CMAP,
-                  limits = (0.0, t_span),
-                  label = "BJD − $(round(Int, t_min))",
-                  labelsize = 16, ticklabelsize = 14)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
                       (ax_dec, :y, u -> _dmu_dec_label(u * "/yr")))
@@ -996,7 +956,7 @@ function plot_relastrom_timeseries(chains, params, data;
         hidexdecorations!(ax_sep; grid = false, ticks = false)
 
         # Draws in which this companion exists, in the best-fit cluster, and
-        # the max-lp one of them (see `_planet_draw`).
+        # median parameters for phase coordinates (see `_planet_draw`).
         drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
         drawn === nothing && return Figure()
         theta_med, active_idx = drawn
@@ -1012,10 +972,13 @@ function plot_relastrom_timeseries(chains, params, data;
         span  = t_hi - t_lo
         t_grid = collect(range(t_lo - 0.10*span, t_hi + 0.10*span; length = 600))
 
+        idx = _fold_draws(active_idx,n_draws > 0 ? n_draws : 1000,MersenneTwister(1))
+        ps = _relastrom_posterior(chains,params,data,idx,planet_idx,t_grid)
+
         # --- Posterior fan ----------------------------------------------
         ndraw = min(n_draws, length(active_idx))
         if ndraw > 0
-            draw_idx = active_idx[rand(1:length(active_idx), ndraw)]
+            draw_idx = ps.draw_idx
             for i in draw_idx
                 theta = _theta_from_chain_row(chains, params, i; tdc = tdc, cols = cols)
                 P = _orbit_period_days(theta, planet_idx)
@@ -1031,6 +994,11 @@ function plot_relastrom_timeseries(chains, params, data;
                         r, d = relastrom_offset(orb, t)
                         sep_g[k], pa_g[k] = _sep_pa_from_offset(r, d)
                     end
+                    prev = ps.bands.pa.median[1]
+                    for k in eachindex(pa_g)
+                        pa_g[k] = prev+mod(pa_g[k]-prev+180,360)-180
+                        prev = pa_g[k]
+                    end
                     lines!(ax_sep, t_grid, sep_g;
                             color = (NEREUS_COLORS.ci, 0.12), linewidth = 0.8)
                     lines!(ax_pa, t_grid, pa_g;
@@ -1040,30 +1008,9 @@ function plot_relastrom_timeseries(chains, params, data;
             end
         end
 
-        # --- Best-fit curve (max-lp draw; smooth + on-ridge) --------------
-        # theta_med here is `_theta_best_lp` — the θ-marginal-median curve
-        # sat ~+90 mas / ~+3° off the fan on HD 159062 (circular Ω/Mo +
-        # sesinw/secosw put the marginal-median θ off the posterior ridge),
-        # and a pointwise predictive median kinks at draw-curve crossings.
-        if isfinite(P_med) && P_med > 0
-            try
-                orb_med, _ = Nereus._planet_orbit(theta_med, planet_idx,
-                                                    M_pri, plx, data.t_ref)
-                sep_m = Vector{Float64}(undef, length(t_grid))
-                pa_m  = Vector{Float64}(undef, length(t_grid))
-                @inbounds for (k, t) in enumerate(t_grid)
-                    r, d = relastrom_offset(orb_med, t)
-                    sep_m[k], pa_m[k] = _sep_pa_from_offset(r, d)
-                end
-                lines!(ax_sep, t_grid, sep_m;
-                        color = NEREUS_COLORS.model, linewidth = 2.0,
-                        label = "Best fit")
-                lines!(ax_pa, t_grid, pa_m;
-                        color = NEREUS_COLORS.model, linewidth = 2.0)
-            catch err
-                @warn "Could not trace best-fit orbit (sep/PA)" exception=err
-            end
-        end
+        lines!(ax_sep,t_grid,ps.bands.sep.median; color=NEREUS_COLORS.model,
+                linewidth=2.0,label="Posterior median")
+        lines!(ax_pa,t_grid,ps.bands.pa.median; color=NEREUS_COLORS.model,linewidth=2.0)
 
         # --- Observed data points + errorbars --------------------------
         ra_obs  = relast.ra_off[mask]
@@ -1075,6 +1022,9 @@ function plot_relastrom_timeseries(chains, params, data;
         σ_sep   = similar(ra_obs); σ_pa  = similar(ra_obs)
         for i in eachindex(ra_obs)
             sep_obs[i], pa_obs[i] = _sep_pa_from_offset(ra_obs[i], dec_obs[i])
+            j = clamp(searchsortedlast(t_grid,t_obs[i]),1,length(t_grid))
+            centre = ps.bands.pa.median[j]
+            pa_obs[i] = centre+mod(pa_obs[i]-centre+180,360)-180
             σ_sep[i], σ_pa[i] = _sep_pa_errs(ra_obs[i], dec_obs[i],
                                               σ_ra[i], σ_dec[i], corr_v[i])
         end
@@ -1124,6 +1074,7 @@ at each observed epoch. Errorbars from per-epoch RA/Dec uncertainty
 propagation. Dashed zero reference per panel.
 """
 function plot_relastrom_residuals(chains, params, data;
+                                    n_draws::Int = 100,
                                     planet_idx::Int = 1,
                                     output::Union{Nothing, String} = nothing,
                                     fmt::Symbol = :png,
@@ -1144,9 +1095,7 @@ function plot_relastrom_residuals(chains, params, data;
         linkxaxes!(ax_sep, ax_pa)
         hidexdecorations!(ax_sep; grid = false, ticks = false)
 
-        # The max-lp draw among those in which this companion exists -- not
-        # per-parameter medians, whose orbit is off the posterior ridge and
-        # puts residuals where the fit has none (see `_planet_draw`).
+        # The companion-present draw pool and its phase coordinates.
         drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
         drawn === nothing && return Figure()
         theta_med = first(drawn)
@@ -1157,30 +1106,17 @@ function plot_relastrom_residuals(chains, params, data;
         σ_ra = relast.ra_err[mask]; σ_dec = relast.dec_err[mask]
         corr_v = relast.corr[mask]
 
+        idx = _fold_draws(last(drawn),n_draws > 0 ? n_draws : 1000,MersenneTwister(1))
+        ps = _relastrom_posterior(chains,params,data,idx,planet_idx,t_obs)
         res_sep = fill(NaN, length(t_obs))
         res_pa  = fill(NaN, length(t_obs))
         σ_sep   = fill(0.0, length(t_obs))
         σ_pa    = fill(0.0, length(t_obs))
-        if isfinite(P_med) && P_med > 0
-            try
-                orb_med, _ = Nereus._planet_orbit(theta_med, planet_idx,
-                                                    astrom_M_pri(theta_med),
-                                                    astrom_plx(theta_med),
-                                                    data.t_ref)
-                for i in eachindex(t_obs)
-                    sep_o, pa_o = _sep_pa_from_offset(ra_obs[i], dec_obs[i])
-                    r_m, d_m = relastrom_offset(orb_med, t_obs[i])
-                    sep_m, pa_m = _sep_pa_from_offset(r_m, d_m)
-                    res_sep[i] = sep_o - sep_m
-                    Δpa = mod(pa_o - pa_m + 180.0, 360.0) - 180.0
-                    res_pa[i] = Δpa
-                    σ_sep[i], σ_pa[i] = _sep_pa_errs(ra_obs[i], dec_obs[i],
-                                                      σ_ra[i], σ_dec[i],
-                                                      corr_v[i])
-                end
-            catch err
-                @warn "Could not compute model sep/PA at epochs" exception=err
-            end
+        for i in eachindex(t_obs)
+            sep_o,pa_o = _sep_pa_from_offset(ra_obs[i],dec_obs[i])
+            res_sep[i] = sep_o-ps.bands.sep.median[i]
+            res_pa[i] = mod(pa_o-ps.bands.pa.median[i]+180,360)-180
+            σ_sep[i],σ_pa[i] = _sep_pa_errs(ra_obs[i],dec_obs[i],σ_ra[i],σ_dec[i],corr_v[i])
         end
 
         hlines!(ax_sep, 0; color = :black, linestyle = :dash, linewidth = 1)
@@ -1249,9 +1185,8 @@ function plot_g23h_residuals(chains, params, data;
         linkxaxes!(ax_ra, ax_dec)
         hidexdecorations!(ax_ra; grid = false, ticks = false)
 
-        # The max-lp draw of the best-fit cluster with its trans-dim active
-        # set, not per-parameter medians (off the posterior ridge).
-        theta_med = _theta_best_lp(chains, params;
+        # Draw pool used for the per-draw nuisance marginalizations below.
+        theta_med = _theta_median(chains, params;
                                    active_idx = _top_lp_draw_pool(chains; bf_cutoff = bf_cutoff))
         M_pri = astrom_M_pri(theta_med)
         plx   = astrom_plx(theta_med)
@@ -1269,27 +1204,22 @@ function plot_g23h_residuals(chains, params, data;
         # marginalized barycentric PM. This figure used the instantaneous
         # reflex at all five epochs, so its residuals were not the fit's
         # whenever GOST was in the fit.
-        μra_mod, μdec_mod = Nereus._g23h_model_pm(theta_med, g23h, data, M_pri, plx, t_ref)
-        μb1, μb2 = something(_g23h_mub(g23h, μra_mod, μdec_mod), (0.0, 0.0))
-        res_ra  = μra_obs  .- μra_mod  .- μb1
-        res_dec = μdec_obs .- μdec_mod .- μb2
+        idx = _fold_draws(_top_lp_draw_pool(chains; bf_cutoff),1000,MersenneTwister(1))
+        ps = _posterior_summary(theta -> _pm_catalogue_values(theta,data),chains,params,idx)
+        res_ra, res_dec = ps.bands.g_res_ra.median, ps.bands.g_res_dec.median
 
         hlines!(ax_ra,  0; color = :black, linestyle = :dash, linewidth = 1)
         hlines!(ax_dec, 0; color = :black, linestyle = :dash, linewidth = 1)
 
         # Per-epoch marker so the 3 close-in-time Gaia epochs are
-        # distinguishable. Time colormap kept for visual coherence with
-        # the IAD / HGCA plots.
+        # distinguishable. Time is already on the x axis.
         epoch_markers = (:circle, :rect, :utriangle, :diamond, :dtriangle)
-        t_min = minimum(ts); t_span = maximum(ts) - t_min
         ax_ra_handles  = []
         for k in 1:5
             errorbars!(ax_ra, [ts[k]], [res_ra[k]], [σ_ra[k]];
                         color = :black, linewidth = ERRBAR_LW)
             h = scatter!(ax_ra, [ts[k]], [res_ra[k]];
-                          color = [ts[k] - t_min],
-                          colormap = NEREUS_CMAP,
-                          colorrange = (0.0, t_span),
+                          color = only(cool_pastel(1)),
                           marker = epoch_markers[k],
                           markersize = 14, strokewidth = 1.0,
                           strokecolor = :black,
@@ -1299,27 +1229,17 @@ function plot_g23h_residuals(chains, params, data;
             errorbars!(ax_dec, [ts[k]], [res_dec[k]], [σ_dec[k]];
                         color = :black, linewidth = ERRBAR_LW)
             scatter!(ax_dec, [ts[k]], [res_dec[k]];
-                      color = [ts[k] - t_min],
-                      colormap = NEREUS_CMAP,
-                      colorrange = (0.0, t_span),
+                      color = only(cool_pastel(1)),
                       marker = epoch_markers[k],
                       markersize = 14, strokewidth = 1.0,
                       strokecolor = :black)
         end
 
-        # Epoch legend in the top-right of the upper panel — solid black
-        # markers (legend ignores the colormap so we render them as
-        # neutral). Avoids the per-point text-overlap at the Gaia cluster.
+        # Epoch legend in the top-right of the upper panel. Avoids the
+        # per-point text-overlap at the Gaia cluster.
         axislegend(ax_ra; position = :rt, framevisible = false,
                     labelsize = 13, nbanks = 5,
                     orientation = :horizontal)
-
-        # Time colorbar so the cool-colormap encoding is interpretable
-        Colorbar(fig[1:2, 2];
-                  colormap = NEREUS_CMAP,
-                  limits = (0.0, t_span),
-                  label = "BJD − $(round(Int, t_min))",
-                  labelsize = 16, ticklabelsize = 14)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
                       (ax_dec, :y, u -> _dmu_dec_label(u * "/yr")))
@@ -1351,6 +1271,38 @@ function _dr_reflex_pm(orbs, Ms, scans, win, t::Real)
     return μa, μd
 end
 
+function _pm_catalogue_values(theta,data)
+    fields = (;)
+    for (key, cat, model, marginal) in ((:hg,data.hgca,_hgca_model_pm,_hgca_mub),
+                                        (:g,data.g23h,_g23h_model_pm,_g23h_mub))
+        cat === nothing && continue
+        ra, dec = model(theta,cat,data,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        mb = marginal(cat,ra,dec)
+        mb === nothing && return nothing
+        corrected_ra = collect(cat.pmra) .- mb[1]
+        corrected_dec = collect(cat.pmdec) .- mb[2]
+        fields = merge(fields, (; (Symbol(key,"_",k) => v for (k,v) in
+            ((:ra,collect(ra)),(:dec,collect(dec)),(:corrected_ra,corrected_ra),
+             (:corrected_dec,corrected_dec),(:res_ra,corrected_ra .- ra),
+             (:res_dec,corrected_dec .- dec)))...))
+        key === :hg && (fields = merge(fields,(; hg_chi2=[mb[3]])))
+    end
+    return fields
+end
+
+function _pm_anomaly_summary(chains,params,data,idx,t_grid,dr_proj)
+    _posterior_summary(chains,params,idx) do theta
+        _, orbs, Ms = _iad_active_orbits(theta,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        pm = [mapreduce(j -> star_reflex_pm(orbs[j],t,Ms[j]),
+                       (a,b) -> a .+ b, eachindex(orbs); init=(0.0,0.0)) for t in t_grid]
+        proj = [_dr_reflex_pm(orbs,Ms,data.gost,d.win,d.t) for d in dr_proj]
+        cat = _pm_catalogue_values(theta,data)
+        cat === nothing && return nothing
+        return merge((; ra=first.(pm), dec=last.(pm), proj_ra=Float64[first(p) for p in proj],
+                        proj_dec=Float64[last(p) for p in proj]),cat)
+    end
+end
+
 """
     plot_pm_anomaly(chains, params, data;
                     n_draws=80, planet_idx=1,
@@ -1361,8 +1313,8 @@ Two-panel reflex proper-motion trajectory across the GOST scan window:
   top    — μ_α*_reflex(t) (mas/yr)   vs BJD
   bottom — μ_δ_reflex(t)  (mas/yr)   vs BJD
 
-Best-fit (max-lp) curve in black; the 16-84% band of `n_draws` posterior
-draws in orchid. Curve and band are the same quantity -- the summed reflex
+Pointwise posterior-median curve and the 16-84% band of the same
+`n_draws` posterior draws. Curve and band are the same quantity -- the summed reflex
 of every companion the likelihood couples to the astrometry -- drawn among
 the draws in which companion `planet_idx` exists. HGCA / G23H observed PMs
 at their tabulated epochs, less the barycentric PM each likelihood
@@ -1374,7 +1326,7 @@ differences -- not points on the instantaneous curve).
 Gaia DR2 and DR3 as GOST projects them: the reflex PM each release's
 five-parameter solution absorbs, fitted through the scans inside that
 release's window (`GAIA_DR2_WINDOW`, `GAIA_DR3_WINDOW`) -- a circle at
-J2015.5 and a square at J2016.0, each in its own colour, at the best-fit draw
+J2015.5 and a square at J2016.0, each in its own colour, at the posterior median
 with the 16-84% of the posterior draws as its bar. Each window is shaded in
 its release's colour; every planned scan is rugged along the bottom.
 
@@ -1401,8 +1353,7 @@ function plot_pm_anomaly(chains, params, data;
         hidexdecorations!(ax_ra; grid = false, ticks = false)
 
         # Draws in which this companion exists, in the best-fit cluster, and
-        # the max-lp one of them -- not per-parameter medians, which are off
-        # the posterior ridge (see `_planet_draw`).
+        # phase coordinates; the plotted quantities summarize the draws below.
         drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
         drawn === nothing && return Figure()
         theta_med, active_idx = drawn
@@ -1440,77 +1391,11 @@ function plot_pm_anomaly(chains, params, data;
         pad = 0.05 * (t_max_data - t_min_data)
         t_grid = collect(range(t_min_data - pad, t_max_data + pad; length = 800))
 
-        # --- Posterior CI band: 16/84 percentile per time-grid point ---
-        # Collect μ_α*, μ_δ at every grid point across `ndraw` posterior
-        # draws, then summarize to a band instead of plotting individual
-        # noisy lines (was unreadable at low draw count).
-        ndraw = min(n_draws, length(active_idx))
-        proj_ra  = fill(NaN, max(ndraw, 0), length(dr_proj))
-        proj_dec = fill(NaN, max(ndraw, 0), length(dr_proj))
-        med_ra = nothing; med_dec = nothing    # pointwise median of the band draws
-        if ndraw > 0
-            draw_idx = active_idx[rand(1:length(active_idx), ndraw)]
-            ng = length(t_grid)
-            μra_mat  = fill(NaN, ndraw, ng)
-            μdec_mat = fill(NaN, ndraw, ng)
-            for (q, i) in enumerate(draw_idx)
-                theta = _theta_from_chain_row(chains, params, i; tdc = tdc, cols = cols)
-                P = _orbit_period_days(theta, planet_idx)
-                (isfinite(P) && P > 0) || continue
-                try
-                    # The same quantity as the best-fit curve below: the
-                    # summed reflex of the companions active in this draw.
-                    _, orbs_i, Ms_i = Nereus._iad_active_orbits(
-                        theta, astrom_M_pri(theta), astrom_plx(theta), data.t_ref)
-                    @inbounds for k in 1:ng
-                        μa = 0.0; μd = 0.0
-                        for j in eachindex(orbs_i)
-                            a_j, d_j = star_reflex_pm(orbs_i[j], t_grid[k], Ms_i[j])
-                            μa += a_j; μd += d_j
-                        end
-                        if isfinite(μa) && isfinite(μd)
-                            μra_mat[q,  k] = μa
-                            μdec_mat[q, k] = μd
-                        end
-                    end
-                    for (w, d) in enumerate(dr_proj)
-                        proj_ra[q, w], proj_dec[q, w] = _dr_reflex_pm(orbs_i, Ms_i, gost, d.win, d.t)
-                    end
-                catch
-                end
-            end
-            lo_ra  = Vector{Float64}(undef, ng)
-            hi_ra  = Vector{Float64}(undef, ng)
-            lo_dec = Vector{Float64}(undef, ng)
-            hi_dec = Vector{Float64}(undef, ng)
-            @inbounds for k in 1:ng
-                col_ra  = filter(isfinite, view(μra_mat,  :, k))
-                col_dec = filter(isfinite, view(μdec_mat, :, k))
-                if length(col_ra) >= 4
-                    lo_ra[k]  = quantile(col_ra,  0.16)
-                    hi_ra[k]  = quantile(col_ra,  0.84)
-                else
-                    lo_ra[k]  = NaN; hi_ra[k]  = NaN
-                end
-                if length(col_dec) >= 4
-                    lo_dec[k] = quantile(col_dec, 0.16)
-                    hi_dec[k] = quantile(col_dec, 0.84)
-                else
-                    lo_dec[k] = NaN; hi_dec[k] = NaN
-                end
-            end
-            med_ra  = [(c = filter(isfinite, view(μra_mat,  :, k)); length(c) >= 4 ? median(c) : NaN) for k in 1:ng]
-            med_dec = [(c = filter(isfinite, view(μdec_mat, :, k)); length(c) >= 4 ? median(c) : NaN) for k in 1:ng]
-            ok_ra  = isfinite.(lo_ra)  .& isfinite.(hi_ra)
-            ok_dec = isfinite.(lo_dec) .& isfinite.(hi_dec)
-            if any(ok_ra)
-                band!(ax_ra,  t_grid[ok_ra],  lo_ra[ok_ra],  hi_ra[ok_ra];
-                       color = (NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
-            end
-            if any(ok_dec)
-                band!(ax_dec, t_grid[ok_dec], lo_dec[ok_dec], hi_dec[ok_dec];
-                       color = (NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
-            end
+        idx = _fold_draws(active_idx,n_draws > 0 ? n_draws : 1000,MersenneTwister(1))
+        ps = _pm_anomaly_summary(chains,params,data,idx,t_grid,dr_proj)
+        for (ax,ci) in ((ax_ra,ps.bands.ra),(ax_dec,ps.bands.dec))
+            band!(ax,t_grid,ci.lo1,ci.hi1; color=(NEREUS_COLORS.ci,CI_ALPHA_2SIGMA))
+            lines!(ax,t_grid,ci.median; color=NEREUS_COLORS.model,linewidth=2.0,label="Posterior median")
         end
 
         # --- Release windows + scan epochs ----------------------------
@@ -1528,43 +1413,7 @@ function plot_pm_anomaly(chains, params, data;
         vlines!(ax_dec, gost.t; ymin = 0.0, ymax = 0.05,
                  color = (NEREUS_COLORS.pm_marker, 0.8), linewidth = 0.8)
 
-        # --- Best-fit curve: the summed reflex of the companions the
-        # likelihood sums (astrometric mode, active, coupled), selected by the
-        # same helper the IAD path uses.
-        M_pri = astrom_M_pri(theta_med)
-        plx   = astrom_plx(theta_med)
-        _, active_orbs, active_Msec = Nereus._iad_active_orbits(theta_med, M_pri, plx,
-                                                                data.t_ref)
-        if !isempty(active_orbs)
-            μra_m  = zeros(length(t_grid))
-            μdec_m = zeros(length(t_grid))
-            for q in eachindex(active_orbs)
-                for (k, t) in enumerate(t_grid)
-                    μa, μd = star_reflex_pm(active_orbs[q], t, active_Msec[q])
-                    μra_m[k]  += μa
-                    μdec_m[k] += μd
-                end
-            end
-            # The line is the median of the draws the band is made of, so it
-            # sits inside and centred in it; the max-lp curve only when no
-            # draws were taken.
-            lra, ldec = med_ra === nothing ? (μra_m, μdec_m) : (med_ra, med_dec)
-            lines!(ax_ra,  t_grid, lra;
-                    color = NEREUS_COLORS.model, linewidth = 2.0,
-                    label = med_ra === nothing ? "Best fit" : "Posterior median")
-            lines!(ax_dec, t_grid, ldec;
-                    color = NEREUS_COLORS.model, linewidth = 2.0)
-        end
-
-        # --- Catalog overlays (HGCA / G23H) ---
-        # Observed PM minus the barycentric PM each likelihood marginalizes
-        # (`_hgca_mub` / `_g23h_mub`), at the best-fit draw -- NOT minus the
-        # catalogue's Hipparcos–Gaia value, which carries the mean reflex over
-        # the baseline and so shifted every point by the signal itself when
-        # P ≫ 25 yr. The likelihood's own model at each epoch is drawn as an
-        # open marker: the Hipparcos and Gaia epochs are fits through their
-        # missions' scans and the Hipparcos–Gaia epoch a positional difference,
-        # none of them a point on the instantaneous curve.
+        # Catalogue points remove each draw's own barycentric solution.
         function _overlay!(ts, μra_obs, μdec_obs, σ_ra, σ_dec, μra_mod, μdec_mod, mb,
                            color, marker, label)
             μb1, μb2 = mb === nothing ? (0.0, 0.0) : mb[1:2]
@@ -1579,57 +1428,25 @@ function plot_pm_anomaly(chains, params, data;
                          label = ax === ax_ra ? "$label model" : nothing)
             end
         end
+        pal_cat = cool_pastel(2)
         if data.hgca !== nothing
             hg = data.hgca
-            μm = try
-                Nereus._hgca_model_pm(theta_med, hg, data, M_pri, plx, data.t_ref)
-            catch
-                nothing
-            end
-            if μm !== nothing
-                _overlay!(collect(hg.epochs), collect(hg.pmra), collect(hg.pmdec),
-                          [sqrt(hg.cov_ep[k][1, 1]) for k in 1:3],
-                          [sqrt(hg.cov_ep[k][2, 2]) for k in 1:3],
-                          μm[1], μm[2], _hgca_mub(hg, μm[1], μm[2]),
-                          :orangered, :diamond, "HGCA")
-            end
+            _overlay!(collect(hg.epochs), ps.bands.hg_corrected_ra.median, ps.bands.hg_corrected_dec.median,
+                [sqrt(hg.cov_ep[k][1,1]) for k in 1:3], [sqrt(hg.cov_ep[k][2,2]) for k in 1:3],
+                ps.bands.hg_ra.median, ps.bands.hg_dec.median, nothing, pal_cat[1], :diamond, "HGCA")
         end
         if data.g23h !== nothing
             g = data.g23h
-            μm = try
-                Nereus._g23h_model_pm(theta_med, g, data, M_pri, plx, data.t_ref)
-            catch
-                nothing
-            end
-            if μm !== nothing
-                _overlay!(collect(g.epochs), collect(g.pmra), collect(g.pmdec),
-                          [sqrt(g.cov[2k-1, 2k-1]) for k in 1:5],
-                          [sqrt(g.cov[2k, 2k]) for k in 1:5],
-                          μm[1], μm[2], _g23h_mub(g, μm[1], μm[2]),
-                          :seagreen, :utriangle, "G23H")
-            end
+            _overlay!(collect(g.epochs), ps.bands.g_corrected_ra.median, ps.bands.g_corrected_dec.median,
+                [sqrt(g.cov[2k-1,2k-1]) for k in 1:5], [sqrt(g.cov[2k,2k]) for k in 1:5],
+                ps.bands.g_ra.median, ps.bands.g_dec.median, nothing, pal_cat[2], :utriangle, "G23H")
         end
-
-        # --- Gaia DR2 / DR3 as GOST projects them ---------------------
-        # The best-fit draw at the release's reference epoch, its bar the
-        # 16-84% of the posterior draws. Drawn last and a size smaller than
-        # the catalogue markers, so a projection that lands on the HGCA Gaia
-        # point leaves both visible.
-        for (w, d) in enumerate(dr_proj)
-            bf = isempty(active_orbs) ? (NaN, NaN) :
-                 _dr_reflex_pm(active_orbs, active_Msec, gost, d.win, d.t)
-            for (ax, v, col) in ((ax_ra,  bf[1], view(proj_ra,  :, w)),
-                                 (ax_dec, bf[2], view(proj_dec, :, w)))
-                isfinite(v) || continue
-                s = filter(isfinite, col)
-                if length(s) >= 4
-                    lo, hi = quantile(s, 0.16), quantile(s, 0.84)
-                    errorbars!(ax, [d.t], [(lo + hi) / 2], [(hi - lo) / 2];
-                               color = d.color, linewidth = 2.5)
-                end
-                scatter!(ax, [d.t], [v]; color = d.color, marker = d.marker,
-                         markersize = 11, strokewidth = 1.0, strokecolor = :black,
-                         label = ax === ax_ra ? d.label : nothing)
+        for (w,d) in enumerate(dr_proj)
+            for (ax,ci) in ((ax_ra,ps.bands.proj_ra),(ax_dec,ps.bands.proj_dec))
+                v,lo,hi = ci.median[w],ci.lo1[w],ci.hi1[w]
+                errorbars!(ax,[d.t],[v],[v-lo],[hi-v]; color=d.color,linewidth=2.5)
+                scatter!(ax,[d.t],[v]; color=d.color,marker=d.marker,markersize=11,
+                         strokewidth=1.0,strokecolor=:black,label=ax===ax_ra ? d.label : nothing)
             end
         end
 

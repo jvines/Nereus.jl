@@ -5,6 +5,31 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
+- **Credible-band curves use their own draw medians.** RV, transit, astrometry, proper-motion and activity plots share posterior draws for curves, corrections and residuals; sky orbits use the medoid draw, the Keplerian orbit closest in RMS sky distance to the pointwise-median track of the panel's draws. Folds select a coherent period mode before thinning and keep one periastron registration across the grid.
+
+- **Plot colours carry information.** Use single pastel cool colours for
+  detection-limit samples, occupancy bars, time-axis astrometric residuals and
+  beta-ladder points. Label the remaining density, noise-state, ladder-rung and
+  time colour scales, and match sample and time-coloured instrument legends to
+  their plotted markers. K and mass detection limits share bin-edge steps and
+  shade the excluded region above the limit, labelled with its credible level.
+  Sparse bins use dashed steps and a legend key giving the posterior-draw
+  threshold (50 by default). Detection-limit period axes use plain powers of
+  ten; their y axes, detectability and ladder axes retain readable in-range
+  ticks, with denser spacing for narrow ranges. Detection-limit, RV and
+  astrometric legends sit inside the axes in the least occupied corner, with
+  all entries together instead of a separate header or footer.
+
+- **Phase-fold bands resolve every posterior periastron.** RV draws are sampled
+  adaptively in true anomaly and registered to the reference periastron without
+  changing their periods. A bounded shared grid resolves narrow cores and broad
+  wings, including the phase seam and repeated passages. Bands show empirical
+  posterior quantiles without expansion to contain the max-lp line.
+  This avoids aliased band edges, the conjunction-alignment wall and
+  the apastron-longitude smear. Transit/PM folds share the registration, as does
+  the combined RV/astrometry figure. Default RV bands use 20000 distinct draws
+  and chunked quantiles to bound memory. Time-series bands remain predictions
+  at physical epochs, as do wholly low-e fold pools where periastron is undefined.
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

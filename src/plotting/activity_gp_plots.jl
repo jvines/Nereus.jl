@@ -1,5 +1,5 @@
 # Paper-figure plot of the latent activity process G(t) inferred by
-# an `ActivityGP` fit. Top panel: posterior over G(t) (mean line +
+# an `ActivityGP` fit. Top panel: posterior over G(t) (median line +
 # 16/84 band) on a dense prediction grid. Optional bottom panel:
 # RV observations with the inferred activity contribution
 # (Vc·G + Vr·dG/dt) overplotted, so the user can read the
@@ -8,25 +8,12 @@
 using CairoMakie
 
 # 1/2/3σ credible bands from a (n_grid × n_draws) draw matrix, filtering
-# non-finite draws per row (failed GP solves come back as NaN columns). Same
+# non-finite draws over the whole grid (failed solves are NaN columns). Same
 # quantile language as the RV phase-fold so the AGP bands read identically.
 function _bands123(M::AbstractMatrix{<:Real})
-    n = size(M, 1)
-    mn  = Vector{Float64}(undef, n)
-    lo1 = similar(mn); hi1 = similar(mn); lo2 = similar(mn)
-    hi2 = similar(mn); lo3 = similar(mn); hi3 = similar(mn)
-    for j in 1:n
-        finite = filter(isfinite, view(M, j, :))
-        if isempty(finite)
-            mn[j] = lo1[j] = hi1[j] = lo2[j] = hi2[j] = lo3[j] = hi3[j] = NaN
-        else
-            mn[j]  = mean(finite)
-            lo1[j] = quantile(finite, 0.1587); hi1[j] = quantile(finite, 0.8413)
-            lo2[j] = quantile(finite, 0.0228); hi2[j] = quantile(finite, 0.9772)
-            lo3[j] = quantile(finite, 0.0013); hi3[j] = quantile(finite, 0.9987)
-        end
-    end
-    return (; mn, lo1, hi1, lo2, hi2, lo3, hi3)
+    keep = [all(isfinite, view(M, :, d)) for d in axes(M, 2)]
+    any(keep) || return _nan_bands(size(M, 1))
+    return _band_quantiles(Matrix{Float64}(permutedims(M[:, keep])), count(keep))
 end
 
 # Stacked 3σ→1σ credible band, matching the RV phase-fold alphas.
@@ -43,7 +30,7 @@ end
                               rng=Random.MersenneTwister(0)) -> Figure
 
 Latent G(t) paper figure. Calls [`activity_gp_predict`](@ref) under
-the hood and draws the standard band + mean line. Saves to
+the hood and draws the standard band + median line. Saves to
 `filename` if given.
 
 Throws `ArgumentError` if no `ActivityGP` is in the params noise
@@ -65,8 +52,9 @@ function plot_activity_gp_latent(chains, params::Params, data::Data;
                xlabel = "Time (BJD)",
                ylabel = "Latent G(t)",
                yticks = Makie.WilkinsonTicks(4))
-    _band_stack!(ax, pred.t_pred, _bands123(pred.G_samples))
-    lines!(ax, pred.t_pred, pred.G_mean;
+    bands = _bands123(pred.G_samples)
+    _band_stack!(ax, pred.t_pred, bands)
+    lines!(ax, pred.t_pred, bands.median;
              color = NEREUS_COLORS.post, linewidth = 2)
     hlines!(ax, [0.0]; color = NEREUS_COLORS.zero_line,
              linestyle = :dash, linewidth = 1.0)
@@ -98,8 +86,18 @@ function plot_activity_gp_decomposition(chains, params::Params, data::Data;
                                           figsize::Tuple{Int, Int} = (900, 700),
                                           rng::Random.AbstractRNG = Random.MersenneTwister(0))
     set_theme!(nereus_theme())
-    decomp = activity_gp_decompose_rv(chains, params, data;
-                                        n_draws = n_draws, rng = rng)
+    # Predict the cadences and display grid together: failed draws are
+    # rejected globally, and the band and corrected points use identical draws.
+    grid = sort!(unique!(vcat(collect(range(extrema(data.t_rv)...; length=500)), data.t_rv)))
+    pred = activity_gp_predict(chains, params, data; t_pred=grid, n_draws, rng)
+    act = pred.G_samples .* permutedims(pred.Vc_samples) .+
+          pred.dG_dt_samples .* permutedims(pred.Vr_samples)
+    actb = _bands123(act)
+    at_data = [searchsortedfirst(grid,t) for t in data.t_rv]
+    corrected = data.rv .- actb.median[at_data]
+    corrected_err = sqrt.(data.rv_err .^ 2 .+ ((actb.hi1[at_data] .- actb.lo1[at_data]) ./ 2).^2)
+    decomp = (; t_rv=data.t_rv, rv_inst=data.rv_inst, rv_data=data.rv,
+                rv_corrected=corrected, rv_corrected_err=corrected_err)
 
     fig = Figure(; size = figsize, figure_padding = (28, 14, 14, 10))
     ax_top = Axis(fig[1, 1];
@@ -130,20 +128,8 @@ function plot_activity_gp_decomposition(chains, params::Params, data::Data;
                    markersize = 7, strokewidth = 0.4, strokecolor = :black)
     end
 
-    # Activity band on top panel (re-sample on a smooth dense grid). Propagate
-    # the RV-activity contribution PER DRAW — act_d(t) = Vc_d·G_d(t) + Vr_d·Ġ_d(t)
-    # — then take quantiles, rather than multiplying mean Vc/Vr into the G band
-    # (the quantile of a product ≠ product of quantiles).
-    pred = activity_gp_predict(chains, params, data; n_draws = n_draws,
-                                 rng = rng)
-    act = similar(pred.G_samples)
-    @inbounds for d in axes(pred.G_samples, 2)
-        act[:, d] .= pred.Vc_samples[d] .* view(pred.G_samples, :, d) .+
-                     pred.Vr_samples[d] .* view(pred.dG_dt_samples, :, d)
-    end
-    actb = _bands123(act)
     _band_stack!(ax_top, pred.t_pred, actb)
-    lines!(ax_top, pred.t_pred, actb.mn;
+    lines!(ax_top, pred.t_pred, actb.median;
              color = NEREUS_COLORS.post, linewidth = 2)
 
     hlines!(ax_bot, [0.0]; color = NEREUS_COLORS.zero_line,

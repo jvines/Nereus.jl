@@ -146,20 +146,10 @@ function plot_rv_activity_corr(chains, params, data;
         let cut = _sorted_intersect(active_idx, top_idx)
             isempty(cut) || (active_idx = cut)
         end
-        set_theta_best_lp!(theta_med, chains, params, active_idx)
-
-        preds, _ = rv_predictions(theta_med, data)
-        residuals = data.rv .- preds
-        if subtract_gp
-            gp_at_data = try
-                channel_gp_mean_at(theta_med, residuals, data.rv_err .^ 2,
-                                   data.t_rv, data.t_rv, data.rv_inst, :rv; data = data)
-            catch err
-                @warn "GP mean failed in the activity-correlation plot; residuals keep it" exception = err
-                nothing
-            end
-            gp_at_data === nothing || (residuals = residuals .- gp_at_data)
-        end
+        theta_med = _theta_median(chains, params; active_idx=active_idx)
+        ps = _rv_posterior_data(chains, params, data,
+                    _fold_draws(active_idx, n_samples, MersenneTwister(1)); subtract_gp)
+        residuals = ps.bands.residuals.median
 
         inst_names = params.config.instruments.rv_names
         ind_names = _ind_sorted(keys(data.indicators))
@@ -168,12 +158,7 @@ function plot_rv_activity_corr(chains, params, data;
             _is_sb2_data(data) && (inst_mask = inst_mask .& (data.rv_comp .== 1))
             count(inst_mask) >= 3 || continue
 
-            gamma = try
-                Float64(rv_gamma(theta_med, ii))
-            catch
-                0.0
-            end
-            rv = data.rv[inst_mask] .- gamma
+            rv = data.rv[inst_mask] .- ps.bands.gamma.median[inst_mask]
             res = residuals[inst_mask]
             err = data.rv_err[inst_mask]
             # line weights: RV errors with the instrument's fitted jitter in quadrature
@@ -309,7 +294,7 @@ function plot_rv_activity_corr(chains, params, data;
             end
 
             Colorbar(ga[1:nrow, ncol + 1]; colormap = NEREUS_CMAP, limits = (0, span_t),
-                     label = "BJD - $(round(Int, tmin))", labelsize = 20, ticklabelsize = 16)
+                     label = "BJD - $(round(Int, tmin)) (d)", labelsize = 20, ticklabelsize = 16)
 
             if output !== nothing
                 mkpath(joinpath(output, "models"))

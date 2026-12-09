@@ -41,7 +41,7 @@ function plot_trace(chains, params;
             samp_arr = _iter_chain_view(chains, sym)   # (n_iter, n_chain), in place
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1];
-                        xlabel="Iteration", ylabel=_param_display_name(name, params))
+                        xlabel="Iteration", ylabel=_sci_label(name, params; show_unit = false))
             # Multi-chain: separate thin lines so the eye can spot stuck
             # walkers / mode-hopping, in ONE plot object. CairoMakie's vector
             # exporter allocates an axis-sized raster per rasterized object;
@@ -115,7 +115,7 @@ function plot_histograms(chains, params;
                 continue
             end
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=_param_display_name(name, params), ylabel="Density")
+            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Density")
 
             hist!(ax, samp; bins=n_bins, normalization=:pdf,
                    color=(NEREUS_COLORS.hist_face, HIST_ALPHA),
@@ -229,7 +229,7 @@ function plot_posteriors(chains, params;
 
             # Full posterior
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=_param_display_name(name, params), ylabel="Posterior")
+            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior")
             _lnp_density!(ax, samp, lp; cbar = fig[1, 2])
             _keep_fig!(figs, name, fig)
             if output !== nothing
@@ -242,7 +242,7 @@ function plot_posteriors(chains, params;
             cherry_mask = (lp_max .- lp) .< 2 * log(150)
             if count(cherry_mask) > 10
                 fig2 = Figure(; size=figsize)
-                ax2 = Axis(fig2[1, 1]; xlabel=_param_display_name(name, params), ylabel="Posterior")
+                ax2 = Axis(fig2[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior")
                 _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask]; cbar = fig2[1, 2])
                 if output !== nothing
                     _save_plot(joinpath(output, "posteriors",
@@ -584,6 +584,23 @@ function plot_corner(chains, params;
                                color = (first(cool_pastel(1)), 0.45)),
              _CornerContour(color = :black))
         fig = Base.invokelatest(pairplot, data_nt => layers; labels, pin...)
+        if density === :hexbin
+            bins = [p for ax in fig.content if ax isa Axis for p in ax.scene.plots
+                    if p isa Hexbin]
+            if !isempty(bins)
+                # One count scale across all panels makes the shared colorbar
+                # meaningful even when their peak densities differ.
+                hi = maximum(maximum(p.count_hex[]) for p in bins)
+                limits = (1.0, max(10.0, hi))
+                foreach(p -> p.colorrange = limits, bins)
+                # These body-only layers omit the diagonal: N parameters
+                # occupy N-1 rows and columns in PairPlots.
+                n = length(pnames) - 1
+                Colorbar(fig[1:n, n + 1], first(bins);
+                         label = "Draws per bin")
+                Makie.resize_to_layout!(fig)
+            end
+        end
 
         if output !== nothing
             mkpath(output)

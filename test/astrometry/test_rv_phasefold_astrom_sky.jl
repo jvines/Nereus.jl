@@ -2,7 +2,7 @@
 # companion): built for a synthetic RV + two-mission IAD fit in both colourings,
 # and the expected files written.
 
-using Nereus, Test, Random, MCMCChains
+using Nereus, Test, Random, MCMCChains, Statistics
 using Nereus: IADData
 
 function _rvsky_target(; seed = 5, relAST = nothing)
@@ -110,22 +110,69 @@ end
                                            planet_idx = 1, color_by = cb,
                                            n_draws = 50, output = dir)
         @test !isempty(fig.content)
+        if cb === :bjd
+            @test only(c for c in fig.content if c isa Nereus.Makie.Colorbar).label[] == "BJD (d)"
+            leg = first(c for c in fig.content if c isa Nereus.Legend)
+            entries = [e for (_, es) in leg.entrygroups[] for e in es]
+            @test all(e -> only(e.elements).attributes[:markercolor][] isa Vector, entries)
+            rvax = first(c for c in fig.content if c isa Nereus.Axis)
+            points = [p for p in rvax.scene.plots if p isa Nereus.Makie.Scatter &&
+                      p.color[] isa Vector{<:Real}]
+            @test length(points) == length(entries)
+            for (entry, p) in zip(entries, points)
+                el = only(entry.elements)
+                @test el.attributes[:alpha][] == p.alpha[]
+                @test all(c -> Float32(c) in p.color[], el.attributes[:markercolor][])
+            end
+        end
         files = readdir(joinpath(dir, "models"))
         @test "rv_phasefold_astrom_sky_K1.png" in files
         @test "rv_phasefold_astrom_sky_K1_gaia.png" in files
+        # The combined panel shares the exact RV grid and envelopes, including
+        # periastron registration and the pointwise posterior median.
+        rvfig = plot_rv_phasefold(chains, target.params, target.data;
+                                  planet=1, color_by=cb, n_draws=50)
+        Mk = Nereus.CairoMakie.Makie
+        rvax = first(c for c in rvfig.content if c isa Nereus.Axis)
+        jointax = first(c for c in fig.content if c isa Nereus.Axis)
+        rb = [p for p in rvax.scene.plots if p isa Mk.Band]
+        jb = [p for p in jointax.scene.plots if p isa Mk.Band]
+        @test length(rb) == length(jb) == 3
+        for (r,j) in zip(rb,jb), side in 1:2
+            @test r[side][] == j[side][]
+        end
     end
     @test_throws ArgumentError plot_rv_phasefold_astrom_sky(chains, target.params,
                                    target.data; color_by = :phase)
     @test "rv_phasefold_astrom_sky" in Nereus._KNOWN_PLOTS
 end
 
+@testset "sky orbit time colour has units and a matching legend" begin
+    target, chains = _rvsky_target()
+    fig = plot_orbit_skyplane(chains, target.params, target.data; n_draws = 2)
+    cb = only(c for c in fig.content if c isa Nereus.Makie.Colorbar)
+    @test endswith(cb.label[], " (d)")
+    ax = first(c for c in fig.content if c isa Nereus.Axis)
+    leg = only(c for c in fig.content if c isa Nereus.Legend)
+    for (_, entries) in leg.entrygroups[], entry in entries
+        series = [p for p in ax.scene.plots if p isa Nereus.Makie.Scatter &&
+                  p.color[] isa Vector{<:Real} && haskey(p.attributes, :label) &&
+                  (p.label[] isa Pair ? first(p.label[]) : p.label[]) == entry.label[]]
+        isempty(series) && continue
+        p = only(series)
+        colours = only(entry.elements).attributes[:markercolor][]
+        @test colours isa Vector
+        @test all(c -> Float32(c) in p.color[], colours)
+    end
+end
+
 @testset "relative astrometry scaled onto the reflex orbit" begin
     rel_t = [56900.0, 57300.0, 58000.0, 58700.0]
-    # Synthetic companion: measurements ON the best-fit relative orbit.
+    # Synthetic companion: measurements on one known physical orbit.
     target0, chains = _rvsky_target(; relAST = RelAstromData(t = rel_t,
         ra_off = zeros(4), dec_off = zeros(4), ra_err = fill(0.5, 4),
         dec_err = fill(0.7, 4), corr = zeros(4)))
-    theta = Nereus._theta_best_lp(chains, target0.params)
+    theta = Nereus._theta_from_chain_row(chains, target0.params, 1)
     orb, _ = Nereus._planet_orbit(theta, 1, Nereus.astrom_M_pri(theta),
                                  Nereus.astrom_plx(theta), target0.data.t_ref)
     rel_pts = [Nereus.relastrom_offset(orb, t) for t in target0.data.relastrom.t]
@@ -135,10 +182,19 @@ end
     S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
     R = S.relative
     @test R !== nothing
-    # The scaled points sit on the reflex orbit at their epochs.
-    orbit_scale = maximum(abs, vcat(S.x_t, S.y_t))
-    @test maximum(abs, R.xn .- R.xm) < 1e-6 * orbit_scale
-    @test maximum(abs, R.yn .- R.ym) < 1e-6 * orbit_scale
+    # Both the projected model and the photocentre scaling are medians of
+    # these same draws; correlated mass/orientation scatter is kept per draw.
+    xm,ym = Vector{Float64}[],Vector{Float64}[]
+    for i in S.draw_idx
+        draw = Nereus._theta_from_chain_row(chains,target.params,i)
+        orb,Ms = Nereus._planet_orbit(draw,1,astrom_M_pri(draw),astrom_plx(draw),target.data.t_ref)
+        pts = [Nereus.star_reflex_offset(orb,t,Ms) for t in target.data.relastrom.t]
+        push!(xm,first.(pts)); push!(ym,last.(pts))
+    end
+    @test R.xm ≈ vec(Statistics.median(reduce(vcat,permutedims.(xm)); dims=1))
+    @test R.ym ≈ vec(Statistics.median(reduce(vcat,permutedims.(ym)); dims=1))
+    @test R.xn ≈ R.factor .* rel.ra_off
+    @test R.yn ≈ R.factor .* rel.dec_off
     # factor = -(B - β) for this dark companion: opposite sign, |f| < 1.
     @test R.factor < 0 && abs(R.factor) < 1
     @test R.σx ≈ abs(R.factor) .* rel.ra_err
