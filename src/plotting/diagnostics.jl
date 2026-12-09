@@ -4,16 +4,50 @@ using Statistics: mean, std, median, median!, quantile, quantile!
 using PairPlots                 # top-level load avoids world-age in plot_corner
 using PairPlots: pairplot       # pull the entry-point into local scope
 
-"""
-    _histogram_data(chains, name, params; n_bins=30)
+# Positive linear binning and direct spatial convolution. Store only occupied
+# grid nodes so remote tails cannot force a huge allocation. Use spacing much
+# finer than h/4 to match a brute-force Gaussian sum to 1e-6 relative accuracy.
+function _histogram_kde(values, points; bandwidth)
+    h = bandwidth
+    spacing = h / 4096
+    lo, hi = first(points) - 8h, last(points) + 8h
+    weights = Dict{Int,Float64}()
+    for x in values
+        lo <= x <= hi || continue
+        position = (x - lo) / spacing
+        node = floor(Int, position)
+        fraction = position - node
+        weights[node] = get(weights, node, 0.0) + (1 - fraction)
+        weights[node + 1] = get(weights, node + 1, 0.0) + fraction
+    end
+    nodes = sort!(collect(keys(weights)))
+    grid = lo .+ nodes .* spacing
+    mass = [weights[node] for node in nodes]
+    density = zeros(length(points))
+    normalisation = length(values) * h * sqrt(2pi)
+    for (i, x) in enumerate(points)
+        left = searchsortedfirst(grid, x - 8h)
+        right = searchsortedlast(grid, x + 8h)
+        for j in left:right
+            density[i] += mass[j] * exp(-0.5 * ((x - grid[j]) / h)^2)
+        end
+        density[i] /= normalisation
+    end
+    return density
+end
 
-Histogram and KDE from the same central 99% of draws, in the science tables'
-units. On a log axis both densities are per unit log10(x), and both are
-normalised to unit area over the displayed range. Statistics retain the full
-sample. A constant central range (including a constant chain) has no density.
 """
-function _histogram_data(chains, name, params; n_bins::Int=30)
-    n_bins > 0 || throw(ArgumentError("n_bins must be positive"))
+    _histogram_data(chains, name, params; n_bins=nothing)
+
+Histogram of the central 99% of draws, in the science tables' units, with
+Freedman–Diaconis bins (at most 200 unless `n_bins` is specified). The KDE uses
+all draws and is scaled by the retained fraction to match the bars' conditional
+density. Plot quantiles are not support boundaries. On a log axis both densities
+are per unit log10(x). Statistics retain the full sample. A constant central
+range (including a constant chain) has no density.
+"""
+function _histogram_data(chains, name, params; n_bins::Union{Nothing,Int}=nothing)
+    n_bins === nothing || n_bins > 0 || throw(ArgumentError("n_bins must be positive"))
     samp = _draws(chains, Symbol(name))
     last(sci_param_unit(name, params)) && (samp = rad2deg.(samp))
     isempty(samp) && return nothing
@@ -26,7 +60,15 @@ function _histogram_data(chains, name, params; n_bins::Int=30)
 
     logx = lo > 0 && hi / lo > 100
     values = logx ? log10.(samples) : samples
-    edges_u = range(logx ? log10(lo) : lo, logx ? log10(hi) : hi; length=n_bins + 1)
+    lo_u, hi_u = logx ? (log10(lo), log10(hi)) : (lo, hi)
+    if n_bins === nothing
+        q25, q75 = quantile(values, [0.25, 0.75])
+        width = 2 * (q75 - q25) / cbrt(length(values))
+        # Nonconstant discrete draws can have zero IQR; keep the fallback bounded.
+        target = width > 0 ? (hi_u - lo_u) / width : sqrt(length(values))
+        n_bins = ceil(Int, clamp(target, 1, 200))
+    end
+    edges_u = range(lo_u, hi_u; length=n_bins + 1)
     counts = zeros(Int, n_bins)
     # Include the upper endpoint in the last bin, also when a quantile lands
     # exactly on a draw. Clipping has already excluded everything out of range.
@@ -36,13 +78,15 @@ function _histogram_data(chains, name, params; n_bins::Int=30)
     density = counts ./ (length(samples) .* diff(edges_u))
 
     kd = PairPlots.KernelDensity
-    estimate = kd.InterpKDE(kd.kde(values))
+    # Nonpositive draws lie outside the log coordinate's domain. They cannot
+    # contribute to a log-density; the count scaling below preserves their mass.
+    all_values = logx ? log10.(filter(>(0), samp)) : samp
+    bandwidth = kd.default_bandwidth(all_values)
     kde_u = collect(range(first(edges_u), last(edges_u); length=1025))
-    kde_y = max.(0.0, pdf.(Ref(estimate), kde_u))
-    # A KDE's kernels extend beyond the displayed window. Normalise the part
-    # actually drawn, matching the histogram of the retained samples.
-    area = sum(diff(kde_u) .* (kde_y[1:end-1] .+ kde_y[2:end]) ./ 2)
-    kde_y ./= area
+    kde_y = _histogram_kde(all_values, kde_u; bandwidth)
+    # Match the bars' N_in_range normalisation without renormalising the curve
+    # over the window, which would depend on kernel leakage at the clip edges.
+    kde_y .*= length(all_values) / length(samples)
     edges = logx ? 10.0 .^ edges_u : collect(edges_u)
     kde_x = logx ? 10.0 .^ kde_u : kde_u
     edges[1], edges[end] = lo, hi
@@ -130,12 +174,15 @@ end
 """
     plot_histograms(chains, params;
                      output=nothing, fmt=:png, figsize=FIG_HIST,
-                     n_bins=30)
+                     n_bins=nothing)
 
 Parameter posterior histograms with a KDE and statistics. The x range is the
 0.5–99.5% quantile interval, with the number of excluded draws annotated.
 Positive ranges spanning more than two decades use log bins and densities per
-unit log10(x). Angles use the science tables' degree conversion and unit labels.
+unit log10(x). Bin widths follow Freedman–Diaconis in the axis coordinates, with
+at most 200 bins by default; `n_bins` overrides the automatic count. The KDE uses
+the full sample, scaled to the bars' retained-sample density, without treating
+the clip edges as support boundaries. Angles use the science tables' degree conversion and unit labels.
 Returns one figure per parameter (empty during batch rendering).
 """
 function plot_histograms(chains, params;
@@ -143,7 +190,7 @@ function plot_histograms(chains, params;
                           fmt::Symbol=:png,
                           save_pdf::Bool=false,
                           figsize=FIG_HIST,
-                          n_bins::Int=30)
+                          n_bins::Union{Nothing,Int}=nothing)
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         chain_names = Set(names(chains, :parameters))

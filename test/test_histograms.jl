@@ -2,6 +2,13 @@ using Test, Nereus, MCMCChains, Statistics, Distributions, CairoMakie
 
 _hist_area(x, y) = sum(diff(x) .* (y[1:end-1] .+ y[2:end]) ./ 2)
 
+function _hist_narrow_peak_tail()
+    n = 19_000
+    core = 1237 .+ 50 .* quantile.(Normal(), ((1:n) .- 0.5) ./ n)
+    return vcat(core, range(200, 1000; length=200),
+                range(1400, 6000; length=800))
+end
+
 function _hist_fixture()
     n = 20_000
     z = quantile.(Normal(), ((1:n) .- 0.5) ./ n)
@@ -13,6 +20,28 @@ function _hist_fixture()
     ch = Chains(hcat(tail, 10.0 .^ z, deg2rad.(120 .+ 8 .* z)),
                 [:P_k1, :K_k1, :inc_k1])
     return params, ch, tail
+end
+
+@testset "direct Gaussian KDE without aliasing" begin
+    @test isdefined(Nereus, :_histogram_kde)
+    if isdefined(Nereus, :_histogram_kde)
+        h = 10.0
+        core = collect(range(1236.0, 1238.0; length=19_000))
+        x = vcat(core, range(1e4, 1e6; length=1000))
+        xs = collect(500.0:0.5:2000.0)
+        y = Nereus._histogram_kde(x, xs; bandwidth=h)
+        peak = argmax(y)
+        @test all(isfinite, y)
+        @test all(>=(0), y)
+        @test all(>=(0), diff(y[1:peak]))
+        @test all(<=(0), diff(y[peak:end]))
+        far = (xs .< minimum(core) - 10h) .| (xs .> maximum(core) + 10h)
+        @test all(y[far] .< 1e-6maximum(y))
+        # Dropping the far tail must preserve the full-sample normalisation.
+        expected_peak = sum(pdf.(Normal(xs[peak], h), core)) / length(x)
+        @test maximum(y) ≈ expected_peak rtol=1e-6
+        @test Nereus._histogram_kde([1e6], xs; bandwidth=h) == zeros(length(xs))
+    end
 end
 
 @testset "histogram range, KDE and degrees" begin
@@ -60,6 +89,71 @@ end
             bimodal = Nereus._histogram_data(Chains(reshape(x, :, 1), [:K_k1]),
                                              "K_k1", params)
             @test bimodal.kde_y[argmin(abs.(bimodal.kde_x))] < 0.1maximum(bimodal.kde_y)
+        end
+
+        @testset "KDE agrees with a brute-force Gaussian sum" begin
+            for x in ([-1.73, -0.41, 0.13, 0.89, 1.42, 2.17],
+                      10.0 .^ [-2.1, -0.9, -0.1, 0.6, 1.3, 2.4])
+                d = Nereus._histogram_data(Chains(reshape(x, :, 1), [:K_k1]),
+                                           "K_k1", params)
+                u = d.logx ? log10.(x) : x
+                xs = d.logx ? log10.(d.kde_x) : d.kde_x
+                h = Nereus.PairPlots.KernelDensity.default_bandwidth(u)
+                expected = [sum(pdf.(Normal(t, h), u)) / length(d.samples) for t in xs]
+                @test all(isapprox.(d.kde_y, expected; rtol=1e-6, atol=0))
+            end
+        end
+
+        @testset "narrow peak with a long tail" begin
+            x = _hist_narrow_peak_tail()
+            d = Nereus._histogram_data(Chains(reshape(x, :, 1), [:P_k1]),
+                                       "P_k1", params)
+            @test !d.logx
+            @test d.limits[1] < 700 && d.limits[2] > 5000
+            @test length(d.counts) <= 200
+            @test maximum(diff(d.edges)) <= 50 / 2
+            @test maximum(d.density) ≈ maximum(d.kde_y) rtol=0.1
+        end
+
+        @testset "Freedman–Diaconis bins in axis coordinates" begin
+            for name in ("P_k1", "K_k1")
+                d = Nereus._histogram_data(ch, name, params)
+                u = d.logx ? log10.(d.samples) : d.samples
+                lo, hi = d.logx ? log10.(d.limits) : d.limits
+                q25, q75 = quantile(u, [0.25, 0.75])
+                width = 2 * (q75 - q25) / cbrt(length(u))
+                expected = clamp(ceil(Int, (hi - lo) / width), 1, 200)
+                @test length(d.counts) == expected
+                fixed = Nereus._histogram_data(ch, name, params; n_bins=17)
+                @test length(fixed.counts) == 17
+                @test_throws ArgumentError Nereus._histogram_data(ch, name, params; n_bins=0)
+            end
+            # A nonconstant sample can still have zero IQR.
+            x = vcat(zeros(100), ones(800), fill(2.0, 100))
+            d = Nereus._histogram_data(Chains(reshape(x, :, 1), [:K_k1]), "K_k1", params)
+            @test 1 <= length(d.counts) <= 200
+            @test all(isfinite, d.density)
+        end
+
+        @testset "KDE retains clipped tails without edge correction" begin
+            n = 20_000
+            z = quantile.(Normal(), ((1:n) .- 0.5) ./ n)
+            for x in (1237 .+ 50 .* z, 10.0 .^ z)
+                d = Nereus._histogram_data(Chains(reshape(x, :, 1), [:K_k1]),
+                                           "K_k1", params)
+                u = d.logx ? log10.(x) : x
+                xs = d.logx ? log10.(d.kde_x) : d.kde_x
+                # Density must fall as we move outwards towards either clip edge.
+                @test all(diff(d.kde_y[1:100]) .> 0)
+                @test all(diff(d.kde_y[end-99:end]) .< 0)
+                # Direct full-sample Gaussian KDE: clipped draws still contribute
+                # kernels near the edges, and scaling uses counts, not curve area.
+                bw = Nereus.PairPlots.KernelDensity.default_bandwidth(u)
+                for i in (1, 20, 100, 513, 926, 1006, 1025)
+                    expected = sum(pdf.(Normal(xs[i], bw), u)) / length(d.samples)
+                    @test d.kde_y[i] ≈ expected rtol=0.005
+                end
+            end
         end
 
         @testset "angle conversion follows the table registry" begin
@@ -129,10 +223,17 @@ end
             end
             @test occursin("deg", string(only(filter(c -> c isa Axis,
                 figs["inc_k1"].content)).xlabel[]))
-            # Opt-in artifact for the requested manual visual check.
-            png = get(ENV, "NEREUS_HIST_CHECK_PNG", "")
-            isempty(png) || Nereus._save_plot(png, figs["P_k1"])
             foreach(Nereus._release_scene!, values(figs))
         end
+        # Render the long-tail regression itself, including a second planet slot.
+        tail_params = Params(; max_kplanet=2, planet_modes=[RVAS, RVAS], stability=:none,
+            parametrization=ParametrizationConfig(time=:Mo, ew=:ew),
+            instruments=InstrumentConfig(rv=["SIM"]))
+        tail_chain = Chains(reshape(_hist_narrow_peak_tail(), :, 1), [:P_k2])
+        tail_figs = plot_histograms(tail_chain, tail_params)
+        @test haskey(tail_figs, "P_k2")
+        png = get(ENV, "NEREUS_HIST_CHECK_PNG", "")
+        isempty(png) || Nereus._save_plot(png, tail_figs["P_k2"])
+        foreach(Nereus._release_scene!, values(tail_figs))
     end
 end

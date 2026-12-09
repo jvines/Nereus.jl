@@ -559,11 +559,17 @@ columns are skipped automatically with an info log — common for NS
 top-N-by-weight chains where a parameter lands on a prior bound. Writes
 `traces/*.png`.
 
-### `plot_histograms(chains, params; output, n_bins=30, save_pdf)`
+### `plot_histograms(chains, params; output, n_bins=nothing, save_pdf)`
 
-Per-parameter posterior histograms with a Gaussian-fit overlay and a
-stats box (`median`, `+(84%−50%)`, `−(50%−16%)`). Writes
-`histograms/*.png`.
+Per-parameter posterior histograms over the central 0.5–99.5% quantile range,
+with Freedman–Diaconis bins (at most 200 by default; `n_bins` overrides the count).
+Positive ranges spanning more than two decades use log bins and density per
+log₁₀ unit. The KDE uses all draws and is scaled by total/retained draw count to
+match the bars' density, without reflection at the plot edges. Positive linear
+binning and direct Gaussian convolution within eight bandwidths avoid FFT
+aliasing and negative ringing from distant tails. Angles use the science tables'
+degree units. A stats box reports `median`, `+(84%−50%)`,
+`−(50%−16%)`, with the clipped count annotated. Writes `histograms/*.png`.
 
 ### `plot_posteriors(chains, params; output, save_pdf)`
 
