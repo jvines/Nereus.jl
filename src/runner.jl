@@ -117,8 +117,6 @@ function run_job(cfg::AbstractDict)
 
         # --- Save outputs ----------------------------------------------
         chains = result.chains
-        star = _resolve_photometry_star(star, params, data;
-            specs=(_get(cfg, :data; default=Dict()),))
         # Re-chart every full-circle angle (Mo, Ω, λ; ω under :ew) before
         # anything reads a draw: seam into the emptiest arc of its posterior,
         # median inside the user's window. Without it a posterior centred on
@@ -140,7 +138,18 @@ function run_job(cfg::AbstractDict)
         chains isa MCMCChains.Chains &&
             recenter_circular!(chains, params; transforms = (target.transform,))
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
+        if hasproperty(result,:transdim_moves)
+            result.transdim_moves isa TransDimMoveLog &&
+                save_transdim_moves(joinpath(out_dir,"transdim_moves.csv"),result.transdim_moves)
+            if hasproperty(result,:informed_context) && result.informed_context !== nothing
+                open(joinpath(out_dir,"informed_context.json"),"w") do io
+                    JSON3.write(io,result.informed_context)
+                end
+            end
+        end
 
+        star = _resolve_photometry_star(star, params, data;
+            specs=(_get(cfg, :data; default=Dict()),))
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
@@ -405,7 +414,7 @@ const _KNOWN_SAMPLERS       = Tuple(sort!(collect(setdiff(keys(ENGINES), _RUNNER
 const _SAMPLERS_REQUIRE_TD  = Set(("transdim_pt_emcee", "rjmcmc", "moms",
                                     "daedalus"))
 const _KNOWN_BIRTH_STRATEGIES = ("PriorBirth", "InformedBirth",
-                                  "JointInformedBirth", "DonorBirth",
+                                  "JointInformedBirth", "PosteriorInformedBirth", "DonorBirth",
                                   "MoMSBirth")
 # Plot names that no longer exist, with what replaces them: a config asking for
 # one fails validation with this message rather than as an unknown name.
@@ -648,6 +657,13 @@ function _validate_config(cfg::AbstractDict)
         end
         if _has(cfg, :transdim) && _get(cfg, :transdim) !== false
             td = _get(cfg, :transdim)
+            _has(nm,:init_state) && _has(td,:noise_init_state) && push!(errs,
+                "set noise_menu.init_state or transdim.noise_init_state, not both")
+            for key in (:state_posterior, :state_posterior_weight)
+                tdkey=Symbol("noise_",key)
+                _has(nm,key) && _has(td,tdkey) && push!(errs,
+                    "set noise_menu.$key or transdim.$tdkey, not both")
+            end
             (isempty(_get(td, :toggleable; default = [])) &&
              isempty(_get(td, :noise_exclusion_groups; default = []))) || push!(errs,
                 "transdim.toggleable/noise_exclusion_groups cannot be set with `noise_menu` (the menu defines both)")
@@ -2338,13 +2354,26 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
 
     td_block = _get(cfg, :transdim; default = nothing)
     td_off = td_block === false
+    if td_block !== nothing && !td_off && _has(td_block,:move_log) && name != "transdim_pt_emcee"
+        throw(ArgumentError("transdim.move_log requires transdim_pt_emcee"))
+    end
+    if td_block !== nothing && !td_off && _has(td_block,:informed_context) && name != "transdim_pt_emcee"
+        throw(ArgumentError("transdim.informed_context requires transdim_pt_emcee"))
+    end
+    menu_options = _get(cfg,:noise_menu;default=nothing)
+    requested_noise_state = (menu_options !== nothing &&
+        (_has(menu_options,:init_state) || _has(menu_options,:state_posterior))) ||
+        (td_block !== nothing && td_block !== false && _has(td_block,:noise_init_state))
+    requested_noise_state && name != "transdim_pt_emcee" && throw(ArgumentError(
+        "noise initial states and state_posterior require transdim_pt_emcee"))
     # Toggleable models named by reference resolve against the target's own
     # noise models: the objects the sampler matches by identity.
     nm_run = target.params.config.noise_models
     nm_cfg = _get(cfg, :noise_models; default = nothing)
     td = (td_block === nothing || td_off) ? nothing :
          _build_transdim(td_block; menu = menu, noise_models = nm_run,
-                         noise_models_cfg = nm_cfg)
+                         noise_models_cfg = nm_cfg, menu_cfg = _get(cfg,:noise_menu;default=nothing),
+                         params = name == "transdim_pt_emcee" ? without_density_reparam(target).params : target.params)
     # Naming the trans-dim sampler is trans-dim mode: max_kplanet is the model's,
     # unless `"transdim": false` contradicts it.
     if name in _SAMPLERS_REQUIRE_TD && td === nothing
@@ -2352,7 +2381,8 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
                         "`transdim` is false; drop it or choose pt_emcee")
         td = _build_transdim(Dict{Symbol,Any}(:max_kplanet => Int(_get(
                  _get(cfg, :model; default = Dict()), :max_kplanet; default = 1)));
-             menu = menu, noise_models = nm_run)
+             menu = menu, noise_models = nm_run,
+             menu_cfg = _get(cfg,:noise_menu;default=nothing), params = target.params)
     end
 
     if name == "pt_emcee"
@@ -2362,9 +2392,19 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         return sample_pt_emcee(target, data; kw...)
     elseif name == "transdim_pt_emcee"
         td === nothing && error("transdim_pt_emcee requires `transdim` block")
+        if td_block !== nothing && td_block !== false && _has(td_block,:move_log)
+            haskey(kw,:move_log) && throw(ArgumentError(
+                "set move_log in transdim or sampler.kwargs, not both"))
+            kw[:move_log] = _get(td_block,:move_log)
+        end
         kw[:offset_shift] = (td_block !== nothing && td_block !== false &&
                             _has(td_block, :offset_shift)) ?
             _transdim_offset_shift(td_block) : get(kw, :offset_shift, true)
+        if td_block !== nothing && td_block !== false && _has(td_block, :informed_context)
+            haskey(kw,:informed_context) && throw(ArgumentError(
+                "set informed_context in transdim or sampler.kwargs, not both"))
+            kw[:informed_context] = _get(td_block,:informed_context)
+        end
         return sample_transdim_pt_emcee(target, data; td = td, kw...)
     elseif name == "pt"
         # `pt_warm` used to be a second engine here; it is now
@@ -2673,7 +2713,7 @@ The sampler's `informed_birth_fraction` kwarg overrides the informed share.
 to preserve the weighted RV means during planet births and deaths.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
-                         noise_models_cfg = nothing)
+                         noise_models_cfg = nothing, params = nothing, menu_cfg = nothing)
     _transdim_offset_shift(td_cfg)
     informed_weight = _has(td_cfg, :informed_weight) ?
         _get(td_cfg, :informed_weight) : 0.5
@@ -2682,7 +2722,23 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
     explicit_births = _has(td_cfg, :birth_strategies)
     bstr = String.(_get(td_cfg, :birth_strategies;
                        default = ["PriorBirth", "InformedBirth"]))
-    strategies = [_BIRTH_TYPES[s]() for s in bstr]
+    strategies = BirthStrategy[]
+    for s in bstr
+        if s == "PosteriorInformedBirth"
+            params === nothing && throw(ArgumentError("birth posterior fitting requires params"))
+            sources = _get(td_cfg,:birth_posterior;default=nothing)
+            sources === nothing && throw(ArgumentError("PosteriorInformedBirth requires transdim.birth_posterior"))
+            mapping = Dict(String(k)=>String(v) for (k,v) in pairs(
+                _get(td_cfg,:birth_posterior_mapping;default=Dict())))
+            draws=Dict(k=>v for (k,v) in pairs(sources)
+                if string(k) ∉ ("nuisance","death_posterior"))
+            nuisance=_get(sources,:nuisance;default=nothing)
+            death_posterior=_get(sources,:death_posterior;default=nothing)
+            push!(strategies,PosteriorInformedBirth(params,draws;mapping,nuisance,death_posterior))
+        else
+            push!(strategies,_BIRTH_TYPES[s]())
+        end
+    end
     weights = explicit_births ?
         Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies)))) :
         Float64[1 - informed_weight, informed_weight]
@@ -2722,7 +2778,22 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                                         for g in grp_idx]
         end
     end
+    mi = menu_cfg === nothing ? nothing : _get(menu_cfg,:init_state;default=nothing)
+    ti = _get(td_cfg,:noise_init_state;default=nothing)
+    mi !== nothing && ti !== nothing && throw(ArgumentError(
+        "set noise_menu.init_state or transdim.noise_init_state, not both"))
+    posterior_settings=map((:state_posterior,:state_posterior_weight),(nothing,0.5)) do key,default
+        tdkey=Symbol("noise_",key)
+        mv=menu_cfg === nothing ? nothing : _get(menu_cfg,key;default=nothing)
+        tv=_get(td_cfg,tdkey;default=nothing)
+        mv !== nothing && tv !== nothing && throw(ArgumentError(
+            "set noise_menu.$key or transdim.$tdkey, not both"))
+        mv === nothing ? (tv === nothing ? default : tv) : mv
+    end
     td = TransDimConfig(
+        noise_init_state = mi === nothing ? ti : mi,
+        noise_state_posterior = posterior_settings[1],
+        noise_state_posterior_weight = posterior_settings[2],
         max_kplanet       = Int(_get(td_cfg, :max_kplanet; required = true)),
         birth_strategies  = strategies,
         birth_weights     = weights,
@@ -2733,7 +2804,7 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
         toggleable        = toggleable,
         noise_exclusion_groups = groups,
     )
-    noise_models === nothing || _check_td_coactivity(td, noise_models)
+    noise_models === nothing || (_check_td_coactivity(td, noise_models); _noise_initial_members(td,noise_models))
     return td
 end
 
@@ -4031,8 +4102,12 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
                               "message" => c.message) for c in report.checks),
         )
         for c in report.checks
-            c.name === :occupancy_stationarity || continue
+            c.name in (:occupancy_stationarity, :discrete_transitions) || continue
             summary["fit_health"]["checks"][String(c.name)] = _occupancy_check_dict(c)
+            if c.name === :discrete_transitions
+                merge!(summary["fit_health"]["checks"][String(c.name)],
+                    _discrete_transition_report(_discrete_chain_counts(nothing,chains)))
+            end
         end
 
         if report.overall === :fail

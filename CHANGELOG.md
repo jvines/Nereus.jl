@@ -30,6 +30,70 @@ git history (`git log --first-parent develop`).
   the combined RV/astrometry figure. Default RV bands use 20000 distinct draws
   and chunked quantiles to bound memory. Time-series bands remain predictions
   at physical epochs, as do wholly low-e fold pools where periastron is undefined.
+- **Bounded posterior noise-switch work for narrow transit phases.** Frozen
+  member-pair marginals, Gaussian normalizers and draw weights are prepared once.
+  Wrapped densities skip image sums only when floating-point bounds prove the
+  original density bits, avoiding the large Cartesian sums in CoRoT-7 menus.
+
+- **Discrete fit-health verdicts respect decisive model preference.** Noise-menu
+  and planet-count checks report `mixing`, `decisive`, `stuck` or `unverified`
+  from initial states, switches across the ladder and swap arrivals. Zero cold
+  acceptance alone no longer fails. `cross_seed_agreement` and its Julia script
+  compare independently started runs with occupancy errors and can verify an
+  otherwise unverified run; occupancy stationarity still gates convergence.
+
+- **Posterior noise switches for explicit and joint planet/noise menus.**
+  `transdim.noise_state_posterior` and `noise_state_posterior_weight` mirror the
+  noise-menu settings. Fixed chains may cover fewer planet slots than the menu;
+  each switch uses exact mixture marginals on the active slots covered by both
+  members, leaving all other planets untouched in both directions.
+
+- **Posterior-informed joint noise-state switches and explicit starts.** Fixed-fit
+  mixtures jointly redraw noise, shared nuisance and planet parameters with exact
+  paired densities. `noise_menu.state_posterior` configures the fixed-weight
+  kernel; `noise_menu.init_state` / `transdim.noise_init_state` set every initial
+  walker state. Discrete occupancy and cold-transition gates prevent stuck noise
+  menus or planet counts from passing fit health or convergence stopping.
+
+- **Joint nuisance proposals for posterior-informed planet births/deaths.**
+  Fit the newborn slot and declared jitters (optionally offsets/trend) jointly
+  from the higher-k posterior, and draw the paired death block from a separate
+  lower-k posterior. Exact forward/reverse densities, transform Jacobians and
+  block-specific strategy mixtures preserve balance; existing configurations
+  retain their random streams. Configure through Julia `nuisance` /
+  `death_posterior` or the corresponding `transdim.birth_posterior` fields.
+
+- **Bounded trans-dimensional move logging and recoverable outputs.** Default
+  `move_log="cold"` records beta=1 attempts; `"all"` opts into all temperatures
+  and `"none"` disables logging. Stream move rows to CSV instead of retaining
+  or checkpointing their history; resume discards rows beyond the checkpoint.
+  Write `chains.nc` atomically before side outputs, and re-finish a final
+  checkpoint without resampling after an output failure.
+
+- **Thread-safe informed trans-dimensional births.** Synchronize proposal-cache
+  lookup and refresh, including posterior-birth mixture scoring, and initialize
+  shared window caches under their lock. Resume restores walker-owned caches;
+  seeded chains and move logs remain bitwise identical across thread counts.
+
+- **Fixed reference contexts for informed trans-dimensional births (opt-in).**
+  `informed_context=:reference` builds residual peaks once from a separate
+  base fixed-k MAP fit before sampling; explicit period lists and fixed-k MAP
+  summaries are also supported through Julia and `transdim.informed_context`.
+  The exact mixture density stays fixed for burn-in and production, including
+  empty contexts, and checkpoints resume without refitting. Jobs write the
+  actual peaks and kernel centres to `informed_context.json`. The default
+  per-walker burn-in context and random stream are unchanged.
+
+- **Fixed-k posterior pseudo-priors for trans-dimensional births.** Add
+  `PosteriorInformedBirth`, a frozen BIC-selected Gaussian mixture in internal
+  unconstrained coordinates with broadened tails, analytic Jacobians and
+  wrapped-angle densities. Job configuration accepts fixed-k draw files and
+  parameter mappings; birth/death Hastings ratios score the full configured
+  mixture and retain RV-offset compensation. Existing strategy defaults keep
+  their RNG sequence. All `transdim_pt_emcee` runs record move acceptance
+  probabilities, including rejected attempts, with CSV job output and a BSM
+  adjacent-model ln Bayes factor helper with temporal-batch uncertainty.
+
 - **Trans-dimensional occupancy must be stationary before convergence.** Fit
   health and `convergence_stop` now check split/between-walker R-hat on every
   visited planet-count and noise-state indicator, including frozen walkers and

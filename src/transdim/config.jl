@@ -129,6 +129,9 @@ struct TransDimConfig
     # escape by death-then-rebirth either (the death has to be accepted first).
     # Defaults to 0.0 — opt-in, no change to existing behaviour.
     alias_jump_fraction::Float64
+    noise_init_state::Any
+    noise_state_posterior::Any
+    noise_state_posterior_weight::Float64
 end
 
 function TransDimConfig(;
@@ -141,7 +144,11 @@ function TransDimConfig(;
     transdim_fraction::Float64 = 0.2,
     noise_exclusion_groups::Vector{<:Vector{<:NoiseModel}} = Vector{NoiseModel}[],
     alias_jump_fraction::Float64 = 0.0,
+    noise_init_state = nothing,
+    noise_state_posterior = nothing,
+    noise_state_posterior_weight::Real = 0.5,
 )
+    0 <= noise_state_posterior_weight <= 1 || throw(ArgumentError("noise_state_posterior_weight must be in [0, 1]"))
     max_kplanet >= 0 || throw(ArgumentError("max_kplanet must be ≥ 0"))
     length(birth_strategies) == length(birth_weights) || throw(ArgumentError(
         "birth_strategies ($(length(birth_strategies))) and birth_weights " *
@@ -174,6 +181,7 @@ function TransDimConfig(;
         Vector{BirthStrategy}(birth_strategies),
         birth_weights, transdim_fraction,
         [Vector{NoiseModel}(g) for g in noise_exclusion_groups],
-        alias_jump_fraction,
+        alias_jump_fraction, noise_init_state, noise_state_posterior,
+        Float64(noise_state_posterior_weight),
     )
 end

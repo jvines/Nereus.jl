@@ -219,7 +219,9 @@ function assess_fit(
     n_walkers = nothing,
     max_k = nothing,
     check_occupancy = nothing,
+    move_counts = nothing,
 )
+    move_counts = _discrete_chain_counts(move_counts, chains; n_walkers)
     # ----- which parameters to assess -------------------------------
     names_to_check = _resolve_param_names(chains, param_names)
     masks = _active_masks(chains, active)
@@ -229,8 +231,10 @@ function assess_fit(
                                              ensemble, check_occupancy)
     push!(checks, _check_convergence(chains, names_to_check;
                                      ess_min = ess_min, rhat_max = rhat_max,
-                                     ensemble = ensemble, active = masks, occupancy))
+                                     ensemble = ensemble, active = masks, occupancy, move_counts))
     occupancy === nothing || push!(checks, occupancy)
+    transitions=_check_discrete_transitions(move_counts)
+    transitions === nothing || push!(checks,transitions)
     push!(checks, _check_multimodality(chains, names_to_check;
                                        mode_ratio_max = mode_ratio_max,
                                        active = masks))
@@ -335,13 +339,14 @@ end
 # =====================================================================
 
 function _check_convergence(chains, names_to_check;
+                            move_counts = nothing,
                             n_walkers = nothing, max_k = nothing,
                             ess_min::Real, rhat_max::Float64, ensemble::Bool,
                             active::Dict{Symbol, BitVector} = Dict{Symbol, BitVector}(),
                             occupancy = _check_occupancy_stationarity(chains; n_walkers, max_k, rhat_max, ensemble))
     health = _check_parameter_convergence(chains, names_to_check;
                                          ess_min, rhat_max, ensemble, active)
-    return _with_occupancy_convergence(health, occupancy)
+    return _with_discrete_convergence(_with_occupancy_convergence(health, occupancy),move_counts)
 end
 
 function _check_parameter_convergence(chains, names_to_check;
@@ -1262,6 +1267,8 @@ end
 # thinning: samples already contains the production window, including restored
 # checkpoint draws. The caller supplies the same trim cut as finalization.
 function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
+                               move_counts = nothing,
+                               discrete_noise_labels = nothing,
                                trim_rows::Int = 0, flat::Bool = false,
                                check_reporting::Bool = false,
                                rhat_threshold::Real = 1.01,
@@ -1272,6 +1279,10 @@ function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
         _draws_finalize_cube(samples, lp, keep_idx, trim_rows, n_walkers; flat),
         [col_names; :lp])
     flat || (chains = with_density_columns(chains, params))
+    if discrete_noise_labels !== nothing
+        chains = MCMCChains.setinfo(chains,(; n_walkers, discrete_noise_labels))
+    end
+    move_counts = _discrete_chain_counts(move_counts,chains; n_walkers)
     # Reporting chooses circular windows and the spin axis from these draws.
     # Never change the live sampler's windows, transforms or symmetry axis.
     reporting_params = deepcopy(params)
@@ -1279,7 +1290,7 @@ function _stop_fit_convergence(samples, lp, keep_idx, n_walkers, params;
     health_chains, pnames, active = _fit_health_inputs(chains, reporting_params; quiet = true)
     health = _check_convergence(health_chains, _resolve_param_names(health_chains, pnames);
         _stop_fit_limits(rhat_threshold, tail_ess_threshold)...,
-        ensemble = true, active, n_walkers, max_k = reporting_params.config.max_kplanet)
+        ensemble = true, active, n_walkers, move_counts, max_k = reporting_params.config.max_kplanet)
     health.status === :ok && check_reporting || return health
     # Final reporting also folds these two independent checks into fit-health
     # convergence (_apply_convergence_verdict!). A successful stop must survive

@@ -35,6 +35,17 @@ end
 _in_tier(name) = !(_FAST_TIER && name in SLOW_UNITS)
 
 const TEST_UNITS = [
+    (name = "test_noise_state_performance.jl", seconds = 30, files = ["test_noise_state_performance.jl"]),
+    (name = "test_noise_state_chart_resume.jl", seconds = 30, files = ["test_noise_state_chart_resume.jl"]),
+    (name = "test_noise_state_zero_planets.jl", seconds = 30, files = ["test_noise_state_zero_planets.jl"]),
+    (name = "test_noise_state_posterior.jl", seconds = 180, files = ["test_noise_state_posterior.jl"]),
+    (name = "test_noise_state_kxn.jl", seconds = 120, files = ["test_noise_state_kxn.jl"]),
+    (name = "test_posterior_nuisance_birth.jl", seconds = 180, files = ["test_posterior_nuisance_birth.jl"]),
+    (name = "test_transdim_move_log.jl", seconds = 40, files = ["test_transdim_move_log.jl"]),
+    (name = "test_transdim_threaded_birth.jl", seconds = 120, files = ["test_transdim_threaded_birth.jl"]),
+    (name = "test_informed_reference_context.jl", seconds = 90, files = ["test_informed_reference_context.jl"]),
+    (name = "test_posterior_birth_balance.jl", seconds = 190, files = ["test_posterior_birth_balance.jl"]),
+    (name = "test_posterior_informed_birth.jl", seconds = 120, files = ["test_posterior_informed_birth.jl"]),
     (name = "test_halfcauchy.jl", seconds = 3, files = ["test_halfcauchy.jl"]),
     (name = "inline: foundation + trans-dim state/config/likelihood", seconds = 141, files = String[]),
     (name = "inline: photometry detrending", seconds = 159, files = String[]),
@@ -129,6 +140,7 @@ const TEST_UNITS = [
     (name = "test_model_stats.jl", seconds = 30, files = ["test_model_stats.jl"]),
     (name = "test_convergence_stop_fit_health.jl", seconds = 15, files = ["test_convergence_stop_fit_health.jl"]),
     (name = "test_transdim_occupancy_stationarity.jl", seconds = 10, files = ["test_transdim_occupancy_stationarity.jl"]),
+    (name = "test_discrete_state_health.jl", seconds = 5, files = ["test_discrete_state_health.jl"]),
     (name = "test_fit_health.jl", seconds = 7, files = ["test_fit_health.jl"]),
     (name = "test_fit_health_run.jl", seconds = 5, files = ["test_fit_health_run.jl"]),
     (name = "test_prior_dicts.jl", seconds = 2, files = ["test_prior_dicts.jl"]),

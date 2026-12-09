@@ -87,6 +87,9 @@ include("reporting.jl")
 include("science_tables.jl")  # model-conditioned, unit-tagged science tables (needs reporting.jl)
 include("transforms.jl")
 include("target.jl")
+include("transdim/posterior_birth.jl")
+include("transdim/posterior_noise.jl")
+include("transdim/moves.jl")
 include("circular.jl")    # full-circle angles: the 0/2π seam is a chart, moved to the emptiest arc (needs Params + PackedTransforms)
 include("builder.jl")     # high-level build_target convenience over Params + Data + NereusTarget
 include("loaders_external.jl")   # TESS LC + Vizier RV CSV loaders (data prep happens in Python sidecar; Julia just ingests)
@@ -132,6 +135,7 @@ include("samplers/ladder_adapt.jl") # adaptive PT ladders (barrier, Vousden)
 include("samplers/pt_emcee.jl") # parallel-tempered ensemble (Vousden+ 2016)
 include("samplers/burnin_extend.jl") # burn-in that runs on while the cold rung is split (extend_burnin)
 include("samplers/burnin_trim.jl") # walkers still settling during the recorded run, and the trim (trim_burnin)
+include("transdim/informed_reference.jl")
 include("samplers/transdim_pt_emcee.jl") # trans-dim PT + MoMS variable selection
 include("samplers/population_annealing.jl") # sequential-MC tempered sampler (Hukushima & Iba 2003)
 include("samplers/nested_ins.jl")            # importance nested sampling (Feroz+ 2013)
@@ -332,7 +336,7 @@ export
     validate_noise_models,
     # Trans-dimensional
     TransDimState, TransDimConfig, LikelihoodCounter,
-    BirthStrategy, PriorBirth, InformedBirth, JointInformedBirth, DonorBirth, MoMSBirth,
+    BirthStrategy, PosteriorInformedBirth, transdim_bsm, save_transdim_moves, PriorBirth, InformedBirth, JointInformedBirth, DonorBirth, MoMSBirth,
     spike_slab_log_prior,
     activate_planet!, deactivate_planet!, active_planets,
     n_active_planets, first_inactive_planet,

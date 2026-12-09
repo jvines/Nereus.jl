@@ -480,8 +480,11 @@ false` fails the run's convergence verdict (next section).
 accepted moves summed over the ladder, and at the β = 1 rung (`cold_*`): `birth`,
 `death`, `noise_toggle_swap` (noise-model birth, death and within-group swap, which
 the engine counts together) and, for `transdim_pt_emcee`, `planet_noise_swap` (the
-planet ↔ activity-model swap, with both directions). Engines with no move counters (`rjmcmc`, `moms`, `daedalus`) report `up` and `down`, the k changes seen between consecutive recorded draws of a walker (also `transitions_observed` for every engine; a lower bound on the accepted births and deaths). A run whose cold rung accepts
-no birth or death did not move in k, whatever its occupancy says.
+planet ↔ activity-model swap, with both directions). Engines with no move counters (`rjmcmc`, `moms`, `daedalus`) report `up` and `down`, the k changes seen between consecutive recorded draws of a walker (also `transitions_observed` for every engine; a lower bound on the accepted births and deaths). A cold chain can change k through
+temperature swaps even with no accepted cold birth/death. The shared
+[discrete-state health verdict](diagnostics.md#Discrete-state-fit-health) uses
+the initial states, all-rung counters and swap arrivals to distinguish decisive
+preference from stuck or unverified exploration.
 
 ## One convergence verdict, and the evidence of an unconverged fit
 
@@ -736,3 +739,236 @@ find weak / arbitrary-period planets, and thread with
 `threadid()` under `@threads :static`). For the production
 noise-model-selection recipe see the HD 18599 worked example in
 [Worked examples](examples.md).
+
+## Fixed-k posterior pseudo-priors
+
+`PosteriorInformedBirth` is an opt-in independence birth proposal for
+`transdim_pt_emcee`, following the pseudo-prior idea of Carlin & Chib (1995).
+Use a separate fixed-k posterior to train the proposal before the run:
+
+```julia
+proposal = PosteriorInformedBirth(params,
+    Dict(2 => "fixed_two_planets/chains.nc");
+    mapping = Dict("P_k2" => "P_k2", "K_k2" => "K_k2"),
+    max_components = 4, inflate = 1.15, tail_weight = 0.05, tail_scale = 3.0)
+td = TransDimConfig(max_kplanet = 2,
+    birth_strategies = [PriorBirth(), proposal], birth_weights = [0.1, 0.9])
+result = sample_transdim_pt_emcee(target, data; td)
+```
+
+The map runs from destination slot names to fixed-k draw column names; omitted
+entries use the same name. Supply every **unfrozen** parameter in each fitted
+slot in the trans-dimensional model's internal parameterization (for example
+`Tp_k2`, or `Mo_k2`, and `sesinw_k2`/`secosw_k2` when sampled). Physical derived
+columns are not converted into different parameterizations. Fixed parameters
+need no draw column. Sources may also be Julia `Chains`, dictionaries of draw
+columns, JSON draw columns (optionally inside `{"draws": ...}`), or a headered
+CSV. Summary medians/quantiles alone cannot define a posterior proposal.
+
+The fit uses full-covariance Gaussian mixtures in the sampler's unconstrained
+coordinates, chooses component count by BIC (default cap 4; Julia cap up to 16),
+inflates covariance by `inflate^2`, and adds broad Gaussian components with
+`tail_weight` and `tail_scale`. Training is deterministic, subsamples at most
+5,000 draws, and never consumes the run's RNG or adapts during sampling.
+Interchangeable slots pool supplied draws and share one fit so period sorting
+preserves detailed balance. Groups with no supplied draws use their priors.
+
+Finite bounds use the sampler's logit/log-logit map, lower bounds its log map;
+the exact inverse Jacobian converts q back to slot coordinates. Circular
+coordinates use identity charts and the full periodized multivariate Gaussian
+(sum of images to Float64 precision). Thus q is normalized on the product of
+slot prior supports without an estimated truncation constant. Model restrictions
+such as `e < 1`, stability and ordering remain ordinary MH rejection gates;
+there is no redraw conditioned on passing them. Out-of-support floating-point
+endpoint draws are also rejected. The sampler evaluates the **configured
+mixture density on the same changed block** in the birth and paired death Hastings ratios whenever this
+strategy is selected, retaining the existing RV-offset compensation. The
+posterior proposal is available at every temperature; the existing LS/BLS
+strategies retain their `beta > 0.3` gate. An explicit
+`informed_birth_fraction` still overrides the LS/BLS share only.
+
+### Joint nuisance birth and death proposals
+
+When the lower-k jitters absorb a missing planet, a slot-only birth can die
+before its jitters relax. Supply a separate lower-k posterior to draw the slot
+and a declared nuisance block jointly at birth, and replace that same block at
+death:
+
+```julia
+proposal = PosteriorInformedBirth(params,
+    Dict(2 => "fixed_k2/chains.nc");
+    nuisance = "jitter", death_posterior = "fixed_k1/chains.nc")
+# Explicit names may also include offsets and trend coefficients:
+# nuisance = ["sigma_ELODIE", "sigma_APF", "gamma_ELODIE", "dvdt"]
+```
+
+With `death_posterior` present, omitted `nuisance` and `nuisance="jitter"` both
+select all unfrozen jitters, in layout order. An explicit list selects exactly
+those unfrozen, nonplanet parameters. Unknown, frozen or duplicate names are
+errors. Each higher-k source must contain the slot columns **and** every
+selected nuisance column from the same draws, preserving their correlations;
+the lower-k source needs the nuisance columns. Both use `mapping` and accept
+the same file/column formats. Without either option, existing chains and their
+random stream are unchanged. A group without a fitted birth uses the prior and
+leaves nuisance values untouched.
+
+Both fits are frozen mixtures in the sampler's internal transformed
+coordinates. Their exact normalized raw-coordinate densities include all
+support-transform Jacobians; no approximate truncation constants or
+support-conditioned redraws are used. For a low state `(x, a)` and high state
+`(x, planet, b)`, the birth Hastings factor includes
+`q_death(a) / q_birth(planet, b)` and death includes its reciprocal, evaluated
+at that move's actual endpoints. The likelihood and prior score every replaced
+nuisance value. No additional prior cancellation is assumed.
+
+Strategy weights remain valid at every temperature. Densities are summed over
+strategies that propose the **same nuisance block**, with their configured
+weights in both directions; strategies that hold different coordinates fixed
+have distinct transition measures. Slot-only strategies continue to leave the
+nuisance block fixed. RV-offset compensation still applies to offsets outside
+the declared block; directly proposed offsets are already drawn in the target
+chart and receive no further shift. Proposal fits are read-only during sampling
+and consume only the walker's RNG when drawing, including on checkpoint resume.
+
+## Acceptance-probability Bayes factors
+
+Every `transdim_pt_emcee` result includes `result.transdim_moves`, a file-backed
+vector read sequentially from CSV. The Julia keyword `move_log="cold"` (default)
+records only beta=1 attempts, which is all the BSM helper uses. `move_log="all"`
+opts into the old log at every temperature; `move_log="none"` records nothing.
+Jobs accept the equivalent `transdim.move_log` setting and export
+`transdim_moves.csv` beside `chains.nc` unless logging is disabled. The CSV contains
+step, temperature, walker, beta, burn-in flag, move, count before, **proposed**
+count after, `min(1, alpha)`, accepted flag and direction-selection probability.
+Rejected attempts have a proposed count after, even though the walker stayed
+put. Invalid proposals have acceptance probability zero. Burn-in initialization
+moves are flagged and excluded from evidence estimates; `birth_trial` rows
+record each multi-try candidate before the final selected `birth` decision.
+Rows stream in complete-step blocks; at most
+`n_temps*n_walkers_eff*(n_birth_tries+1)` rows are buffered, regardless of the
+number of steps. Checkpoints contain only the CSV byte/row boundary. Keep
+`<checkpoint>.moves.csv` with the checkpoint: resume truncates rows beyond that
+boundary, including a torn final row, then appends without duplication. Old
+checkpoints containing move rows are migrated. Keep the logging mode on resume,
+or use `"none"` to recover the posterior without the move log.
+
+`save_transdim_moves` streams an atomic export with final burn-in flags;
+`collect(result.transdim_moves)` explicitly loads all rows. Without a checkpoint,
+the backing CSV is temporary and lives for the Julia session; export it to keep
+it. With a checkpoint, extending that run appends to the same backing CSV.
+Jobs atomically write `chains.nc` before exporting the log or producing other
+side outputs. If finishing fails, resume at the saved `n_steps` to regenerate
+outputs without taking another sampler step.
+
+```julia
+save_transdim_moves("out/transdim_moves.csv", result.transdim_moves)
+# The prior convention must match the fixed-k evidences being compared:
+pk = transdim_k_prior(2; inclusion_prior = 0.5, slab_fraction = 1.0)
+bsm = transdim_bsm("out/transdim_moves.csv", 1; prior_odds = pk[3]/pk[2])
+println((bsm.lnB, bsm.se)) # ln B(2:1), temporal-batch Monte Carlo SE
+```
+
+`transdim_bsm` implements the acceptance-probability estimator of
+[Bartolucci, Scaccia & Mira (2006)](https://doi.org/10.1093/biomet/93.1.41).
+It averages edge acceptance probabilities, padded with zeros for other
+birth/death directions, over **all** planet proposals from each source k.
+This includes the boundary direction-selection factors automatically. It
+uses only retained proposals at beta 1 and subtracts `log(prior_odds)`.
+Pass the actual prior odds, including group ordering/slab masses under the
+chosen evidence convention; a specific fixed-base edge can have different
+odds from a marginal all-configurations count prior. For another temperature,
+the helper still requires beta exactly 1.
+
+The error uses temporal batches across all walkers together, including their
+covariance (`nbatches=20`). Check error stability with longer batches than the
+mixing time. Missing source counts or zero flux return `NaN` with infinite
+error. As with occupancy, conditional-posterior tails must actually be sampled:
+BSM does not turn a frozen or nonstationary run into an evidence measurement.
+
+### Fixed informed-birth context (opt-in)
+
+`sample_transdim_pt_emcee(...; informed_context=:reference)` constructs the
+`InformedBirth` / `JointInformedBirth` context once, **before initializing the
+walkers**, from an isolated fixed-k MAP fit of the first `max_kplanet-1` slots.
+For `max_kplanet=1` the reference is the zero-planet model. To target a specific
+k=1↔2 edge inside a run allowing three planets, supply a k=1 reference summary
+or explicit periods; the automatic reference always uses the configured upper
+bound minus one, never the live chain's count. This sampler does not
+otherwise perform a base-model MAP fit; the extra fit runs only on this opt-in
+path, with its own RNG. Sampling priors, circular charts and the sampling RNGs
+are untouched by that fit. Retained parameters keep their original priors. Transit-time sets and CCF sets
+that refer to a removed planet are excluded from the temporary reference fit;
+the sampling data are unchanged.
+
+The RV periodogram uses `data.rv - rv_predictions(reference, data)[1]`: the
+fixed reference's Keplerians, offsets, trend and deterministic activity mean are
+removed; stochastic GP/AR/MA predictions are not subtracted. Peak amplitudes and
+phases are fitted to these same residuals. Joint births additionally build BLS
+peaks against the reference photometric residuals. RV searches cover each
+distinct free period prior range once; joint BLS uses their combined span. The resulting list is shared by all walkers and
+rungs and is never refreshed, even during burn-in or when empty. Peaks outside
+a proposed slot's support simply produce rejected draws. Joint births perform
+no subsequent filtering against the live active planets.
+
+Two alternatives avoid the automatic MAP fit:
+
+```julia
+# Equal-weight period centres (days). Amplitudes/phases are fitted ONCE to the
+# median-centred RV data, with no planets removed. No periodogram or MAP fit.
+result = sample_transdim_pt_emcee(target, data; td,
+    informed_context=(periods=[66.0, 132.0],))
+
+# Fixed-k MAP summary, in the sampling parametrization's physical units.
+result = sample_transdim_pt_emcee(target, data; td,
+    informed_context=(reference="base_map.json",))
+```
+
+The period-list amplitude/phase estimates use the existing RV residual helper,
+including prior-bounded rotation prewhitening when a rotation prior is present.
+
+The reference JSON schema is `{"k": 1, "map": {"P_k1": 132.0, ...}}`.
+It must contain **every free parameter of the first k planet slots and all
+free nuisance parameters**; inactive planet parameters are excluded. Fixed
+parameters may be omitted, or supplied with their configured fixed values.
+Angles are radians, epochs use the job's time convention, and names must match
+the physical sampling parametrization. Supply a MAP point explicitly; posterior
+median/derived science-table summaries are not silently treated as a MAP.
+Julia also accepts `(reference=(k=1, map=Dict(...)),)` directly. To export a
+`sample_map` result from a separately constructed base target:
+
+```julia
+using JSON3
+m = sample_map(base_target)
+write("base_map.json", JSON3.write(Dict("k" => 1,
+    "map" => Dict(zip(m.param_names, m.x_map)))))
+```
+
+The unchanged, normalized mixture density (including its log-period Jacobian,
+uniform-in-log-period floor and out-of-support rejection mass) is used both to draw births and
+to score reverse deaths. A proposal's period/amplitude/phase context depends
+only on these fixed inputs, so there is no chain adaptation. Existing
+conditional parameter mappings, boundary direction probabilities and slot/group
+factors still enter the exact Hastings ratio. The scientific target and model
+prior are unchanged. The fixed context does not imply that the run has mixed;
+check k transitions and occupancy diagnostics as usual.
+
+The default `informed_context=nothing` (also `:burnin`) retains the original
+per-walker caches and RNG stream bit for bit. Those caches are keyed by active
+periods rounded to one decimal in log-period and freeze when recording starts.
+A birth builds/refreshes peaks from its pre-birth state. A death scores its
+reverse birth from the post-death state and can seed a missing/empty training
+entry from that state, even though it does not increment the refresh counter.
+Thus a k=2 walker can seed a k=1 entry through a death's post-death state; the
+residuals are those of the surviving planet, not the full k=2 model. They need not represent the exact final burn-in state:
+a nonempty entry is refreshed every 500 training births; unseen/empty entries
+in production are computed deterministically from the source state without
+storage. A high-e state at the last refresh can therefore leave a poor frozen
+proposal even after its walker moves to another eccentricity in the same key.
+This is a mixing issue, not a change to the target density.
+
+`result.informed_context` records the fixed reference point and the actual
+periods, weights, RV amplitude and phase centres; `run_job` writes it to
+`informed_context.json`. It is `nothing` on the default path. Checkpoints preserve
+the complete fixed context and resume without refitting. The checkpoint
+fingerprint includes the input periods or the **contents** of a supplied
+reference summary; changing them rejects resume.

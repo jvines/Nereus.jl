@@ -503,10 +503,16 @@ rather than a single number trusted.
     // Without birth_strategies: PriorBirth + RV-only InformedBirth.
     "informed_weight": 0.5,                // number in [0,1]; only used without birth_strategies
     "offset_shift": true,                  // bool; preserve weighted RV means on planet birth/death (transdim_pt_emcee)
+    "move_log": "cold",                   // cold (beta=1, default) | all | none; transdim_pt_emcee only
     // Explicit birth_strategies override that default mixture:
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
     "birth_strategies": ["PriorBirth", "InformedBirth"],
     "birth_weights":    [0.5, 0.5],        // must match birth_strategies length; sum to 1
+    // Optional fixed-k posterior strategy (explicitly include it in birth_strategies):
+    // "birth_strategies": ["PriorBirth", "PosteriorInformedBirth"],
+    // "birth_weights": [0.1, 0.9],
+    // "birth_posterior": {"2": "fixed_k2/chains.nc"},
+    // "birth_posterior_mapping": {"P_k2": "P_k2", "K_k2": "K_k2", "Tp_k2": "Tp_k2"},
     "transdim_fraction": 0.3,              // fraction of steps that jump dimension (default 0.3)
     "planets": true,                       // toggle planet-count dimension (default true)
     "noise":   false,                      // toggle noise-model dimension (default false)
@@ -1749,3 +1755,200 @@ block:
 - **Auto-fetch** — HIP IAD bundles and GOST scan plans are fetched on demand
   from `hip_id` / `ra_deg,dec_deg`.
 ```
+
+### Posterior-informed trans-dimensional births
+
+For `transdim_pt_emcee`, select `PosteriorInformedBirth` in
+`transdim.birth_strategies` with matching `birth_weights`, and supply
+`transdim.birth_posterior = {"<slot>": "<path>"}`. Paths are resolved from the
+job's working directory, like other file paths. Each file must contain actual
+fixed-k posterior draws: Nereus `chains.nc`, headered CSV draw columns, or
+JSON columns (optionally under `draws`). Summary quantiles are insufficient.
+`transdim.birth_posterior_mapping` maps destination parameter names to source
+draw column names; names not mapped are used unchanged. Every unfrozen parameter
+in each supplied slot is required, in the sampler's internal parameterization.
+Identical-prior slots share pooled fits; unconfigured groups use prior draws.
+The deterministic fit uses BIC with at most four fitted Gaussian components plus their broad tail
+components, covariance
+inflation 1.15 and a 5% broad tail mixture. Julia constructors expose fit tuning.
+
+To replace jitters jointly with a planet birth/death, add the lower-k posterior:
+
+```json
+"birth_posterior": {
+  "2": "fixed_k2/chains.nc",
+  "nuisance": "jitter",
+  "death_posterior": "fixed_k1/chains.nc"
+}
+```
+
+`"nuisance"` may instead be an explicit list such as
+`["sigma_ELODIE", "sigma_APF", "gamma_ELODIE", "dvdt"]` to include offsets
+and trend. With `"death_posterior"` present, omitting `"nuisance"` selects all
+unfrozen jitters, just like `"jitter"`. An explicit block requires a
+`"death_posterior"`; frozen, unknown, duplicate and planet-coordinate names are
+rejected. Higher-k files need all slot and selected nuisance columns jointly;
+the lower-k file needs the selected nuisance columns. The same
+`birth_posterior_mapping` applies to both. Paths follow the job working directory.
+
+Birth draws the slot and block jointly from the higher-k mixture; death draws
+the block from the lower-k mixture. The Hastings ratio uses both normalized
+proposal densities, their exact support-transform Jacobians, and the full
+nuisance likelihood/prior change. Mixture weights apply within each declared
+changed block; other strategies retain their own unchanged nuisance values.
+Declared offsets bypass the usual deterministic offset compensation. Existing
+configurations without a nuisance/death posterior keep bitwise-identical chains.
+Python forwards the `transdim` dictionary unchanged, so the same nested fields
+are available without an additional Python configuration type.
+
+`transdim_pt_emcee` jobs default to `transdim.move_log = "cold"`: write beta=1
+birth/death attempts to `transdim_moves.csv` alongside `chains.nc`, including
+acceptance probabilities and rejected attempts. `"all"` opts into the previous
+full log across temperatures; `"none"` disables move logging and CSV export.
+Julia and Python `TransdimPTEmcee` accept the equivalent `move_log` keyword.
+Use
+`transdim_bsm(path, k; prior_odds=P_kplus1/P_k)` for a retained cold-chain
+acceptance-probability ln Bayes factor and temporal-batch standard error. See
+[trans-dimensional sampling](src/transdim.md) for the prior convention,
+complete log schema and limitations for rare counts/tails.
+
+Rows stream during sampling in complete-step blocks to
+`<checkpoint>.moves.csv` (by default `transdim_pt_emcee_state.jls.moves.csv`).
+Keep this raw CSV with the checkpoint: new checkpoints store only its byte/row
+boundary, never the move history. Resume truncates any later or torn rows to
+that boundary before appending, so attempts are not duplicated. Resume uses
+the original logging mode; `"none"` also permits recovering chains when the
+raw log is missing. Legacy checkpoints migrate their stored move rows to CSV.
+The final `transdim_moves.csv` export applies extended/trimmed burn-in flags
+without loading the whole history. Its memory use is independent of run length.
+
+`chains.nc` is written first, to a sibling temporary file and then atomically
+renamed. Move-log export and other side outputs run afterward, so their failure
+leaves a complete chain file. To repeat output generation after a final-step
+failure, set `sampler.kwargs.resume = true` and keep `n_steps` at the checkpoint's
+saved step; no new sampling occurs. Increasing `n_steps` extends the run instead.
+
+### Fixed informed-birth context
+
+For `transdim_pt_emcee`, set `transdim.informed_context` to one of:
+
+```json
+"reference"
+```
+
+```json
+{"periods": [66.0, 132.0]}
+```
+
+```json
+{"reference": "/absolute/path/base_map.json"}
+```
+
+`"reference"` fits the first `max_kplanet-1` planet slots at fixed k before
+initializing walkers and uses that MAP's residual peaks. A period list uses
+fixed equal-weight centres in days, with RV amplitude/phase estimates from the
+median-centred data, and performs no MAP fit. A reference file must contain
+`{"k": 1, "map": {"P_k1": 132.0, ...}}`, with all free parameters of that
+fixed-k model, in physical sampling units (angles in radians), and no inactive
+planet parameters. Fixed values may be omitted. It is a MAP-point schema,
+not the posterior-median science-table format.
+
+The context is built once, is fixed throughout burn-in and production, is
+checkpointed, and is written to `informed_context.json` for inspection. Forward
+and reverse moves use the same exact mixture density. Omit the setting (or use
+`"burnin"`) for the bitwise-unchanged default. The equivalent Julia keyword is
+`informed_context=:reference`, `(periods=[...],)`, or `(reference=path,)`.
+`sampler.kwargs.informed_context` also works; do not set it in both locations.
+See [the trans-dimensional guide](src/transdim.md#fixed-informed-birth-context-opt-in)
+for residual definitions and checkpoint validation.
+
+### Noise-menu posterior switches and requested initial state
+
+For `transdim_pt_emcee`, the server-built `noise_menu` accepts:
+
+```json
+{
+  "noise_menu": {
+    "indicators": ["bis"],
+    "init_state": "GP-Rot",
+    "state_posterior": {
+      "GP-Rot": "fixed_gp/chains.nc",
+      "AD": "fixed_ad/chains.nc"
+    },
+    "state_posterior_weight": 0.5
+  }
+}
+```
+
+`state_posterior` maps the summary's member labels to fixed-fit posterior chain
+paths (NetCDF, JSON draw columns, or CSV). It enables joint incoming-noise,
+shared jitter/offset/trend and planet proposals using the posterior-birth mixture
+machinery. Each member's own/shared noise block must have internal-coordinate
+draw columns. A planet slot is included in that member's fit only when all of
+its unfrozen coordinates have draw columns; fixed chains may have fewer planets
+than the menu's `max_kplanet` and may cover different numbers of planets.
+For a selected pair A ↔ B, the switch moves only planet slots that are active
+in the current state **and covered by both fixed chains**, plus the own/shared
+noise, jitter, offset and trend block. Inactive or uncovered planets keep their
+values. Each fit is marginalised onto this set by taking the corresponding
+mean and covariance submatrix of every Gaussian mixture component, retaining
+the component weights. Both directions therefore move the same planet
+coordinates, with exact marginal densities, normalization, wrapped angles,
+support transforms and Jacobians. The reverse density is the outgoing marginal.
+`state_posterior_weight` is the fixed share versus
+existing switches, in [0, 1], default 0.5. Untrained pairs reject this component.
+Julia/sampler keywords: `noise_state_posterior`, `noise_state_posterior_weight`.
+Omitting the posterior preserves existing chain random streams bit for bit.
+
+The explicit `noise_models` + `transdim.toggleable` route accepts the equivalent
+**`transdim.noise_state_posterior`** and
+**`transdim.noise_state_posterior_weight`** settings. The member keys use the
+same summary labels as `init_state`, including instrument scopes and duplicate
+suffixes. For example:
+
+```json
+{
+  "transdim": {
+    "max_kplanet": 2,
+    "toggleable": [1, 2],
+    "noise_exclusion_groups": [[1, 2]],
+    "noise_state_posterior": {
+      "GP-Rot": "fixed_gp/chains.nc",
+      "AD": "fixed_ad/chains.nc"
+    },
+    "noise_state_posterior_weight": 0.5
+  }
+}
+```
+
+Setting the same posterior or weight through both `noise_menu` and `transdim`
+is an error, as with the initial-state setting.
+
+For the explicit `noise_models` + `transdim.toggleable` route, the initial-state
+key is **`transdim.noise_init_state`**. It has the same meaning as
+**`noise_menu.init_state`**; setting both is an error. The value is either a string
+member label, exactly as `summary.json` model-selection noise models report it
+(`"GP-Rot"`, `"AD"`, etc.), or an object mapping 1-based exclusion-group indices
+to member labels or `"none"`: `{"1": "GP-Rot", "2": "none"}`. A string selects
+the single exclusion group, or the unique group containing that member.
+`"none"` means all members of that group off (white noise plus always-on terms);
+it requires an explicit group index when several groups exist. Every walker at
+every temperature starts with the requested member active and its group mates
+off. Parameters use the usual initialization draws. Other groups are unchanged.
+Unknown labels, labels outside a selected group, and invalid group indices fail
+validation with valid labels listed. Omission preserves initialization bitwise.
+
+The fit-health convergence gate reports noise/planet exploration as `mixing`,
+`decisive`, `stuck`, or `unverified`. Zero production cold acceptance alone does
+not fail. A changed cold winner reached through hot swaps can be decisive;
+retaining the start with only hot switches requires another seed started in a
+different state and a `cross_seed_agreement` occupancy comparison.
+Per-walker occupancy must agree within the documented batch-means/binomial
+screen; within-state R-hat alone cannot establish convergence. These checks also
+apply to `convergence_stop`; see the fit-health documentation for verdicts and
+the comparison script.
+The Python client's menu/transdim dictionaries pass these keys through unchanged;
+`TransdimPTEmcee` also declares the two posterior sampler keywords.
+
+The stricter health gate can extend `convergence_stop` runs; the proposal random
+streams remain unchanged when the posterior switch and initial state are unset.

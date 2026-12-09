@@ -66,8 +66,35 @@ function _transdim_k_summary!(summary::AbstractDict, chains, params, result;
                             evidence_method = method,
                             check_stationarity = stationarity !== nothing, stationarity)
     mv = transdim_move_counts(result)
+    mv === nothing && hasproperty(chains.info,:discrete_counts) &&
+        (mv = deepcopy(chains.info.discrete_counts))
     # an engine with no move counters: the k changes seen in the chain
     mv === nothing && (mv = rep["transitions_observed"])
+    mv = _discrete_chain_counts(mv, chains; n_walkers)
+    discrete = _discrete_transition_report(mv)
+    transitions = _check_discrete_transitions(mv)
+    rep["discrete_transitions"] = discrete
+    if transitions !== nothing
+        if transitions.status === :fail
+            rep["occupancy_health"]["ok"] = false
+            rep["occupancy_health"]["status"] = "fail"
+            push!(rep["occupancy_health"]["problems"], transitions.message)
+        end
+        fh = get(summary,"fit_health",nothing)
+        if fh isa AbstractDict && haskey(fh,"checks")
+            fh["checks"]["discrete_transitions"] = merge(_occupancy_check_dict(transitions), discrete)
+            convergence = fh["checks"]["convergence"]
+            if transitions.status === :fail && !occursin(transitions.message, convergence["message"])
+                convergence["status"] = "fail"
+                convergence["message"] *= "; " * transitions.message
+                if haskey(convergence,"own_status")
+                    convergence["own_status"] = "fail"
+                    convergence["own_message"] = convergence["message"]
+                end
+                fh["overall"] = "fail"
+            end
+        end
+    end
     rep["k_transitions"] = mv
     ri = get!(() -> Dict{String, Any}(), summary, "run_info")
     ri["transdim"] = rep

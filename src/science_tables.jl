@@ -669,14 +669,15 @@ function science_model_selection(chains, params::Params)
     out = Dict{String, Any}()
     # noise-model occupancy
     noise = Dict{String, Float64}()
+    labels=_noise_selection_labels(params.config.noise_models,
+        [i for i in eachindex(params.config.noise_models) if Symbol("noise_active_$i") in allnames])
     for (i, nm) in enumerate(params.config.noise_models)
         col = Symbol("noise_active_$i")
         col in allnames || continue
         # Disambiguate rather than overwrite: two models of the same type (e.g.
         # a per-instrument GP on two instruments) share a label, and keying the
         # occupancy Dict on it would drop all but the last.
-        lbl = _noise_model_label_scoped(nm)
-        haskey(noise, lbl) && (lbl = "$(lbl)#$(i)")
+        lbl = labels[i]
         noise[lbl] = mean(_draws(chains, col) .> 0.5)
     end
     if !isempty(noise)

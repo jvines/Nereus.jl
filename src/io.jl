@@ -9,6 +9,27 @@ import NCDatasets
 using NCDatasets: defDim, defVar, dimnames
 using MCMCChains
 
+# Same-filesystem replacement, with no unlink window for the previous result.
+# A failed writer or rename leaves that result intact and removes only its own
+# temporary file. Also used by the streamed move-log export.
+function _atomic_output(write_file,path::AbstractString)
+    dest = abspath(path)
+    mkpath(dirname(dest))
+    tmp,io = mktemp(dirname(dest);cleanup=false)
+    close(io)
+    try
+        write_file(tmp)
+        if Sys.isunix()
+            Base.systemerror("output rename",ccall(:rename,Cint,(Cstring,Cstring),tmp,dest)!=0)
+        else
+            Base.Filesystem.rename(tmp,dest)
+        end
+    finally
+        ispath(tmp) && rm(tmp)
+    end
+    return path
+end
+
 """
     save_chains(path, chains, params; data=nothing, log_evidence=NaN)
 
@@ -24,6 +45,13 @@ Stores:
 function save_chains(path::String, chains, params::Params;
                       data::Union{Nothing, Data}=nothing,
                       log_evidence::Float64=NaN)
+    _atomic_output(path) do tmp
+        _write_chains(tmp,chains,params;data,log_evidence)
+    end
+    return path
+end
+
+function _write_chains(path, chains, params; data=nothing, log_evidence=NaN)
     layout = params.layout
     chain_names = names(chains, :parameters)
     # MCMCChains.Chains dims are (n_iter, n_params, n_chains). Save the CUBE

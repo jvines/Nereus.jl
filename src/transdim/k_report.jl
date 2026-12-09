@@ -350,6 +350,7 @@ function transdim_move_counts(result)
         P, A = Int.(prop), Int.(acc)
         return Dict{String, Any}("proposed" => sum(P), "accepted" => sum(A),
             "rate" => sum(P) > 0 ? sum(A) / sum(P) : NaN,
+            "proposed_per_rung" => P, "accepted_per_rung" => A,
             "cold_proposed" => P[1], "cold_accepted" => A[1],
             "cold_rate" => P[1] > 0 ? A[1] / P[1] : NaN)
     end
@@ -360,6 +361,29 @@ function transdim_move_counts(result)
     b === nothing || (out["birth"] = b)
     d === nothing || (out["death"] = d)
     n === nothing || (out["noise_toggle_swap"] = n)
+    ns = g(:noise_swaps)
+    if ns !== nothing
+        P=ns.stale_proposed+ns.state_proposed
+        A=ns.stale_accepted+ns.state_accepted
+        if hasproperty(ns,:posterior_proposed)
+            P+=ns.posterior_proposed; A+=ns.posterior_accepted
+        end
+        out["noise_switch"]=mk(P,A)
+    end
+    if b !== nothing && d !== nothing
+        out["planet_switch"]=mk(g(:planet_birth_proposed)+g(:planet_death_proposed),
+            g(:planet_birth_accepted)+g(:planet_death_accepted))
+    end
+    if ns !== nothing && hasproperty(ns,:production_cold)
+        c=ns.production_cold
+        out["noise_switch"]=Dict("cold_proposed"=>c[1],"cold_accepted"=>c[2])
+        out["planet_switch"]=Dict("cold_proposed"=>c[3],"cold_accepted"=>c[4])
+        if hasproperty(ns,:production_state_cold)
+            c=ns.production_state_cold
+            out["noise_state_switch"]=Dict("cold_proposed"=>c[1],"cold_accepted"=>c[2])
+        end
+    end
+    ns !== nothing && hasproperty(ns,:discrete_counts) && merge!(out,deepcopy(ns.discrete_counts))
     sw = g(:planet_noise_swap)
     sw isa AbstractDict && (out["planet_noise_swap"] = Dict{String, Any}(string(k) => v for (k, v) in sw))
     isempty(out) && return nothing

@@ -115,6 +115,9 @@ end
 # a run checkpointed before the field existed still resumes (its model is the
 # same model). Anything else is hashed as usual.
 _hash_skip(x, f::Symbol) = false
+# Derived proposal caches carry no new fitted content. Preserve posterior noise
+# fingerprints from before these caches existed.
+_hash_skip(x::_PosteriorNoiseProposal, f::Symbol) = f in (:prepared,:active,:pairs)
 _hash_skip(x::ParamsConfig, f::Symbol) =
     (f === :dr4_transit_jitter && !x.dr4_transit_jitter) ||
     (f === :obliquity && is_default_obliquity(x.obliquity)) ||

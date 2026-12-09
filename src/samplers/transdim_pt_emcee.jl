@@ -98,6 +98,8 @@ struct TransDimPTemceeResult
     # Period jumps: raw counts by (temperature, planet slot), including burn-in.
     period_jump_proposed::Matrix{Int}
     period_jump_accepted::Matrix{Int}
+    transdim_moves::AbstractVector{TransDimMove}
+    informed_context::Union{Nothing,Dict{String,Any}}
 end
 
 # ------------------------------------------------------------------
@@ -252,13 +254,13 @@ end
 # planet, before a MoMS death resets its slots. Delta depends only on that
 # planet and the data: this triangular map has unit Jacobian, so log_q is unchanged.
 function _td_shift_rv_offsets!(proposal::Theta, source::Theta, k::Int,
-                                data::Data, sign::Float64)
+                                data::Data, sign::Float64; exclude=())
     source.params.config.parametrization.marginalize_gamma && return proposal
     has_rv(source.params.config.planet_modes[k]) || return proposal
     isempty(data.t_rv) && return proposal
     layout = proposal.params.layout
     gamma = layout.systemic.rv_gamma
-    sampled = filter(j -> j in layout.unfrozen_idx, unique(gamma))
+    sampled = filter(j -> j in layout.unfrozen_idx && j ∉ exclude, unique(gamma))
     isempty(sampled) && return proposal
     # Prior births can fall outside the eccentricity disk. Leave those for the
     # likelihood's hard rejection without evaluating a non-elliptic RV orbit.
@@ -781,6 +783,19 @@ selection on planet count.
   or to MoMS if there are none. The default is equal shares of `PriorBirth`
   and RV-only `InformedBirth`. If both informed types are configured, their
   informed share is split according to their relative weights.
+  `PosteriorInformedBirth(params, draws)` adds a fixed-k posterior Gaussian
+  mixture, available at all temperatures. When present, the Hastings ratio
+  evaluates the full configured proposal mixture in both directions.
+  Selected attempts are streamed to CSV and returned as a file-backed
+  `transdim_moves` vector; `transdim_bsm` estimates adjacent-model ln B with
+  batch uncertainty. See `move_log` below.
+- `informed_context = nothing` — opt-in fixed birth context: `:reference`
+  builds residual peaks once from a separate MAP fit of the first
+  `td.max_kplanet-1` planet slots before initializing walkers;
+  `(reference=path,)` supplies a JSON `{"k": k, "map": {name: value}}` point;
+  `(periods=[...],)` supplies equal-weight period centres in days. Fixed
+  contexts are checkpointed, never refreshed, and returned in
+  `result.informed_context`. `nothing` / `:burnin` preserves the legacy path.
 - `informed_birth_fraction::Union{Nothing,Real} = nothing` — overrides the
   informed share of `td.birth_weights` (the rest then goes to the config's
   other strategies, or to MoMS). `nothing` keeps the config's weights.
@@ -988,6 +1003,15 @@ scores the shifted posterior, including the offset priors. Set
   it, replacing the file atomically. `run_job` sets it to
   `transdim_pt_emcee_state.jls` in `output_dir` unless the job gives one.
 - `checkpoint_interval::Real=900` — seconds between checkpoints during the run.
+- `move_log="cold"` — record planet birth/death attempts only at beta exactly
+  1 (enough for `transdim_bsm`). `"all"` opts into every temperature and
+  `"none"` disables the log. Rows append in complete-step blocks, with at most
+  `n_temps*n_walkers_eff*(n_birth_tries+1)` buffered rows, independent of run
+  length. No move rows enter new checkpoints. With a checkpoint the raw CSV
+  is `<checkpoint>.moves.csv`; keep the two files together for resume. Without
+  one, the result owns a temporary CSV for the Julia session. The returned
+  vector streams from disk; `collect(result.transdim_moves)` explicitly loads
+  it. `save_transdim_moves` streams an atomic export with final burn-in flags.
 - `resume::Bool=false` — continue from `checkpoint` instead of initialising:
   a run that was killed, or a finished one that needs more steps. `n_steps` is
   the new TOTAL, counted from the start of the original run; the draws already
@@ -997,6 +1021,10 @@ scores the shifted posterior, including the offset priors. Set
   burn-in, thinning, seed, trans-dim configuration or move settings.
   `extend_burnin` and `max_burnin` are not fingerprinted; a resume during an
   extension continues it, as in `sample_pt_emcee`.
+  Move CSV rows beyond the saved byte boundary are discarded before continuing;
+  keep the original `move_log` mode or choose `"none"` to recover chains without
+  the log. Old checkpoints containing move histories migrate them to CSV.
+  With `n_steps` equal to the saved step, outputs are rebuilt without sampling.
 
 # Notes
 - Within-step ordering: stretch/DE on continuous params → period jump → MoMS planet
@@ -1041,14 +1069,14 @@ function _td_birth_mix(td, frac)
             "transdim_pt_emcee: birth weights must be finite and nonnegative"))
         if s isa Union{InformedBirth, JointInformedBirth}
             wi > 0 && (push!(informed, s); push!(iw, wi))
-        elseif s isa Union{PriorBirth, MoMSBirth}
+        elseif s isa Union{PriorBirth, MoMSBirth, PosteriorInformedBirth}
             if wi > 0
                 push!(blind, s isa MoMSBirth ? MoMSBirth : s); push!(w, wi)
             end
         else
             throw(ArgumentError("transdim_pt_emcee: birth strategy " *
                 "$(typeof(s)) is not supported (PriorBirth, MoMSBirth, " *
-                "InformedBirth, JointInformedBirth)"))
+                "InformedBirth, JointInformedBirth, PosteriorInformedBirth)"))
         end
     end
     winf = sum(iw; init = 0.0)
@@ -1090,6 +1118,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     inclusion_prior::Real = 0.5,
     moms_init_scale::Real = 1.0,
     informed_birth_fraction::Union{Nothing,Real} = nothing,
+    informed_context = nothing,
     offset_shift::Bool = true,
     likelihood_off::Bool = false,
     target_birth_accept::Real = 0.234,
@@ -1117,6 +1146,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     show_progress::Bool = true,
     noise_swap::Bool = true,
     noise_swap_rate::Real = 0.5,
+    noise_state_posterior = td.noise_state_posterior,
+    noise_state_posterior_weight::Real = td.noise_state_posterior_weight,
     noise_state_swap::Bool = true,
     noise_state_min_draws::Int = 200,
     noise_state_inflate::Real = 1.0,
@@ -1140,6 +1171,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     burnin_hold_frac::Real = 0.5,
     checkpoint::Union{Nothing,AbstractString,Symbol} = nothing,
     checkpoint_interval::Real = 900.0,
+    move_log::Union{AbstractString,Symbol} = "cold",
     resume::Bool = false,
     diag_every::Int = 0,
     convergence_stop::Bool = false,
@@ -1177,6 +1209,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # strategies with their weights (`_td_birth_mix`).
     blind_births, blind_w, informed_birth_fraction, informed_births, informed_w =
         _td_birth_mix(td, informed_birth_fraction)
+    context_spec = _informed_context_spec(informed_context)
     target_birth_accept     = Float64(target_birth_accept)
     stretch_a               = Float64(stretch_a)
     p_de                    = _de_check(de_move)
@@ -1265,6 +1298,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     length(βs) == n_temps || throw(ArgumentError(
         "Provided `betas` has length $(length(βs)), expected $n_temps"))
 
+    0 <= noise_state_posterior_weight <= 1 || throw(ArgumentError(
+        "noise_state_posterior_weight must be in [0, 1]"))
+    posterior_noise = _fit_noise_state_posteriors(params,td,noise_state_posterior)
+    posterior_noise_on = noise_state_posterior !== nothing && noise_state_posterior_weight > 0
+    initial_noise = _noise_initial_members(td,params.config.noise_models)
+
     # --- Checkpoint / resume (src/checkpoint.jl) ------------------------
     # As in sample_pt_emcee: the fingerprint takes the ladder as built, before
     # any adaptation, and the trans-dim configuration by the positions of its
@@ -1297,8 +1336,17 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                noise_state_share = Float64(noise_state_share), noise_state_tries,
                noise_state_seed_steps) : (;))...,
         _burnin_hold_fp(hold, params)..., _de_fp(p_de)..., _period_jump_fp(p_pj)...,
+        (context_spec === nothing ? (;) : (; informed_context = content_hash(context_spec)))...,
+        (td.noise_init_state === nothing ? (;) : (;noise_init_state=td.noise_init_state))...,
+        (noise_state_posterior === nothing ? (;) :
+            (;noise_state_posterior=content_hash(posterior_noise),
+              noise_state_posterior_weight=Float64(noise_state_posterior_weight)))...,
         (likelihood_off ? (; likelihood_off) : (;))...)
     ck = resume ? read_checkpoint(ck_path, "transdim_pt_emcee", ck_fp) : nothing
+    posterior_noise_on && _prepare_noise_state_posteriors!(posterior_noise,td)
+    fixed_birth_context = ck === nothing ?
+        _build_fixed_informed_context(target, data, context_spec; seed, max_kplanet=max_k,
+            joint = any(s -> s isa JointInformedBirth, informed_births)) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
         "the checkpoint is at step $step0; n_steps = $n_steps would end before it"))
@@ -1434,7 +1482,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     sp_grp_idx = [Int[something(findfirst(==(nm), params.config.noise_models), 0) for nm in g]
                   for g in td.noise_exclusion_groups]
     # swaps proposed / accepted per temperature: row 1 the stale move, row 2 the state move
-    sp_cnt = [Threads.Atomic{Int}(0) for _ in 1:2, _ in 1:n_temps, _ in 1:2]
+    sp_cnt = [Threads.Atomic{Int}(0) for _ in 1:3, _ in 1:n_temps, _ in 1:2]
     # Draws and proposals are kept per planet configuration as well as pooled
     # (key SP_POOL): the jitter and GP amplitude a member needs depend on which
     # planets are on (a planet's signal is noise to a model without it), so one
@@ -1687,6 +1735,11 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 end
             end
         end
+        for (gi,member) in initial_noise
+            for i in noise_excl_idx[gi]
+                td_states[t,w].noise_active[i] = i == member
+            end
+        end
         # NON-toggleable noise models are ALWAYS active — the TransDimState
         # constructor defaults all noise bits to false and only toggleable
         # models were initialized above, so an always-on noise model (e.g.
@@ -1700,6 +1753,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             end
         end
     end
+
+    # Preserve the actual initial masks before burn-in mode assembly or swaps.
+    health_initial = deepcopy(td_states)
+    health_left = Dict{String,Any}("noise_switch"=>false,"planet_switch"=>false)
+    health_arrivals = Dict("noise_switch"=>Dict{String,Int}(),"planet_switch"=>Dict{String,Int}())
+    health_labels = _noise_selection_labels(params.config.noise_models,noise_toggle_idx)
 
     @inline function eval_bounded!(x::AbstractVector{Float64},
                                      tds::TransDimState, slot::Int)
@@ -2036,6 +2095,46 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     samples = Matrix{Float64}(undef, max(n_keep_total, 1), n_dim + n_extra_cols)
     lp_samples = Vector{Float64}(undef, max(n_keep_total, 1))
     keep_idx = 0
+    discrete_cold = zeros(Int,4) # production noise P/A, planet P/A
+    last_sp_cold = zeros(Int,2)
+    state_cold = zeros(Int,2)
+    health_step = [Threads.Atomic{Int}(0) for _ in 1:4]
+    health_rungs = [Threads.Atomic{Int}(0) for _ in 1:4, _ in 1:n_temps]
+    health_departed = [Threads.Atomic{Bool}(false) for _ in 1:2]
+    function count_health!(i,t,step,w)
+        (i<3 || max_k>0) || return nothing
+        Threads.atomic_add!(health_rungs[i,t],1)
+        t==1 && step>b_end && Threads.atomic_add!(health_step[i],1)
+        # Observe an accepted departure immediately: a later move in the same
+        # half-step may bring this walker back before the serial observation.
+        if iseven(i) && health_initial !== nothing
+            departed = i == 4 ? td_states[t,w].n_planets_active != health_initial[t,w].n_planets_active :
+                any(j->td_states[t,w].noise_active[j] != health_initial[t,w].noise_active[j],noise_toggle_idx)
+            departed && (health_departed[i÷2][] = true)
+        end
+        return nothing
+    end
+    function health_departures!()
+        health_initial === nothing && return
+        for key in ("noise_switch","planet_switch")
+            health_left[key] === true && continue
+            if health_departed[key=="noise_switch" ? 1 : 2][]
+                health_left[key] = true
+                continue
+            end
+            health_left[key] = any(eachindex(td_states)) do i
+                key == "planet_switch" ? td_states[i].n_planets_active != health_initial[i].n_planets_active :
+                    any(j->td_states[i].noise_active[j] != health_initial[i].noise_active[j],noise_toggle_idx)
+            end
+        end
+    end
+    function health_counts()
+        _td_discrete_counts(td_states,health_initial,health_left,health_arrivals,
+            health_labels,noise_toggle_idx,
+            [health_rungs[1,t][] for t in 1:n_temps],[health_rungs[2,t][] for t in 1:n_temps],
+            [health_rungs[3,t][] for t in 1:n_temps],[health_rungs[4,t][] for t in 1:n_temps],
+            discrete_cold; planets=td.planets && max_k>0,noise=do_noise)
+    end
 
     evidence_acc = EvidenceAccumulator(length(βs))
     # The same sums in blocks of recorded steps, for the evidence of the steps a
@@ -2131,7 +2230,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     rngs_h2 = [MersenneTwister(_walker_seed(seed, 2, i)) for i in 1:length(tasks_h2)]
     rngs_td = [MersenneTwister(_walker_seed(seed, 4, i))
                for i in 1:(n_temps * n_walkers_eff)]
-    birth_proposals = [_InformedProposalCache() for _ in rngs_td]
+    birth_proposals = fixed_birth_context === nothing ?
+        [_InformedProposalCache() for _ in rngs_td] :
+        [fixed_birth_context for _ in rngs_td]
     # Node flip, one stream per (rung, walker); built only when a planet has
     # the move. Offered to a walker only while the planet is active AND coupled
     # to the astrometry: an inactive slot sits at its MoMS off-value and an
@@ -2397,6 +2498,14 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # Each (t, w) attempts one trans-dim move with probability
     # `td.transdim_fraction`. With `do_noise` active, half the moves
     # toggle a noise indicator; the rest do MoMS planet birth/death.
+    posterior_mix = any(s -> s isa PosteriorInformedBirth, blind_births)
+    move_writer = _transdim_move_writer(move_log,ck_path,ck)
+    move_logs = [TransDimMove[] for _ in 1:(n_temps*n_walkers_eff)]
+    if ck !== nothing && hasproperty(ck,:move_logs)
+        # Release the legacy history after its streaming migration.
+        ck = Base.structdiff(ck,(;move_logs=nothing))
+        GC.gc()
+    end
     # Tempered M-H acceptance: β·Δlog_L + Δlog_π + log_q.
     function do_transdim_step!(step::Int)
         in_burnin = step <= n_burnin
@@ -2444,6 +2553,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     if isfinite(lq_s)
                         is_pn = cand_s.td.n_planets_active < td_states[t, w].n_planets_active
                         Threads.atomic_add!(pswap_prop, 1)
+                        count_health!(1,t,step,w); count_health!(3,t,step,w)
                         Threads.atomic_add!(is_pn ? pn_prop : np_prop, 1)
                         lpc = spike_slab_log_prior(cand_s, strategy, inclusion_prior)
                         if isfinite(lpc)
@@ -2457,6 +2567,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                 copy_into!(td_states[t, w], cand_s.td)
                                 logπ_arr[t, w] = lpc; logL_arr[t, w] = llc
                                 Threads.atomic_add!(pswap_acc, 1)
+                                count_health!(2,t,step,w); count_health!(4,t,step,w)
                                 Threads.atomic_add!(is_pn ? pn_acc : np_acc, 1)
                             end
                         end
@@ -2480,17 +2591,24 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     # The state move is cheap to retry (one likelihood per try) and
                     # each try is its own Metropolis-Hastings step, so a run of
                     # `noise_state_tries` of them is still exact.
-                    use_sp = sp_on && rand(trng) < noise_state_share &&
+                    use_posterior = posterior_noise_on && rand(trng) < noise_state_posterior_weight
+                    use_sp = !use_posterior && sp_on && rand(trng) < noise_state_share &&
                              all(j -> j == 0 || sp_props[j] !== nothing, sp_grp_idx[gi])
                     cur = theta
                     for _try in 1:(use_sp ? noise_state_tries : 1)
-                    cand_s, lq_s = use_sp ?
+                    # Component-wise MH with fixed mixture weights: the legacy
+                    # kernel holds planet coordinates fixed (a singular measure).
+                    # Its density must never be added to a joint continuous q.
+                    counter = use_posterior ? 3 : use_sp ? 2 : 1
+                    Threads.atomic_add!(sp_cnt[counter,t,1],1)
+                    count_health!(1,t,step,w)
+                    cand_s, lq_s = use_posterior ?
+                        propose_noise_swap_posterior(cur,trng,grp,td.toggleable,posterior_noise) : use_sp ?
                         propose_noise_swap_state(cur, trng, grp, td.toggleable,
                             sp_props_for(sp_key(td_states[t, w]), gi)) :
                         propose_noise_swap(cur, trng, grp, td.toggleable; data=data)
                     if isfinite(lq_s)
                         Threads.atomic_add!(propose_ntd[t], 1)
-                        Threads.atomic_add!(sp_cnt[use_sp ? 2 : 1, t, 1], 1)
                         lpc = spike_slab_log_prior(cand_s, strategy, inclusion_prior)
                         if isfinite(lpc)
                             lpc, llc = split_ref(lpc, cand_s, slot)
@@ -2504,8 +2622,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                 copyto!(td_states[t, w].noise_active,
                                          cand_s.td.noise_active)
                                 logπ_arr[t, w] = lpc; logL_arr[t, w] = llc
-                                Threads.atomic_add!(accept_ntd[t], 1)
-                                Threads.atomic_add!(sp_cnt[use_sp ? 2 : 1, t, 2], 1)
+                                Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
+                                Threads.atomic_add!(sp_cnt[counter, t, 2], 1)
                                 cur = cand_s
                             end
                         end
@@ -2520,6 +2638,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 (attempt_noise || td.planets) || continue
 
                 if attempt_noise
+                    count_health!(1,t,step,w)
                     β = βs[t]
 
                     # Coordinate-M-H climb of a candidate's newborn noise
@@ -2615,7 +2734,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                              best_nt.td.noise_active)
                                     logπ_arr[t, w] = best_lp
                                     logL_arr[t, w] = best_ll
-                                    Threads.atomic_add!(accept_ntd[t], 1)
+                                    Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
                                 end
                             end
                             continue
@@ -2649,6 +2768,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                                 !dead.td.planet_active[k], 1:max_k)
                             offset_shift && _td_shift_rv_offsets!(dead, theta, kd, data, 1.0)
                             Threads.atomic_add!(pswap_prop, 1)
+                            count_health!(3,t,step,w)
                             best_α = -Inf; best_nt = nothing
                             best_lp = -Inf; best_ll = -Inf
                             for _ in 1:n_birth_tries
@@ -2687,8 +2807,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                     copy_into!(td_states[t, w], best_nt.td)
                                     logπ_arr[t, w] = best_lp
                                     logL_arr[t, w] = best_ll
-                                    Threads.atomic_add!(accept_ntd[t], 1)
+                                    Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
                                     Threads.atomic_add!(pswap_acc, 1)
+                                    count_health!(4,t,step,w)
                                 end
                             end
                             continue
@@ -2757,7 +2878,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                      best_nt.td.noise_active)
                             logπ_arr[t, w] = best_lp
                             logL_arr[t, w] = best_ll
-                            Threads.atomic_add!(accept_ntd[t], 1)
+                            Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
                         end
                         continue
                     end
@@ -2791,7 +2912,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                             copyto!(td_states[t, w].noise_active,
                                      cand_a.td.noise_active)
                             logπ_arr[t, w] = lp_a; logL_arr[t, w] = ll_a
-                            Threads.atomic_add!(accept_ntd[t], 1)
+                            Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
                         end
                         continue
                     end
@@ -2823,7 +2944,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                             copyto!(td_states[t, w].noise_active,
                                      cand_d.td.noise_active)
                             logπ_arr[t, w] = lp_d; logL_arr[t, w] = ll_d
-                            Threads.atomic_add!(accept_ntd[t], 1)
+                            Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
                         end
                         continue
                     end
@@ -2863,7 +2984,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                                  new_theta.td.noise_active)
                         logπ_arr[t, w] = new_log_pi
                         logL_arr[t, w] = new_log_L
-                        Threads.atomic_add!(accept_ntd[t], 1)
+                        Threads.atomic_add!(accept_ntd[t], 1); count_health!(2,t,step,w)
                         # Post-birth refinement, burn-in only: a climb applied to accepted births alone
                         # is not part of any reversible kernel (it moves the
                         # newborns, never the planets a death is judged on), so
@@ -2898,6 +3019,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     (; data, proposal_cache = birth_proposals[task_idx]) : (; data)
                 β = βs[t]
 
+                count_health!(3,t,step,w)
+
                 # (1)+(2) Generous multi-try exploration, BURN-IN ONLY (discarded, so
                 # no detailed-balance obligation — this just initializes the ensemble
                 # at the high-evidence modes; the post-burn-in chain samples DB-
@@ -2914,24 +3037,45 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 if do_birth && n_birth_tries > 1 && in_burnin && β > 0.3
                     best_α = -Inf; best_nt = nothing; best_lp = -Inf
                     best_ll = -Inf; best_k = 0
+                    trial_record(loga) = _log_transdim_move(move_writer.mode,β) && push!(move_logs[task_idx],
+                        TransDimMove(step,t,w,β,true,:birth_trial,n_active,n_active+1,
+                            isnan(loga) ? 0. : exp(min(0.,loga)),false,p_birth))
                     for _ in 1:n_birth_tries
                         cand, lqc = propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
-                        isfinite(lqc) || continue
+                        if !isfinite(lqc)
+                            trial_record(-Inf)
+                            continue
+                        end
                         kc = 0
                         for k in 1:max_k
                             if theta.td.planet_active[k] != cand.td.planet_active[k]
                                 kc = k; break
                             end
                         end
-                        kc == 0 && continue
+                        if kc == 0
+                            trial_record(-Inf)
+                            continue
+                        end
+                        if posterior_mix
+                            lqc=_posterior_mix_ratio(theta,cand,kc,true,
+                                blind_births,blind_w,informed_birth_fraction,informed_births,informed_w,
+                                strategy,data,trng,birth_proposals[task_idx],β;chosen_strategy)
+                        end
                         # the sort may have moved the newborn off the bit-flip slot
+                        nuisance_ids=_birth_nuisance_ids(chosen_strategy,kc)
                         kc = _newborn_slot(theta, cand, kc)
-                        offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0)
+                        offset_shift && _td_shift_rv_offsets!(cand, cand, kc, data, -1.0;exclude=nuisance_ids)
                         lpc = spike_slab_log_prior(cand, strategy, inclusion_prior)
-                        isfinite(lpc) || continue
+                        if !isfinite(lpc)
+                            trial_record(-Inf)
+                            continue
+                        end
                         lpc, llc = split_ref(lpc, cand, slot)
                         Threads.atomic_add!(n_evals_atomic, 1)
-                        isfinite(llc) || continue
+                        if !isfinite(llc)
+                            trial_record(-Inf)
+                            continue
+                        end
                         if td_debug
                             _td_debug!(true, step, t, planet_P(cand, kc), 4,
                                         llc - logL_arr[t, w])
@@ -2946,6 +3090,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                             end
                         end
                         αc = β * (llc - logL_arr[t, w]) + (lpc - logπ_arr[t, w]) + lqc
+                        trial_record(αc)
                         if αc > best_α
                             best_α = αc; best_nt = cand; best_lp = lpc
                             best_ll = llc; best_k = kc
@@ -2956,7 +3101,10 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     Threads.atomic_add!(propose_pb[t], 1)   # multi-try is birth-only
                     td_debug && _td_debug!(true, step, t, planet_P(best_nt, best_k), 3,
                                             best_ll - logL_arr[t, w])
-                    if log(rand(trng)) < best_α
+                    multi_accepted = log(rand(trng)) < best_α
+                    _log_transdim_move(move_writer.mode,βs[t]) && push!(move_logs[task_idx],_transdim_move(step,t,w,βs[t],true,true,
+                        n_active,max_k,best_α,multi_accepted))
+                    if multi_accepted
                         @inbounds for (j, idx) in enumerate(unfrozen_idx)
                             state[t, w, j] = best_nt.values[idx]
                         end
@@ -2965,7 +3113,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                         logπ_arr[t, w] = best_lp; logL_arr[t, w] = best_ll
                         observe_state(:birth, t, w; planet = best_k)
                         Threads.atomic_add!(accept_td[best_k], 1)
-                        Threads.atomic_add!(accept_pb[t], 1)
+                        Threads.atomic_add!(accept_pb[t], 1); count_health!(4,t,step,w)
                         td_debug && _td_debug!(true, step, t, planet_P(best_nt, best_k), 1)
                         n_birth_refine > 0 && β > 0.3 &&
                             refine_birth!(t, w, best_k, β, slot, trng)
@@ -2977,10 +3125,24 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 # that birth's density at the killed values.
                 new_theta, log_q = if do_birth
                     propose_planet_birth(theta, trng, chosen_strategy; proposal_kw...)
+                elseif posterior_mix
+                    # Slot-only components share the generic uniform death.
+                    # A joint component additionally replaces its nuisance
+                    # block; the ratio below sums densities on that same block.
+                    if chosen_strategy isa PosteriorInformedBirth && !isempty(chosen_strategy.nuisance_indices)
+                        propose_planet_death(theta,trng,chosen_strategy;data)
+                    else
+                        propose_planet_death(theta, trng; data)
+                    end
                 else
                     propose_planet_death(theta, trng, chosen_strategy; proposal_kw...)
                 end
-                isfinite(log_q) || continue
+                record_move(loga, accepted) = _log_transdim_move(move_writer.mode,βs[t]) && push!(move_logs[task_idx],
+                    _transdim_move(step,t,w,βs[t],step<=b_end,do_birth,n_active,max_k,loga,accepted))
+                if !isfinite(log_q)
+                    record_move(-Inf,false)
+                    continue
+                end
 
                 # Identify touched planet slot. For births the insertion sort may
                 # have moved the newborn's params off the bit-flip slot; deaths
@@ -2993,15 +3155,23 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     end
                 end
                 k_touched == 0 && continue
+                if posterior_mix
+                    log_q = _posterior_mix_ratio(do_birth ? theta : new_theta,
+                        do_birth ? new_theta : theta,k_touched,do_birth,
+                        blind_births,blind_w,informed_birth_fraction,informed_births,informed_w,
+                        strategy,data,trng,birth_proposals[task_idx],βs[t];chosen_strategy)
+                end
+                nuisance_ids=_birth_nuisance_ids(chosen_strategy,k_touched)
                 do_birth && (k_touched = _newborn_slot(theta, new_theta, k_touched))
                 offset_shift && _td_shift_rv_offsets!(new_theta,
-                    do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0)
+                    do_birth ? new_theta : theta, k_touched, data, do_birth ? -1.0 : 1.0;exclude=nuisance_ids)
 
                 new_log_pi = spike_slab_log_prior(new_theta, strategy,
                                                     inclusion_prior)
                 if !isfinite(new_log_pi)
                     Threads.atomic_add!(propose_td[k_touched], 1)
                     Threads.atomic_add!((do_birth ? propose_pb : propose_pd)[t], 1)
+                    record_move(-Inf,false)
                     continue
                 end
 
@@ -3009,12 +3179,17 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 Threads.atomic_add!(n_evals_atomic, 1)
                 Threads.atomic_add!(propose_td[k_touched], 1)
                 Threads.atomic_add!((do_birth ? propose_pb : propose_pd)[t], 1)
-                isfinite(new_log_L) || continue
+                if !isfinite(new_log_L)
+                    record_move(-Inf,false)
+                    continue
+                end
 
                 β = βs[t]
                 log_α = β * (new_log_L - logL_arr[t, w]) +
                         (new_log_pi - logπ_arr[t, w]) + log_q
-                if log(rand(trng)) < log_α
+                move_accepted = log(rand(trng)) < log_α
+                record_move(log_α,move_accepted)
+                if move_accepted
                     # Accept — copy new_theta into walker storage
                     @inbounds for (j, idx) in enumerate(unfrozen_idx)
                         state[t, w, j] = new_theta.values[idx]
@@ -3026,7 +3201,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     logL_arr[t, w] = new_log_L
                     observe_state(do_birth ? :birth : :death, t, w; planet = k_touched)
                     Threads.atomic_add!(accept_td[k_touched], 1)
-                    Threads.atomic_add!((do_birth ? accept_pb : accept_pd)[t], 1)
+                    Threads.atomic_add!((do_birth ? accept_pb : accept_pd)[t], 1); count_health!(4,t,step,w)
                     td_debug && _td_debug!(true, step, t,
                         do_birth ? planet_P(new_theta, k_touched) :
                                    planet_P(theta, k_touched),
@@ -3140,7 +3315,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
         convergence_stop &&
             (conv_run = _stop_fit_resume(ck, rhat_threshold, tail_ess_threshold;
-                                         policy = :fit_health_occupancy_v2))
+                                         policy = :fit_health_discrete_v4))
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -3151,7 +3326,36 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, b_end)
         # The spin-flip axis the saved walkers were canonicalised by (src/circular.jl).
         hasproperty(ck, :spin_axis) && (params.layout.spin_axis .= ck.spin_axis)
-        birth_proposals .= ck.birth_proposals
+        # Establish walker ownership even when a checkpoint contains aliased
+        # contexts, dictionaries or peak entries. Copy each walker separately:
+        # deepcopy of the whole vector would preserve cross-walker aliases.
+        for i in eachindex(birth_proposals)
+            birth_proposals[i] = deepcopy(ck.birth_proposals[i])
+        end
+        if hasproperty(ck,:health_initial)
+            health_initial = deepcopy(ck.health_initial)
+            health_left = deepcopy(ck.health_left)
+            health_arrivals = deepcopy(ck.health_arrivals)
+            for i in eachindex(health_rungs); health_rungs[i][] = ck.health_rungs[i]; end
+        else
+            # An old checkpoint has no record of the original walker masks.
+            health_initial = nothing
+            for t in 1:n_temps
+                health_rungs[1,t][] = ck.propose_noise_transdim[t]
+                health_rungs[2,t][] = ck.accept_noise_transdim[t]
+                health_rungs[3,t][] = ck.planet_birth_proposed[t] + ck.planet_death_proposed[t]
+                health_rungs[4,t][] = ck.planet_birth_accepted[t] + ck.planet_death_accepted[t]
+            end
+            health_left = Dict{String,Any}("noise_switch"=>nothing,"planet_switch"=>nothing)
+        end
+        if hasproperty(ck,:discrete_cold)
+            discrete_cold .= ck.discrete_cold
+            last_sp_cold .= ck.last_sp_cold
+            hasproperty(ck,:state_cold) && (state_cold .= ck.state_cold)
+        end
+        if hasproperty(ck,:noise_switch_counts)
+            for i in eachindex(sp_cnt); sp_cnt[i][]=ck.noise_switch_counts[i]; end
+        end
         if hasproperty(ck, :noise_state)
             copyto!(sp_props, ck.noise_state.props)
             merge!(sp_buf, ck.noise_state.buf); merge!(sp_n, ck.noise_state.n)
@@ -3253,6 +3457,12 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             propose_noise_transdim[t] += Threads.atomic_xchg!(propose_ntd[t], 0)
             accept_noise_transdim[t]  += Threads.atomic_xchg!(accept_ntd[t],  0)
         end
+        sp_cold = [sum(sp_cnt[m,1,c][] for m in 1:3) for c in 1:2]
+        if step>b_end
+            state_cold .+= sp_cold-last_sp_cold
+        end
+        last_sp_cold .= sp_cold
+        discrete_cold .+= [Threads.atomic_xchg!(h,0) for h in health_step]
         @inbounds for t in 1:n_temps
             planet_birth_proposed[t] += Threads.atomic_xchg!(propose_pb[t], 0)
             planet_birth_accepted[t] += Threads.atomic_xchg!(accept_pb[t],  0)
@@ -3279,6 +3489,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             fill!(adapt_n_accepts,  0)
         end
 
+        health_departures!()
+
         # ---- Temperature swap (serial; same-walker swap is fine since
         # the indicator state is part of the walker we swap) ------------
         window_accs  = zeros(Int, n_temps - 1)
@@ -3293,6 +3505,16 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 propose_swap[t] += 1
                 window_props[t] += 1
                 if log(rand(rng_master)) < log_ratio
+                    if t == 1
+                        for key in ("noise_switch","planet_switch")
+                            before = _td_state_label(td_states[t,w],key,health_labels,noise_toggle_idx)
+                            after = _td_state_label(td_states[t+1,w2],key,health_labels,noise_toggle_idx)
+                            if before != after
+                                arrivals = health_arrivals[key]
+                                arrivals[after] = get(arrivals,after,0)+1
+                            end
+                        end
+                    end
                     # Over the dimensions active in BOTH walkers, and before
                     # the masks move with them.
                     smd_hist[step, t] += _swap_distance(
@@ -3343,6 +3565,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             swap_hist[step, t]  = window_accs[t] / window_props[t]
             smd_hist[step, t]  /= window_props[t]
         end
+        health_departures!()
         _np_chk("ptswap", step)
 
         # Adaptive ladder, burn-in only (src/samplers/ladder_adapt.jl). The
@@ -3499,7 +3722,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 health = _stop_fit_convergence(samples, lp_samples, keep_idx,
                     n_walkers_eff, params; trim_rows = n_trim * n_walkers_eff,
                     flat = true, check_reporting = true, col_names = diag_cols,
-                    rhat_threshold, tail_ess_threshold)
+                    rhat_threshold, tail_ess_threshold,
+                    discrete_noise_labels = [health_labels[i] for i in noise_toggle_idx],
+                    move_counts = health_counts())
                 pass = step >= min_steps && health !== nothing && health.status === :ok
                 if pass && minimum(βs) == 0
                     pass = _tempered_settled(
@@ -3550,6 +3775,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             keep_idx > 0 || (stop_now = nothing)
         end
 
+        _flush_transdim_moves!(move_writer,move_logs)
         if ck_path !== nothing &&
            (step == n_steps || (convergence_stop && converged_at > 0) ||
             signal_stop || stop_now !== nothing || time() - last_ck >= checkpoint_interval)
@@ -3576,12 +3802,16 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 evidence = evidence_acc, windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, burnin_ext = (b_end, b_last, b_passes),
-                birth_proposals,
+                birth_proposals, move_log = _transdim_move_checkpoint(move_writer),
                 evidence_blocks = ev_blocks,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold;
-                                     policy = :fit_health_occupancy_v2)...,
+                                     policy = :fit_health_discrete_v4)...,
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
+                discrete_cold, last_sp_cold, state_cold,
+                health_initial, health_left, health_arrivals,
+                health_rungs = map(x->x[],health_rungs),
+                noise_switch_counts = map(x->x[],sp_cnt),
                 noise_state = (; props = sp_props, kprops = sp_kprops, buf = sp_buf, n = sp_n,
                                ens = sp_ens, ens_calls = sp_ens_calls[])))
             signal_stop |= _checkpoint_signal_pending()
@@ -3608,6 +3838,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         n_done = cur_step - 1
         stop_reason = "interrupted"; stop_step = cur_step - 1
         halt[] = true; sleep(0.5)         # let straggler threads finish their walker
+        _rollback_transdim_moves!(move_writer,n_done)
     end
     stop_reason == "steps" && (stop_step = n_done)
     show_progress && finish!(pb)
@@ -3688,7 +3919,11 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     chains = MCMCChains.Chains(
         _draws_finalize_cube(samples, lp_samples, draws_end, r0, n_walkers_eff; flat = true),
         param_names)
-    chains = MCMCChains.setinfo(chains, (; n_walkers = n_walkers_eff))
+    chains = MCMCChains.setinfo(chains, (; n_walkers = n_walkers_eff,
+        discrete_counts = health_counts(),
+        discrete_noise_labels = [health_labels[i] for i in noise_toggle_idx]))
+    chains = MCMCChains.setinfo(chains, merge(chains.info,
+        (; discrete_counts = _discrete_chain_counts(nothing,chains))))
     # Release the draw buffers without changing the variables' types (a binding
     # that can be `nothing` would make the sampling loop above type-unstable).
     samples = Matrix{Float64}(undef, 0, size(samples, 2)); lp_samples = Float64[]
@@ -3745,6 +3980,10 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     cnt(m, k) = Int[sp_cnt[m, t, k][] for t in 1:n_temps]
     noise_swaps = (stale_proposed = cnt(1, 1), stale_accepted = cnt(1, 2),
                    state_proposed = cnt(2, 1), state_accepted = cnt(2, 2),
+                   posterior_proposed = cnt(3,1), posterior_accepted = cnt(3,2),
+                   discrete_counts = chains.info.discrete_counts,
+                   production_cold = copy(discrete_cold),
+                   production_state_cold = copy(state_cold),
                    members_with_state_proposal = count(!isnothing, sp_props[sp_members]),
                    members = length(sp_members))
     if noise_swap && do_noise && !isempty(td.noise_exclusion_groups)
@@ -3766,6 +4005,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                           "planet_to_noise_proposed" => pn_prop[], "planet_to_noise_accepted" => pn_acc[],
                           "noise_to_planet_proposed" => np_prop[], "noise_to_planet_accepted" => np_acc[]),
         copy(pj_proposed), copy(pj_accepted),
+        _finish_transdim_moves(move_writer,n_done,n_burnin_used),
+        _fixed_informed_context(first(birth_proposals)) ?
+            deepcopy(first(birth_proposals).entries[:reference]) : nothing,
     )
 end
 
