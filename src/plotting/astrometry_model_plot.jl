@@ -80,7 +80,8 @@ both of them, and every panel of each, picture one and the same fit.
 catalogue marginalisation has parameters, companion `planet_idx` carries no
 astrometric orbit, or a trans-dim chain never has it active.
 
-The curve and O−C are pointwise medians of the same retained draws. Each
+The sky curve is the medoid orbit of the retained draws; O−C remains their
+pointwise median. Each
 draw removes its own catalogue solution and every other active companion
 through `_epoch_astrometry_oc` before these summaries are formed.
 """
@@ -103,8 +104,7 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     (; orb, M_sec) = fit
     P_d = _orbit_period_days(theta, planet_idx)
     tp = PlanetOrbits.periastron(orb)
-    e_orb = PlanetOrbits.eccentricity(orb)
-    track_t = [tp + P_d / 2π * (E - e_orb*sin(E)) for E in range(0,2π; length=n_track)]
+    track_t = _sky_track_times(orb,P_d,n_track)
     mark_t = [tp, tp + 0.1P_d, tp + 0.1P_d + P_d/200]
     # Fix grouping, scan directions and evaluation times before looking at
     # draw-dependent nuisance solutions. All quantities are reduced together.
@@ -132,10 +132,13 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     np = merge(grouping,(; e=ps.bands.bin_e.median,σ=ps.bands.bin_sigma.median))
     xm,ym = ps.bands.xm.median,ps.bands.ym.median
     xn,yn = ps.bands.xn.median,ps.bands.yn.median
-    x_t,y_t = ps.bands.x.median[1:n_track],ps.bands.y.median[1:n_track]
-    peri = (ps.bands.x.median[n_track+1],ps.bands.y.median[n_track+1])
-    p1 = (ps.bands.x.median[n_track+2],ps.bands.y.median[n_track+2])
-    p2 = (ps.bands.x.median[n_track+3],ps.bands.y.median[n_track+3])
+    medoid = _sky_medoid(chains,params,data,ps,planet_idx,track_t; reflex=true)
+    track_t = _sky_track_times(medoid.orb,planet_P(medoid.theta,planet_idx),n_track)
+    xy = [star_reflex_offset(medoid.orb,t,medoid.M_sec) for t in track_t]
+    x_t,y_t = first.(xy),last.(xy)
+    med_tp,med_P = PlanetOrbits.periastron(medoid.orb),planet_P(medoid.theta,planet_idx)
+    peri,p1,p2 = [star_reflex_offset(medoid.orb,t,medoid.M_sec)
+                  for t in (med_tp,med_tp+0.1med_P,med_tp+0.1med_P+med_P/200)]
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
     zoom = n_inst >= 2 ? argmin(med_σ) : 0
     if relative !== nothing
@@ -352,7 +355,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         end
     end
     lines!(ax, S.x_t, S.y_t; color = NEREUS_COLORS.model, linewidth = 2,
-           label = "Posterior median")
+           label = "Medoid draw")
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
@@ -695,8 +698,8 @@ agreement across the scan is not evidence. This is a picture of the fit, not
 2-D astrometry.
 
 This is the same scene [`plot_astrometry_model`](@ref) draws, drawn by the
-same routines -- its sky panel IS that figure's panel (a): the same pointwise posterior
-median, the same binning (`normal_point_gap`, `psi_tol`), the same
+same routines -- its sky panel IS that figure's panel (a): the same medoid-draw
+orbit, the same binning (`normal_point_gap`, `psi_tol`), the same
 line and marker for an abscissa, the same mission colours, the same frame
 (`orbit_frame` orbit extents; a mission that does not resolve the orbit runs
 off the edge). The two differ only in what the O−C is plotted against: epoch

@@ -5,7 +5,7 @@ git history (`git log --first-parent develop`).
 
 ## Unreleased
 
-- **Credible-band curves use their own draw medians.** RV, transit, astrometry, sky, proper-motion and activity plots share posterior draws for curves, corrections and residuals; folds select a coherent period mode before thinning and keep one periastron registration across the grid.
+- **Credible-band curves use their own draw medians.** RV, transit, astrometry, proper-motion and activity plots share posterior draws for curves, corrections and residuals; sky orbits use the medoid draw, the Keplerian orbit closest in RMS sky distance to the pointwise-median track of the panel's draws. Folds select a coherent period mode before thinning and keep one periastron registration across the grid.
 
 - **Plot colours carry information.** Use single pastel cool colours for
   detection-limit samples, occupancy bars, time-axis astrometric residuals and

@@ -111,8 +111,12 @@ _inside_band(ci,line=ci.median) = all(ci.lo3 .<= line .<= ci.hi3)
     @test phot.bands.folded.median ≈ _median_rows(pfold)
 
     scene = Nereus._astrometry_model_scene(chains,params,data,1)
-    @test _inside_band(scene.band_x,vcat(scene.x_t,[scene.peri[1],scene.p1[1],scene.p2[1]]))
-    @test _inside_band(scene.band_y,vcat(scene.y_t,[scene.peri[2],scene.p1[2],scene.p2[2]]))
+    @test any(scene.draw_idx) do i
+        draw = Nereus._theta_from_chain_row(chains,params,i)
+        orb,Ms = Nereus._planet_orbit(draw,1,astrom_M_pri(draw),astrom_plx(draw),data.t_ref)
+        xy = [Nereus.star_reflex_offset(orb,t,Ms) for t in scene.track_t]
+        scene.x_t == first.(xy) && scene.y_t == last.(xy)
+    end
     @test scene.oc ≈ _median_rows([Nereus._epoch_astrometry_oc(
         Nereus._theta_from_chain_row(chains,params,i),data,1).oc for i in scene.draw_idx])
     sky = Nereus._sky_posterior(chains,params,data,idx,1,grid; reflex=true)

@@ -327,6 +327,34 @@ function _sky_posterior(chains, params, data, idx, planet, times; reflex=false)
     end
 end
 
+# Select one physical orbit from exactly the panel's retained draws. Minimizing
+# squared distance is equivalent to minimizing RMS distance on this common grid;
+# observation and marker epochs outside the track do not enter the score.
+function _sky_medoid(chains, params, data, ps, planet, times; reflex=false)
+    tdc,cols = _td_cols(chains,params),_chain_cols(chains,params)
+    best,score = nothing,Inf
+    for i in ps.draw_idx
+        theta = _theta_from_chain_row(chains,params,i; tdc,cols)
+        orb,Ms = _planet_orbit(theta,planet,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
+        distance = 0.0
+        for (j,t) in enumerate(times)
+            x,y = _sky_offset(orb,t,reflex ? Ms : nothing)
+            distance += abs2(x-ps.bands.x.median[j])+abs2(y-ps.bands.y.median[j])
+        end
+        if distance < score
+            best = (; theta,orb,M_sec=Ms,draw_idx=i)
+            score = distance
+        end
+    end
+    return best
+end
+
+# Trace a complete ellipse with smooth sampling even near a high-e periastron.
+function _sky_track_times(orb, P, n)
+    tp,e = PlanetOrbits.periastron(orb),PlanetOrbits.eccentricity(orb)
+    return [tp+P/2π*(E-e*sin(E)) for E in range(0,2π; length=n)]
+end
+
 # Unwrap each draw continuously on the same time grid and choose its angular
 # branch once. This prevents a 359/1-degree family from acquiring a 180-degree median.
 function _relastrom_posterior(chains,params,data,idx,planet,times)
@@ -362,11 +390,11 @@ end
                         output=nothing, fmt=:png, figsize=(900, 900))
 
 Sky-plane (ΔRA·cos δ, Δδ) overlay of the relative-astrometry data with
-the pointwise posterior-median orbit + a faint fan of `n_draws` posterior-sampled
+the medoid-draw orbit + a faint fan of `n_draws` posterior-sampled
 orbits.
 
 The host star sits at the origin (star glyph, which no other element of the
-figure uses); the median position at periastron is a red diamond. The x-axis is
+figure uses); the medoid draw's periastron is a red diamond. The x-axis is
 reversed so RA increases to the LEFT (north up, east left convention).
 
 A companion with no relAST rows has no measured relative orbit: the figure then
@@ -400,7 +428,7 @@ function plot_orbit_skyplane(chains, params, data;
                    aspect = DataAspect())
         _flip_xaxis!(ax)
 
-        # The best-fit draw and the fan pool: draws in which this companion
+        # The reference and the fan pool: draws in which this companion
         # exists, in the EMPEROR best-fit cluster (see `_planet_draw`). A
         # trans-dim slot that is never active has no orbit to draw.
         drawn = _planet_draw(chains, params, planet_idx; bf_cutoff = bf_cutoff)
@@ -436,18 +464,18 @@ function plot_orbit_skyplane(chains, params, data;
             end
         end
 
-        # The model and observation projections summarize the same draws.
-        theta_med = theta_best
-        P_med = planet_P(theta_med,planet_idx)
-        Δra_m = ps.bands.x.median[1:length(times)]
-        Δdec_m = ps.bands.y.median[1:length(times)]
+        # Choose on the common panel grid, then close the selected draw's own
+        # orbit. Coordinate-wise medians need not lie on any Keplerian ellipse.
+        medoid = _sky_medoid(chains,params,data,ps,planet_idx,times; reflex)
+        track_t = _sky_track_times(medoid.orb,planet_P(medoid.theta,planet_idx),length(times))
+        xy = [_sky_offset(medoid.orb,t,reflex ? medoid.M_sec : nothing) for t in track_t]
+        Δra_m,Δdec_m = first.(xy),last.(xy)
         orbit_xspan = maximum(Δra_m)-minimum(Δra_m)
         orbit_yspan = maximum(Δdec_m)-minimum(Δdec_m)
         lines!(ax,Δra_m,Δdec_m; color=NEREUS_COLORS.model,linewidth=2.5,
-               label=reflex ? "Stellar reflex (posterior median)" : "Posterior median")
-        tp = _planet_Tp(theta_med,data,planet_idx)
-        mark = _sky_posterior(chains,params,data,ps.draw_idx,planet_idx,[tp]; reflex)
-        periastron_pos = (only(mark.bands.x.median),only(mark.bands.y.median))
+               label=reflex ? "Stellar reflex (medoid draw)" : "Medoid draw")
+        tp = PlanetOrbits.periastron(medoid.orb)
+        periastron_pos = _sky_offset(medoid.orb,tp,reflex ? medoid.M_sec : nothing)
 
         plotted_inst_obs = false
         if n_rv(data) > 0
