@@ -473,7 +473,7 @@ function plot_orbit_skyplane(chains, params, data;
         orbit_xspan = maximum(Δra_m)-minimum(Δra_m)
         orbit_yspan = maximum(Δdec_m)-minimum(Δdec_m)
         lines!(ax,Δra_m,Δdec_m; color=NEREUS_COLORS.model,linewidth=2.5,
-               label=reflex ? "Stellar reflex (medoid draw)" : "Medoid draw")
+               label=reflex ? "Stellar reflex (medoid draw)" : "Orbit")
         tp = PlanetOrbits.periastron(medoid.orb)
         periastron_pos = _sky_offset(medoid.orb,tp,reflex ? medoid.M_sec : nothing)
 

@@ -355,7 +355,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
         end
     end
     lines!(ax, S.x_t, S.y_t; color = NEREUS_COLORS.model, linewidth = 2,
-           label = "Medoid draw")
+           label = "Orbit")
     for m in order
         sel = findall(==(m), S.np.inst)
         isempty(sel) && continue
