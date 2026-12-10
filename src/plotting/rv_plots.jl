@@ -783,7 +783,7 @@ function plot_rv_phasefold(chains, params, data;
         # A partial orbit (`_fold_partial_coverage`): the whole model is shown,
         # its line and band over the full cycle, the data where they fall.
         partial = _fold_partial_coverage(phases_data[ykeep])
-        whole = partial ? vcat(fb.line, filter(isfinite, ci.lo3), filter(isfinite, ci.hi3)) :
+        whole = partial ? vcat(fb.line, _fold_resolved_band_edges(ci, length(fb.draw_idx))...) :
                           Float64[]
         if robust_ylim
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
@@ -851,6 +851,22 @@ function plot_rv_phasefold(chains, params, data;
         end
         return fig
     end
+end
+
+"""
+    _fold_resolved_band_edges(ci, n) -> (lo, hi)
+
+The finite edges of the widest band level that `n` draws resolve: at least one
+draw lies beyond the quantile in each tail (tail probability times `n` at
+least 1). With few draws the 3-sigma quantiles are the extreme draws, and one
+poorly constrained draw must not set the frame of a partial-orbit fold.
+"""
+function _fold_resolved_band_edges(ci, n::Integer)
+    for (p, lo, hi) in ((0.00135, ci.lo3, ci.hi3), (0.02275, ci.lo2, ci.hi2),
+                        (0.15866, ci.lo1, ci.hi1))
+        p * n >= 1 && return (filter(isfinite, lo), filter(isfinite, hi))
+    end
+    return (Float64[], Float64[])
 end
 
 """

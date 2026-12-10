@@ -1775,19 +1775,19 @@ end
                subtract_gp=false, line_draw=nothing)
       -> (; t0, P, t, ph, band, line, line_data, folded, residuals, draw_idx, line_draw, mode)
 
-The RV fold of one drawn solution. The line is the Keplerian of draw
-`line_draw` (the sky orbit's medoid draw when the planet has one, see
-`_fold_line_draw`); the data are corrected with that draw's own offsets, trends
-and other planets (`folded`), and `residuals` are the data minus that draw's full
-model. A point therefore sits off the line by exactly its residual.
+The RV fold in the frame of one draw, `line_draw` (the sky orbit's medoid draw
+when the planet has one, see `_fold_line_draw`): its period `P` and
+conjunction `t0` near the data, so phase `ph` is the physical epoch
+`t0 + ph P`. The band is the retained draws (the dominant period mode, thinned
+to `n_draws`) at those epochs, in that draw's offset frame: its Keplerian plus
+each draw's full model minus its own, for the instrument carrying most of the
+RV weight. Where the data are, the draws agree with them and the band is
+narrow; offsets that trade against the orbit and loose periods do not widen it.
 
-The phase frame is the line draw's: period `P` and conjunction `t0` near the
-data, so phase `ph` is the physical epoch `t0 + ph P`. The band is the
-retained draws (the dominant period mode, thinned to `n_draws`) at those
-epochs, in the line's offset frame: the line plus each draw's full model minus
-the line draw's, both for the instrument carrying most of the RV weight. Where
-the data are, the draws agree with them and the band is narrow; offsets that
-trade against the orbit and loose periods no longer widen it.
+The line is the band's pointwise median. `residuals` are the data minus the
+draws' median full model; a point (`folded`) is the line at its epoch
+(`line_data`) plus its residual, so it sits off the line by exactly that
+residual.
 """
 function _fold_band(chains, params, data, theta, planet::Int, pool, ph::AbstractVector;
                     n_draws::Int, refine::Bool=false, subtract_gp::Bool=false,
@@ -1815,22 +1815,30 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
                                      vcat(filter(!isnothing, elements), [el_line])) : ph
     t = t0 .+ ph .* P
     ref = _fold_reference_instrument(data)
-    line = compute_rv_model_planet(lt, data, t, planet)
-    base = compute_rv_model_on_grid(lt, data, t; include_trend = true, gamma_inst = ref)
+    # The band's epochs and, after them, each observation's epoch in the line's
+    # cycle: the line at the data is the same median as the drawn line.
+    t_data = t0 .+ phase_fold(data.t_rv, P, t0) .* P
+    tt = vcat(t, t_data)
+    kep = compute_rv_model_planet(lt, data, tt, planet)
+    base = compute_rv_model_on_grid(lt, data, tt; include_trend = true, gamma_inst = ref)
     rows = Vector{Vector{Float64}}()
     for i in draw_idx
         th = _theta_from_chain_row(chains, params, i; tdc, cols)
         m = _posterior_value(th) do d
-            (; m = compute_rv_model_on_grid(d, data, t; include_trend = true, gamma_inst = ref))
+            (; m = compute_rv_model_on_grid(d, data, tt; include_trend = true, gamma_inst = ref))
         end
-        m === nothing || push!(rows, line .+ m.m .- base)
+        m === nothing || push!(rows, kep .+ m.m .- base)
     end
-    band = isempty(rows) ? _nan_bands(length(t)) :
-           _band_quantiles(reduce(vcat, permutedims.(rows)), length(rows))
-    full = _rv_full_model(lt, data; subtract_gp)
-    residuals = data.rv .- full
-    line_data = compute_rv_model_planet(lt, data, data.t_rv, planet)
-    return (; t0, P, t, ph, band, line, line_data, draw_idx, line_draw,
+    q = isempty(rows) ? _nan_bands(length(tt)) :
+        _band_quantiles(reduce(vcat, permutedims.(rows)), length(rows))
+    n = length(t)
+    band = map(v -> v[1:n], q)
+    # The line is the band's pointwise median; residuals are the data minus the
+    # draws' median full model, so a point (line at its epoch + residual) sits
+    # off the line by exactly its residual.
+    line_data = q.median[n+1:end]
+    residuals = ds.bands.residuals.median
+    return (; t0, P, t, ph, band, line = band.median, line_data, draw_idx, line_draw,
               folded = line_data .+ residuals, residuals, mode = pm.info)
 end
 

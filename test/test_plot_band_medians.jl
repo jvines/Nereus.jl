@@ -81,13 +81,12 @@ _inside_band(ci,line=ci.median) = all(ci.lo3 .<= line .<= ci.hi3)
     fb = Nereus._fold_band(chains,params,data,ref,1,pool,Nereus._rv_fold_phase_grid(ref,1);
                            n_draws=length(idx),refine=true)
     @test _inside_band(fb.band,fb.line)
-    # The fold is one drawn solution: its line, its corrected points and the
-    # residuals against its full model.
-    lt = Nereus._theta_from_chain_row(chains,params,fb.line_draw)
-    @test fb.residuals ≈ data.rv .- rv_predictions(lt,data)[1]
-    @test fb.line_data ≈ Nereus.compute_rv_model_planet(lt,data,data.t_rv,1)
+    # The fold's line is its band's median; the residuals are the data minus
+    # the draws' median model; a point is the line at its epoch plus its residual.
+    full = [rv_predictions(Nereus._theta_from_chain_row(chains,params,i),data)[1] for i in fb.draw_idx]
+    @test fb.residuals ≈ data.rv .- _median_rows(full)
     @test fb.folded ≈ fb.line_data .+ fb.residuals
-    @test fb.line ≈ Nereus.compute_rv_model_planet(lt,data,fb.t,1)
+    @test fb.line == fb.band.median
 
     mask = trues(length(data.t_phot))
     ph = collect(range(-0.001,0.001; length=1001))

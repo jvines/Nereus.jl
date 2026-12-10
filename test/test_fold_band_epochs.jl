@@ -192,7 +192,7 @@ end
     end
 end
 
-@testset "high-e plotted RV line and residuals are the line draw's" begin
+@testset "high-e plotted RV line and residuals are the band's medians" begin
     params, data, chains = _epoch_band_fixture(:Tp)
     ref, pool = Nereus._fold_reference(chains, params, 1; credmass=1.0)
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool,
@@ -209,9 +209,9 @@ end
     # the extremes, one of which is the line.
     tol = 0.002 .* (hi3 .- lo3) .+ 1e-4
     @test all(lo3 .- tol .<= yline .<= hi3 .+ tol)
-    # The residuals are against the line draw's full model.
-    lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
-    expected = data.rv .- rv_predictions(lt, data)[1]
+    # The residuals are the data minus the draws' median full model.
+    models = reduce(vcat, [rv_predictions(Nereus._theta_from_chain_row(chains, params, i), data)[1]' for i in fb.draw_idx])
+    expected = data.rv .- vec(median(models; dims=1))
     scatter = only(p for p in axes[2].scene.plots if p isa Mk.Scatter)
     @test last.(Tuple.(scatter[1][])) ≈ expected atol=1e-4
 end
