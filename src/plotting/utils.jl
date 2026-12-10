@@ -2447,3 +2447,27 @@ function _fold_mode_summary(chains, params, data)
     end
     return out
 end
+
+"""
+    _hide_outside_markers!(pts)
+
+`pts` maps an axis to `(y, plot)` pairs of the scatter plots drawn on it.
+Once the axis' y-limits are final, a point whose `y` lies outside them is
+not drawn (position set to NaN), so no marker is left cut off at an edge.
+Axes without explicit y-limits are left alone.
+"""
+function _hide_outside_markers!(pts)
+    for (ax, entries) in pts
+        lims = ax.limits[]
+        yl = lims isa Tuple && length(lims) == 2 ? lims[2] : nothing
+        yl === nothing && continue
+        lo, hi = minmax(Float64(yl[1]), Float64(yl[2]))
+        for (y, plt) in entries
+            pos = plt[1][]
+            any(v -> isfinite(v) && !(lo <= v <= hi), y) || continue
+            plt[1][] = [(isfinite(v) && !(lo <= v <= hi)) ? Point2f(p[1], NaN) : p
+                        for (v, p) in zip(y, pos)]
+        end
+    end
+    return pts
+end

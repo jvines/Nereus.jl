@@ -79,7 +79,7 @@ function plot_rv_timeseries(chains, params, data;
         ax = Axis(ga[1, 1]; ylabel=rich("RV (m s", superscript("-1"), ")"))
         ax_r = Axis(ga[2, 1]; ylabel="Residuals (m/s)", yticks = LinearTicks(3),
                         ytickformat = vs -> [string(round(Int, v)) for v in vs])
-        rowsize!(ga, 1, Auto(3))
+        rowsize!(ga, 1, Auto(4))
         rowsize!(ga, 2, Auto(1))
         linkxaxes!(ax, ax_r)
         hidexdecorations!(ax; grid=false)
@@ -683,6 +683,7 @@ function plot_rv_phasefold(chains, params, data;
             (color = data.t_rv[mask], colormap = NEREUS_CMAP, colorrange = tlim) :
             (color = inst_color(i, length(inst_names); palette=inst_palette),)
         leg_elems = Any[]; leg_names = String[]
+        fold_pts = IdDict{Any,Any}()   # axis => [(y values, scatter plot)]
         for (i, ins) in enumerate(inst_names)
             mask = (data.rv_inst .== i) .& keep
             ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
@@ -692,11 +693,12 @@ function plot_rv_phasefold(chains, params, data;
             errorbars!(ax, phases_data[mask], rv_folded[mask],
                         data.rv_err[mask];
                         pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
+            fold_pts[ax] = push!(get(fold_pts, ax, Any[]), (rv_folded[mask],
             scatter!(ax, phases_data[mask], rv_folded[mask];
                       pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
                       strokewidth=1.5, strokecolor=(:black, ma),
-                      alpha=min(data_alpha, ma))
+                      alpha=min(data_alpha, ma))))
             push!(leg_elems, MarkerElement(;
                       (color_by === :bjd ?
                        (; _time_legend_style(data.t_rv[mask])..., colormap = NEREUS_CMAP,
@@ -710,11 +712,12 @@ function plot_rv_phasefold(chains, params, data;
             errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
                         pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
+            fold_pts[ax_r] = push!(get(fold_pts, ax_r, Any[]), (residuals[mask],
             scatter!(ax_r, phases_data[mask], residuals[mask];
                       pt_color(i, mask)...,
                       marker=inst_marker(i), markersize=13,
                       strokewidth=1.5, strokecolor=(:black, ma),
-                      alpha=min(data_alpha, ma))
+                      alpha=min(data_alpha, ma))))
         end
         color_by === :bjd && Colorbar(ga[1:2, 2]; colormap = NEREUS_CMAP,
                                       limits = tlim, label = "BJD (d)",
@@ -808,6 +811,10 @@ function plot_rv_phasefold(chains, params, data;
                                                        vcat(fb.line, yb .- eb, yb .+ eb), ci)))
         end
 
+
+        # A marker whose centre lies outside the final y-limits is not drawn:
+        # no cut-off markers at the panel edges.
+        _hide_outside_markers!(fold_pts)
 
         ph_lo, ph_hi = extrema(phases_data)
         ph_pad = 0.02 * (ph_hi - ph_lo)

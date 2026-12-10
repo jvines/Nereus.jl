@@ -75,6 +75,15 @@ end
             @test hi - lo < 400                       # Gaia (±900) is out of the frame
             @test _n_edge_markers(ax) == 0            # no edge markers stand in for it
         end
+        # phase fold: a marker whose centre is off-frame is not drawn at all,
+        # so none is left cut off at a panel edge; the limits are unchanged
+        for ax in _axes(plot_rv_phasefold(chains, params, data; n_draws = 200))
+            lo, hi = ax.limits[][2]
+            ys = reduce(vcat, [Float64[pt[2] for pt in p[1][]] for p in ax.scene.plots
+                               if p isa Nereus.CairoMakie.Makie.Scatter]; init = Float64[])
+            @test all(y -> !isfinite(y) || lo <= y <= hi, ys)
+            @test any(!isfinite, ys)                  # the far Gaia point was hidden
+        end
         fig = plot_rv_timeseries(chains, params, data; ylim_instruments = ["Gaia"])
         ax = first(_axes(fig))
         lo, hi = ax.limits[][2]
