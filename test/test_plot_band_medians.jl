@@ -81,22 +81,13 @@ _inside_band(ci,line=ci.median) = all(ci.lo3 .<= line .<= ci.hi3)
     fb = Nereus._fold_band(chains,params,data,ref,1,pool,Nereus._rv_fold_phase_grid(ref,1);
                            n_draws=length(idx),refine=true)
     @test _inside_band(fb.band,fb.line)
-    full,folded = Vector{Float64}[],Vector{Float64}[]
-    for i in fb.draw_idx
-        draw = Nereus._theta_from_chain_row(chains,params,i)
-        pred = rv_predictions(draw,data)[1]
-        signal = Nereus.compute_rv_model_planet(draw,data,data.t_rv,1)
-        push!(full,pred); push!(folded,data.rv .- pred .+ signal)
-    end
-    @test fb.residuals ≈ data.rv .- _median_rows(full)
-    # A plotted point is the line at its phase plus its residual (one statistic),
-    # not the median of the draws' corrected points.
+    # The fold is one drawn solution: its line, its corrected points and the
+    # residuals against its full model.
+    lt = Nereus._theta_from_chain_row(chains,params,fb.line_draw)
+    @test fb.residuals ≈ data.rv .- rv_predictions(lt,data)[1]
+    @test fb.line_data ≈ Nereus.compute_rv_model_planet(lt,data,data.t_rv,1)
     @test fb.folded ≈ fb.line_data .+ fb.residuals
-    @test fb.line_data ≈ Nereus._fold_registered_rv_band([Nereus._rv_planet_elements(
-        Nereus._theta_from_chain_row(chains,params,i),data,1) for i in fb.draw_idx],
-        fb.t0 .+ Nereus.phase_fold(data.t_rv,fb.P,fb.t0) .* fb.P,
-        Nereus._fold_periastron(ref,data,1,fb.t0)).median
-    @test maximum(abs,fb.residuals .- (data.rv .- rv_predictions(ref,data)[1])) > 0.01
+    @test fb.line ≈ Nereus.compute_rv_model_planet(lt,data,fb.t,1)
 
     mask = trues(length(data.t_phot))
     ph = collect(range(-0.001,0.001; length=1001))

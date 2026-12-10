@@ -199,6 +199,17 @@ end
                                            n_draws = 5, output = dir)
         axes_ = [c for c in fig.content if c isa Nereus.Axis]
         @test length(axes_) == 3      # RV, RV residuals, sky: no extra panel
+        # The RV fold is the sky orbit's own draw, in its own phase frame, and
+        # the standalone fold picks that same draw.
+        rvline = only(p for p in axes_[1].scene.plots if p isa Nereus.Makie.Lines)
+        phl = first.(Tuple.(rvline[1][]))
+        t0d = Nereus._fold_epoch(draw, target.data, 1)
+        @test last.(Tuple.(rvline[1][])) ≈ Nereus.compute_rv_model_planet(draw, target.data,
+                                               t0d .+ phl .* planet_P(draw, 1), 1)
+        ref, pool = Nereus._fold_reference(chains, target.params, 1)
+        @test Nereus._fold_band(chains, target.params, target.data, ref, 1, pool,
+                                Nereus._rv_fold_phase_grid(ref, 1); n_draws = 5).line_draw ==
+              S.sky_draw_idx
         sky = last(axes_)
         lab = [p for p in sky.scene.plots if haskey(p.attributes, :label) &&
                p[:label][] == "Relative astrometry"]

@@ -46,21 +46,29 @@ function _epoch_band_fixture(kind)
     return params, data, chains
 end
 
-@testset "fold bands register periastron for every time anchor" begin
+@testset "fold bands of one draw for every time anchor" begin
     for kind in (:Tp, :Tc, :phic, :Mo)
         @testset "$kind" begin
             params, data, chains = _epoch_band_fixture(kind)
             ref = Nereus._theta_from_chain_row(chains, params, 1)
             draw = Nereus._theta_from_chain_row(chains, params, 2)
             ph = collect(range(-0.02, 0.02; length = 301))
+            # A one-draw pool is its own line: phase zero is that draw's
+            # conjunction nearest the data, whatever its time anchor.
+            P = planet_P(draw, 1)
+            t0 = Nereus._fold_epoch(draw, data, 1)
+            expected = Nereus.compute_rv_model_planet(draw, data, t0 .+ ph .* P, 1)
+            fb = Nereus._fold_band(chains, params, data, ref, 1, [2], ph; n_draws = 1)
+            @test fb.line_draw == 2 && fb.t0 == t0 && fb.P == P
+            @test maximum(abs, fb.line .- expected) < 0.003
+            @test maximum(abs, fb.band.median .- expected) < 0.003
+            # compute_ci_bands and the transit fold keep the reference's frame,
+            # each draw registered at the reference periastron.
             P = planet_P(ref, 1)
-            # RV phase zero is the reference conjunction, nearest the data.
             t0 = Nereus._fold_epoch(ref, data, 1)
             t = t0 .+ ph .* P
             delta = _independent_peri_shift(draw, ref, data, 1, t0)
             expected = Nereus.compute_rv_model_planet(draw, data, t .+ delta, 1)
-            fb = Nereus._fold_band(chains, params, data, ref, 1, [2], ph; n_draws = 1)
-            @test maximum(abs, fb.band.median .- expected) < 0.003
             # A one-draw posterior has zero-width quantiles, even when the
             # independently chosen reference line lies elsewhere.
             for edge in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3)
@@ -142,17 +150,12 @@ end
     @test cropped == NamedTuple{propertynames(ci)}(Tuple(getfield(ci,k)[151:end] for k in propertynames(ci)))
 end
 
-@testset "high-e line is exactly the band's pointwise median" begin
+@testset "high-e: one draw is exactly its own band" begin
     params, data, chains = _epoch_band_fixture(:Tp)
     data.t_rv .= 110 .+ 10 .* vcat(range(-0.45,-0.06; length=20),range(0.06,0.45; length=21))
     ref = Nereus._theta_from_chain_row(chains, params, 1)
     ph = Nereus._rv_fold_phase_grid(ref, 1)
     fb = Nereus._fold_band(chains, params, data, ref, 1, [2], ph; n_draws=1, refine=true)
-    violation = maximum(max.(fb.band.lo3 .- fb.line, fb.line .- fb.band.hi3, 0.0))
-    rejected = Nereus.compute_rv_model_planet(ref,data,fb.t,1)
-    before = maximum(max.(fb.band.lo3 .- rejected,rejected .- fb.band.hi3,0.0))
-    @info "Synthetic high-e envelope violation (m/s)" before after=violation
-    @test before > 150
     @test fb.line == fb.band.median
     @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
 end
@@ -175,9 +178,8 @@ end
         Nereus._rv_fold_phase_grid(ref, 1); n_draws=20, refine=true)
     @test fb.mode["multimodal"]
     @test all(planet_P(Nereus._theta_from_chain_row(chains, params, i), 1) > 3100 for i in fb.draw_idx)
-    ci = Nereus.compute_ci_bands(chains,params,data,fb.t; planet=1,pool=collect(1:240),
-        n_draws=20,fold_phase=fb.ph,fold_t0=fb.t0,fold_reference=ref)
-    @test ci == fb.band
+    # The line is a draw of the dominant mode too.
+    @test fb.line_draw in fb.draw_idx && fb.P > 3100
     outer = collect(81:240)
     phot = Nereus.compute_transit_ci_bands(chains,params,data,fb.t,1; planet=1,
         pool=collect(1:240),n_draws=20,fold_phase=fb.ph,fold_t0=fb.t0,fold_reference=ref,trend=false)
@@ -190,7 +192,7 @@ end
     end
 end
 
-@testset "high-e plotted RV line and residuals use the retained draws" begin
+@testset "high-e plotted RV line and residuals are the line draw's" begin
     params, data, chains = _epoch_band_fixture(:Tp)
     ref, pool = Nereus._fold_reference(chains, params, 1; credmass=1.0)
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool,
@@ -199,12 +201,17 @@ end
     axes = filter(c -> c isa Nereus.Axis, fig.content)
     Mk = Nereus.CairoMakie.Makie
     line = only(p for p in axes[1].scene.plots if p isa Mk.Lines)
-    @test last.(Tuple.(line[1][])) ≈ fb.band.median
+    @test last.(Tuple.(line[1][])) ≈ fb.line
     wide = first(p for p in axes[1].scene.plots if p isa Mk.Band)
     yline = last.(Tuple.(line[1][]))
-    @test all(last.(Tuple.(wide[1][])) .- 1e-4 .<= yline .<= last.(Tuple.(wide[2][])) .+ 1e-4)
-    models = reduce(vcat, [rv_predictions(Nereus._theta_from_chain_row(chains, params, i), data)[1]' for i in fb.draw_idx])
-    expected = data.rv .- vec(median(models; dims=1))
+    lo3, hi3 = last.(Tuple.(wide[1][])), last.(Tuple.(wide[2][]))
+    # With two draws the 0.13/99.87 % quantiles sit 0.13 % of the spread inside
+    # the extremes, one of which is the line.
+    tol = 0.002 .* (hi3 .- lo3) .+ 1e-4
+    @test all(lo3 .- tol .<= yline .<= hi3 .+ tol)
+    # The residuals are against the line draw's full model.
+    lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
+    expected = data.rv .- rv_predictions(lt, data)[1]
     scatter = only(p for p in axes[2].scene.plots if p isa Mk.Scatter)
     @test last.(Tuple.(scatter[1][])) ≈ expected atol=1e-4
 end

@@ -277,67 +277,56 @@ end
         fb = Nereus._fold_band(chains,params,data,ref,1,pool,
                 Nereus._rv_fold_phase_grid(ref,1); n_draws=2000,refine=true)
         line = only(p for p in ax.scene.plots if p isa _FMk.Lines)
-        @test _fb_ys(line,1) ≈ fb.band.median
+        @test _fb_ys(line,1) ≈ fb.line
         @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
         xs = sort(reduce(vcat,[_fb_xs(p) for p in ax.scene.plots if p isa _FMk.Scatter]))
         @test xs ≈ sort(Nereus.phase_fold(data.t_rv,fb.P,fb.t0))
     end
 
-    @testset "low-e bands retain physical epochs; joint folds register periastron" begin
+    @testset "one drawn solution: the band is the draws at the line's epochs" begin
         params, data, chains = _fb_broad_period()
         θ, pool = Nereus._fold_reference(chains, params, 1; credmass = 0.85)
         ph = collect(range(-0.5, 0.5; length = 1000))
-        # the reference draw alone: the band is the line (the line is a member
-        # of the family, laid on the grid as every draw is)
         lp = vec(chains[:lp].data)
         iref = pool[argmax(lp[pool])]
+        # One draw is its own line and a zero-width band.
         fb1 = Nereus._fold_band(chains, params, data, θ, 1, [iref], ph; n_draws = 10)
-        @test maximum(abs, fb1.band.median .- fb1.line) < 0.003
-        # Wholly low-e pools keep physical epochs: omega is a phase gauge,
-        # and must not become extra scatter through periastron registration.
-        i2 = pool[1] == iref ? pool[2] : pool[1]
-        θ2 = Nereus._theta_from_chain_row(chains, params, i2)
-        P0, t00 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
-        c2 = Nereus.compute_rv_model_planet(θ2, data, t00 .+ ph .* P0, 1)
-        fb2 = Nereus._fold_band(chains, params, data, θ, 1, [i2], ph; n_draws = 10)
-        @test fb2.band.median ≈ c2 atol=0.003
-        # the line is the reference model; the band is centred on the family
-        Random.seed!(1)
-        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 3000)
-        P, t0 = planet_P(θ, 1), Nereus._fold_epoch(θ, data, 1)
-        @test fb.line == fb.band.median
-        @test all(fb.band.lo3 .<= fb.band.median .<= fb.band.hi3)
-        # Independent physical-epoch curves keep the low-e phase cancellation
-        # and period scatter, without expanding the empirical quantiles.
-        sel = Nereus._given_band_pool(chains, params, 1, pool)
-        models = reduce(vcat, [Nereus.compute_rv_model_planet(
-            Nereus._theta_from_chain_row(chains, params, i), data, t0 .+ ph .* P, 1)' for i in sel])
-        for (k, p) in zip(propertynames(fb.band), (0.5, 0.1587, 0.8413, 0.0228, 0.9772, 0.0013, 0.9987))
-            expected = [quantile(view(models, :, j), p) for j in axes(models, 2)]
-            @test getfield(fb.band, k) ≈ expected atol=0.003
+        @test fb1.line_draw == iref
+        for k in propertynames(fb1.band)
+            @test getfield(fb1.band, k) ≈ fb1.line
         end
-        # The same registered shape quantiles on the joint astrometry fixture.
+        # The pool: the band's quantiles are those of the line plus each draw's
+        # full model minus the line draw's, at the line's epochs, for the
+        # instrument with most of the weight.
+        fb = Nereus._fold_band(chains, params, data, θ, 1, pool, ph; n_draws = 3000)
+        th(i) = Nereus._theta_from_chain_row(chains, params, i)
+        lt = th(fb.line_draw)
+        @test fb.t ≈ fb.t0 .+ fb.ph .* fb.P && fb.P == planet_P(lt, 1)
+        @test fb.line ≈ Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
+        ins = Nereus._fold_reference_instrument(data)
+        grid(d) = Nereus.compute_rv_model_on_grid(d, data, fb.t; include_trend = true, gamma_inst = ins)
+        base = grid(lt)
+        M = reduce(vcat, [(fb.line .+ grid(th(i)) .- base)' for i in fb.draw_idx])
+        for (k, p) in zip(propertynames(fb.band), (0.5, 0.1587, 0.8413, 0.0228, 0.9772, 0.0013, 0.9987))
+            @test getfield(fb.band, k) ≈ [quantile(view(M, :, j), p) for j in axes(M, 2)] atol = 1e-6
+        end
+        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+
+        # A joint fit: the figure draws exactly this fold.
         target, jchains, _, _ = _fb_joint_target(; nd = 6000)
         fig = plot_rv_phasefold(jchains, target.params, target.data)
         ax = first(_fb_axes(fig))
         bands = [p for p in ax.scene.plots if p isa _FMk.Band]
         @test length(bands) == 3
         ref, jpool = Nereus._fold_reference(jchains, target.params, 1)
-        ng = length(Nereus._rv_fold_phase_grid(ref, 1))
+        jfb = Nereus._fold_band(jchains, target.params, target.data, ref, 1, jpool,
+                                Nereus._rv_fold_phase_grid(ref, 1);
+                                n_draws = Nereus.RV_FOLD_N_DRAWS, refine = true, subtract_gp = true)
         line = only(p for p in ax.scene.plots if p isa _FMk.Lines)
-        # Compare on the retained uniform phases, independently of the extra
-        # sampling around eccentric periastron.
-        phref = _fb_xs(line)
-        shared = [searchsortedfirst(phref, p) for p in range(-0.5, 0.5; length=1000)]
-        tj = Nereus._fold_epoch(ref, target.data, 1) .+ phref[shared] .* planet_P(ref, 1)
-        expected_median = Nereus._fold_band(jchains,target.params,target.data,ref,1,jpool,phref; n_draws=Nereus.RV_FOLD_N_DRAWS).band.median
-        @test _fb_ys(line,1)[shared] ≈ expected_median[shared]
-        jsel = Nereus._given_band_pool(jchains, target.params, 1, jpool)
-        jm = reduce(vcat, [_fb_registered_model(
-            Nereus._theta_from_chain_row(jchains, target.params, i), ref, target.data, tj, 1)' for i in jsel])
-        for (b, probs) in zip(bands, ((0.0013, 0.9987), (0.0228, 0.9772), (0.1587, 0.8413))), side in 1:2
-            expected = [quantile(view(jm, :, j), probs[side]) for j in axes(jm, 2)]
-            @test isapprox(_fb_ys(b, side)[shared], expected; rtol = 1e-6, atol = 0.003)
+        @test _fb_ys(line, 1) ≈ jfb.line
+        for (b, (lo, hi)) in zip(bands, ((:lo3, :hi3), (:lo2, :hi2), (:lo1, :hi1)))
+            @test _fb_ys(b, 1) ≈ getfield(jfb.band, lo)
+            @test _fb_ys(b, 2) ≈ getfield(jfb.band, hi)
         end
     end
 
@@ -358,24 +347,19 @@ end
         ph = fb.ph
         jump(y) = maximum(abs.(diff(y)))
         jl = jump(fb.line)
-        # no bound steps between adjacent phases more than twice what the curve
-        # does. A smooth family can be steeper than the line where its more
-        # eccentric draws plunge (up to 1.8x here, at 5100 to 42500 draws); the
-        # wall was steeper still (2.4x here, 14x on HD 205577).
+        # Quantiles of continuous curves step between adjacent phases by no more
+        # than the steepest draw does: no wall in the band.
+        lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
+        ins = Nereus._fold_reference_instrument(data)
+        grid(d) = Nereus.compute_rv_model_on_grid(d, data, fb.t; include_trend = true, gamma_inst = ins)
+        base = grid(lt)
+        M = reduce(vcat, [(fb.line .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
+                          for i in fb.draw_idx])
+        stepmax = vec(maximum(abs.(diff(M; dims = 2)); dims = 1))
         for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
-            @test jump(getfield(fb.band, k)) <= 2 * jl
+            @test all(abs.(diff(getfield(fb.band, k))) .<= stepmax .+ 1e-6)
         end
-        # the criterion catches the wall: every draw laid from its own conjunction
-        sel = Nereus._given_band_pool(chains, params, 1, pool)
-        M = reduce(vcat, [begin
-                θd = Nereus._theta_from_chain_row(chains, params, i)
-                Nereus.compute_rv_model_planet(θd, data,
-                    Nereus._planet_Tc(θd, data, 1) .+ ph .* planet_P(θd, 1), 1)'
-            end for i in sel[1:3:end]])
-        lo2c = [quantile(view(M, :, j), 0.0228) for j in axes(M, 2)]
-        # At the same resolved phases the conjunction lock is measurably
-        # steeper than the periastron-registered 2σ lower edge.
-        @test jump(lo2c) > 1.25 * jump(fb.band.lo2)
+        @test jump(fb.line) > 0
     end
 
     @testset "band: a multimodal period posterior gives the band of the line's mode" begin

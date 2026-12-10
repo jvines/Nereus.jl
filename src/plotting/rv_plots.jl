@@ -547,7 +547,13 @@ eight more; see `CLASSICAL_INST_COLORS`). In a job config it goes in
 `color_by = :bjd` colours the points by observation time instead (the `cool`
 colormap with a BJD colorbar; instruments keep their markers and the legend);
 `color_by = :instrument` (default) is the per-instrument colouring above.
-Matches EMPEROR's paint_fold_rv: 10K model points, 10K CI draws.
+The fold is one drawn solution (`_fold_band`): the line is the Keplerian of
+the sky orbit's medoid draw when the planet has a sky orbit (else the RV
+medoid draw; `line_draw` picks one), the points are corrected with that draw's
+offsets, trends and other planets, and the residuals are against it, so each
+point sits off the line by exactly its residual. Phase is that draw's physical
+epoch. The 1/2/3σ band is the posterior draws at those epochs in the line's
+offset frame.
 
 For an SB2 fit: folding the binary block delegates to the double-lined
 `plot_rv_sb2_binary_fold`; folding a circumprimary planet uses ONLY the
@@ -576,6 +582,7 @@ function plot_rv_phasefold(chains, params, data;
                             bin::Bool=false,
                             bin_target::Int=12,
                             gaia_rv_alpha=nothing,
+                            line_draw::Union{Nothing,Integer}=nothing,
                             _into=nothing)
     has_rv(params.config.planet_modes[planet]) || return nothing
     inst_palette = _inst_palette(inst_palette)
@@ -629,11 +636,11 @@ function plot_rv_phasefold(chains, params, data;
             return fig
         end
 
-        # The data, line and band share the reference's conjunction origin
-        # and period; the shape band registers each draw's periastron.
+        # The data, line and band share the line draw's period and conjunction
+        # (`_fold_band`).
         ph_fine = _rv_fold_phase_grid(theta_med, planet)
         fb = _fold_band(chains, params, data, theta_med, planet, active_idx, ph_fine;
-                        n_draws = n_draws, refine = true, subtract_gp)
+                        n_draws = n_draws, refine = true, subtract_gp, line_draw)
         ph_fine = fb.ph
         P, t0 = fb.P, fb.t0
 
@@ -661,8 +668,7 @@ function plot_rv_phasefold(chains, params, data;
             end
         end
 
-        # Empirical shape intervals of periastron-registered draws;
-        # periods stay unchanged (`_fold_band`).
+        # The draws at the line's epochs, in its offset frame (`_fold_band`).
         ci = fb.band
         band!(ax, ph_fine, ci.lo3, ci.hi3; color=(NEREUS_COLORS.ci, CI_ALPHA_3SIGMA))
         band!(ax, ph_fine, ci.lo2, ci.hi2; color=(NEREUS_COLORS.ci, CI_ALPHA_2SIGMA))
@@ -756,7 +762,7 @@ function plot_rv_phasefold(chains, params, data;
                       strokewidth=2, strokecolor=:black)
         end
 
-        lines!(ax, ph_fine, ci.median; color=:black, linewidth=3)
+        lines!(ax, ph_fine, fb.line; color=:black, linewidth=3)
 
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line,
                  linestyle=:dash, linewidth=MODEL_LW)
@@ -774,6 +780,11 @@ function plot_rv_phasefold(chains, params, data;
         # overwritten by a second mechanism down here.
         # Both panels are framed on the points they draw (`keep`): the
         # in-transit RM points are not drawn and must not set the scale.
+        # A partial orbit (`_fold_partial_coverage`): the whole model is shown,
+        # its line and band over the full cycle, the data where they fall.
+        partial = _fold_partial_coverage(phases_data[ykeep])
+        whole = partial ? vcat(fb.line, filter(isfinite, ci.lo3), filter(isfinite, ci.hi3)) :
+                          Float64[]
         if robust_ylim
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
             fold_k = rv_folded[ykeep]
@@ -801,12 +812,12 @@ function plot_rv_phasefold(chains, params, data;
                            abs(quantile(res_fin, 0.90)))
                 rpad = 1.3
             end
-            _data_model_ylims!(ax, bounds; extra = fb.line, pad_frac = 0.15)
+            _data_model_ylims!(ax, bounds; extra = vcat(fb.line, whole), pad_frac = 0.15)
             isfinite(rmax) && rmax > 0 && ylims!(ax_r, -rpad * rmax, rpad * rmax)
         else
             _frame_all_ylims!(ax, ax_r, rv_folded[ykeep], residuals[ykeep],
                               data.rv_err[ykeep];
-                              extra = vcat(fb.line, yb .- eb, yb .+ eb,
+                              extra = vcat(fb.line, yb .- eb, yb .+ eb, whole,
                                            _band_extra(rv_folded[ykeep], data.rv_err[ykeep],
                                                        vcat(fb.line, yb .- eb, yb .+ eb), ci)))
         end
@@ -816,9 +827,12 @@ function plot_rv_phasefold(chains, params, data;
         # no cut-off markers at the panel edges.
         _hide_outside_markers!(fold_pts)
 
-        ph_lo, ph_hi = extrema(phases_data)
-        ph_pad = 0.02 * (ph_hi - ph_lo)
-        if isfinite(ph_lo) && isfinite(ph_hi) && ph_pad > 0
+        ph_lo, ph_hi = partial ? (-0.5, 0.5) : extrema(phases_data)
+        ph_pad = partial ? 0.0 : 0.02 * (ph_hi - ph_lo)
+        if partial
+            xlims!(ax, -0.5, 0.5)
+            xlims!(ax_r, -0.5, 0.5)
+        elseif isfinite(ph_lo) && isfinite(ph_hi) && ph_pad > 0
             xlims!(ax, ph_lo - ph_pad, ph_hi + ph_pad)
             xlims!(ax_r, ph_lo - ph_pad, ph_hi + ph_pad)
         end
@@ -837,4 +851,19 @@ function plot_rv_phasefold(chains, params, data;
         end
         return fig
     end
+end
+
+"""
+    _fold_partial_coverage(ph) -> Bool
+
+Whether the data cover only part of the cycle: the largest gap between
+consecutive data phases, around the circle, is over a quarter of it. The fold
+of a partial orbit shows the whole model (phases -0.5 to 0.5, the line and band
+framed in full) instead of zooming on the data.
+"""
+function _fold_partial_coverage(ph)
+    p = sort!(filter(isfinite, collect(Float64, ph)))
+    isempty(p) && return false
+    gaps = vcat(diff(p), p[1] + 1 - p[end])
+    return maximum(gaps) > 0.25
 end

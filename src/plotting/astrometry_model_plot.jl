@@ -635,7 +635,8 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         plot_rv_phasefold(chains, params, data; planet = planet_idx,
                           n_draws, credmass, subtract_gp, robust_ylim,
                           ylim_instruments, ylim_exclude, inst_palette, color_by,
-                          bin, gaia_rv_alpha, _into = (fig, fig[1, 1]))
+                          bin, gaia_rv_alpha, line_draw = S.sky_draw_idx,
+                          _into = (fig, fig[1, 1]))
         ax = _am_sky_axis(fig[2, 1])
         _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
                       linewidth = _am_wide_linewidth(S))
@@ -649,7 +650,8 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
             plot_rv_phasefold(chains, params, data; planet = planet_idx,
                               n_draws, credmass, subtract_gp, robust_ylim,
                               ylim_instruments, ylim_exclude, inst_palette, color_by,
-                              bin, gaia_rv_alpha, _into = (fz, fz[1, 1]))
+                              bin, gaia_rv_alpha, line_draw = S.sky_draw_idx,
+                              _into = (fz, fz[1, 1]))
             axz = _am_sky_axis(fz[2, 1])
             _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
             _am_legend!(axz; nbanks = 2)
