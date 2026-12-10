@@ -117,7 +117,8 @@ end
     ph = Nereus._rv_fold_phase_grid(ref, 1)
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool, ph; n_draws=3)
     @test fb.t == fb.t0 .+ ph .* fb.P
-    @test fb.line == fb.band.median
+    lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
+    @test fb.line ≈ Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
     @test all(length(getfield(fb.band, k)) == length(ph) for k in propertynames(fb.band))
     # Restricting the same draws to the old shared phases leaves their values
     # unchanged: the adaptive grid changes evaluation density, not anchoring.
@@ -159,15 +160,17 @@ end
     pool = collect(1:size(chains, 1))
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool,
                           Nereus._rv_fold_phase_grid(ref, 1); n_draws=length(pool), refine=true)
-    # An edge must not jump faster than the reference's variation in a local
-    # neighbourhood, with a small absolute allowance at its stationary points.
-    dline = abs.(diff(fb.line))
-    # Omega scatter moves the extrema even after periastron registration, so
-    # compare to a neighbourhood rather than the zero slope at one extremum.
-    local_variation = [maximum(dline[max(1,j-64):min(end,j+64)]) for j in eachindex(dline)]
+    # Quantiles of continuous curves step between adjacent phases by no more
+    # than the steepest draw does: no wall at an uncertain periastron.
+    lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
+    ins = Nereus._fold_reference_instrument(data)
+    grid(d) = Nereus.compute_rv_model_on_grid(d, data, fb.t; include_trend = true, gamma_inst = ins)
+    base = grid(lt)
+    M = reduce(vcat, [(fb.line .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
+                      for i in fb.draw_idx])
+    stepmax = vec(maximum(abs.(diff(M; dims = 2)); dims = 1))
     for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
-        @test all(abs.(diff(getfield(fb.band,k))) .<= 3 .* local_variation .+ 0.75)
-        @test maximum(abs,diff(getfield(fb.band,k))) <= 2maximum(dline)
+        @test all(abs.(diff(getfield(fb.band,k))) .<= stepmax .+ 1e-6)
     end
     # Native adaptive samples must resolve EVERY draw, not just the line.
     counts = Int[]
@@ -215,20 +218,13 @@ end
     chains = Chains(arr,names(chains))
     fb = Nereus._fold_band(chains,params,data,ref,1,[2],Nereus._rv_fold_phase_grid(ref,1);
                            n_draws=1,refine=true)
-    tp = Nereus._fold_periastron(ref,data,1,fb.t0)
+    # One draw is its own line, in its own frame: its periastron, at the seam,
+    # is resolved by the grid.
     draw = Nereus._theta_from_chain_row(chains,params,2)
-    samples = Nereus._fold_rv_samples(Nereus._rv_planet_elements(draw,data,1))
-    centres = [(tp-fb.t0)/fb.P+k*0.99 for k in -2:2]
-    for c in filter(p -> -0.5 <= p <= 0.5,centres)
-        query = filter(p -> -0.5 < p < 0.5,c .+ 0.99 .* samples.phase[361:1081])
-        pred = [begin
-            j = clamp(searchsortedlast(fb.ph,p),1,length(fb.ph)-1)
-            a = (p-fb.ph[j])/(fb.ph[j+1]-fb.ph[j])
-            (1-a)*fb.band.median[j]+a*fb.band.median[j+1]
-        end for p in query]
-        expected = [Nereus._fold_interpolate(samples,(fb.t0+p*fb.P-tp)/planet_P(draw,1)) for p in query]
-        @test maximum(abs,pred .- expected) < 1.0
-        @test count(p -> abs(p-c) < 2e-7,fb.ph) >= 32
-    end
+    @test fb.line_draw == 2 && fb.P == planet_P(draw,1)
+    @test fb.line ≈ Nereus.compute_rv_model_planet(draw,data,fb.t,1)
+    tp = Nereus._fold_periastron(draw,data,1,fb.t0)
+    c = (tp-fb.t0)/fb.P; c -= round(c)
+    @test count(p -> min(abs(p-c), 1-abs(p-c)) < 2e-7, fb.ph) >= 32
     @test length(fb.ph) <= 18827
 end

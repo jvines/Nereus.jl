@@ -227,7 +227,9 @@ function plot_pm_phasefold(chains, params, data;
                     fold_reference=theta_med, fold_t0=t0,
                     n_draws=min(2000, length(active_idx)), data_mask=mask)
             ci = ps.bands.curve
-            flux_i = ps.bands.folded.median
+            # The line at each point's phase plus its residual: point, line and
+            # O − C are one statistic (`_transit_posterior`).
+            flux_i = ps.bands.line_data.median .+ ps.bands.residuals.median
             model_at_data = ps.bands.signal.median
             res_ppm = ps.bands.residuals.median .* 1e6
 

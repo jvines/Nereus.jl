@@ -328,6 +328,7 @@ const TEST_UNITS = [
     (name = "test_font_probe.jl", seconds = 0, files = ["test_font_probe.jl"]),
     (name = "test_rv_fold_ylims.jl", seconds = 14, files = ["test_rv_fold_ylims.jl"]),
     (name = "test_rv_fold_band.jl", seconds = 40, files = ["test_rv_fold_band.jl"]),
+    (name = "test_rv_fold_partial_orbit.jl", seconds = 30, files = ["test_rv_fold_partial_orbit.jl"]),
     # Adaptive eccentric RV fold grid; estimate pending a Julia run.
     (name = "test_rv_fold_grid.jl", seconds = 10, files = ["test_rv_fold_grid.jl"]),
     (name = "test_fold_band_epochs.jl", seconds = 10, files = ["test_fold_band_epochs.jl"]),
