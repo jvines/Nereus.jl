@@ -117,8 +117,7 @@ end
     ph = Nereus._rv_fold_phase_grid(ref, 1)
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool, ph; n_draws=3)
     @test fb.t == fb.t0 .+ ph .* fb.P
-    lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
-    @test fb.line ≈ Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
+    @test fb.line == fb.band.median
     @test all(length(getfield(fb.band, k)) == length(ph) for k in propertynames(fb.band))
     # Restricting the same draws to the old shared phases leaves their values
     # unchanged: the adaptive grid changes evaluation density, not anchoring.
@@ -166,7 +165,8 @@ end
     ins = Nereus._fold_reference_instrument(data)
     grid(d) = Nereus.compute_rv_model_on_grid(d, data, fb.t; include_trend = true, gamma_inst = ins)
     base = grid(lt)
-    M = reduce(vcat, [(fb.line .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
+    kep = Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
+    M = reduce(vcat, [(kep .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
                       for i in fb.draw_idx])
     stepmax = vec(maximum(abs.(diff(M; dims = 2)); dims = 1))
     for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)

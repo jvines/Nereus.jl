@@ -302,15 +302,16 @@ end
         th(i) = Nereus._theta_from_chain_row(chains, params, i)
         lt = th(fb.line_draw)
         @test fb.t ≈ fb.t0 .+ fb.ph .* fb.P && fb.P == planet_P(lt, 1)
-        @test fb.line ≈ Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
+        @test fb.line == fb.band.median
         ins = Nereus._fold_reference_instrument(data)
         grid(d) = Nereus.compute_rv_model_on_grid(d, data, fb.t; include_trend = true, gamma_inst = ins)
         base = grid(lt)
-        M = reduce(vcat, [(fb.line .+ grid(th(i)) .- base)' for i in fb.draw_idx])
+        kep = Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
+        M = reduce(vcat, [(kep .+ grid(th(i)) .- base)' for i in fb.draw_idx])
         for (k, p) in zip(propertynames(fb.band), (0.5, 0.1587, 0.8413, 0.0228, 0.9772, 0.0013, 0.9987))
             @test getfield(fb.band, k) ≈ [quantile(view(M, :, j), p) for j in axes(M, 2)] atol = 1e-6
         end
-        @test all(fb.band.lo3 .<= fb.line .<= fb.band.hi3)
+        @test all(fb.band.lo1 .<= fb.line .<= fb.band.hi1)
 
         # A joint fit: the figure draws exactly this fold.
         target, jchains, _, _ = _fb_joint_target(; nd = 6000)
@@ -353,7 +354,8 @@ end
         ins = Nereus._fold_reference_instrument(data)
         grid(d) = Nereus.compute_rv_model_on_grid(d, data, fb.t; include_trend = true, gamma_inst = ins)
         base = grid(lt)
-        M = reduce(vcat, [(fb.line .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
+        kep = Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
+        M = reduce(vcat, [(kep .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
                           for i in fb.draw_idx])
         stepmax = vec(maximum(abs.(diff(M; dims = 2)); dims = 1))
         for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)

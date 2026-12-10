@@ -47,12 +47,16 @@ end
     ref, pool = Nereus._fold_reference(chains, params, 1)
     fb = Nereus._fold_band(chains, params, data, ref, 1, pool,
                            Nereus._rv_fold_phase_grid(ref, 1); n_draws = 1500, refine = true)
-    # One solution: the line's draw corrects the points and gives the residuals.
+    # The frame is one draw's; the line is the band's median, the residuals the
+    # data minus the draws' median model, and a point sits off the line by
+    # exactly its residual.
     lt = Nereus._theta_from_chain_row(chains, params, fb.line_draw)
-    @test fb.residuals ≈ data.rv .- rv_predictions(lt, data)[1]
+    @test fb.line == fb.band.median
+    @test all(fb.band.lo1 .<= fb.line .<= fb.band.hi1)
+    @test fb.residuals ≈ data.rv .- vec(median(reduce(vcat, [rv_predictions(Nereus._theta_from_chain_row(chains, params, i), data)[1]' for i in fb.draw_idx]); dims = 1))
     @test fb.folded .- fb.line_data ≈ fb.residuals
     @test std(fb.residuals) < 2 * 5.0
-    @test fb.P == planet_P(lt, 1)
+    @test fb.P == planet_P(lt, 1) && fb.t0 == Nereus._fold_epoch(lt, data, 1)
     # The line at the data phases is the plotted line there.
     ph_d = Nereus.phase_fold(data.t_rv, fb.P, fb.t0)
     o = sortperm(fb.ph); xg = fb.ph[o]
