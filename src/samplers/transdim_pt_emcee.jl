@@ -3428,6 +3428,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     # or with nothing recorded, it aborts the run.
     try
     for step in (step0 + 1):n_steps
+        held = _sigint_hold()   # an interrupt is thrown when the step ends
+        try
         cur_step = step; step_keep0 = keep_idx
         if step > b_end
             for ctx in birth_proposals
@@ -3868,6 +3870,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         if stop_now !== nothing
             stop_reason = stop_now; stop_step = step
             break
+        end
+        finally
+            _sigint_release(held)
         end
     end
     catch err

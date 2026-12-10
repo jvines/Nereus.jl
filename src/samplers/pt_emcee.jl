@@ -2610,6 +2610,8 @@ in place.
     # or with nothing recorded, it propagates and the run aborts.
     try
     for step in (step0 + 1):n_steps
+        held = _sigint_hold()   # an interrupt is thrown when the step ends
+        try
         cur_step = step; step_keep0 = keep_idx
         # The period jump's setups: refreshed from the cold rung's best walker
         # through burn-in, then fixed for the recorded steps.
@@ -3038,6 +3040,9 @@ in place.
         if stop_now !== nothing
             stop_reason = stop_now; stop_step = step
             break
+        end
+        finally
+            _sigint_release(held)
         end
     end
     catch err

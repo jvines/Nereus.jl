@@ -144,4 +144,26 @@ match lock count")`: Ctrl-C after burn-in then crashed the run instead of
 keeping its draws (test_graceful_stop failed this way under load). A half-step
 is milliseconds to seconds, which is how long the interrupt waits.
 """
-_sigint_deferred(f) = Base.disable_sigint(f)
+_sigint_deferred(f) = _sigint_holdable() ? Base.disable_sigint(f) : f()
+
+# Only a sticky task (the root task, `@async`) may hold SIGINT across a yield:
+# the hold is a counter on the thread, and a task that resumed elsewhere would
+# end it on a thread that never began it (an error), leaving the first thread
+# deaf to Ctrl-C.
+_sigint_holdable() = current_task().sticky
+
+"""
+    _sigint_hold() -> Bool
+    _sigint_release(held)
+
+Bracket one whole sampler step (`try ... finally _sigint_release(held) end`), so
+that an interrupt arriving at any point in the step is thrown when the step
+ends, not inside it. Delivered mid-step, it can land while the task holds an
+`IOStream`'s lock (progress output, the checkpoint, a redirected stdout): the
+graceful stop then keeps the lock held forever, and the next finalizer that
+closes that stream on another thread blocks, hanging the following threaded
+region (test_graceful_stop hung this way on CI). The step it lands in is still
+dropped whole, as before.
+"""
+_sigint_hold() = (h = _sigint_holdable(); h && Base.sigatomic_begin(); h)
+_sigint_release(held::Bool) = (held && Base.sigatomic_end(); nothing)
