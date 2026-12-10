@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.20
 
+- **Phase-fold points sit on the line by their residuals.** In RV and transit folds each point is now the line at its phase plus its residual, so point, line and residual are one statistic. Points used to be the median of each draw's corrected value, a different statistic. With a weakly constrained instrument offset that put points hundreds of m/s off a line whose residual panel showed them on it.
+
 - **Ctrl-C can no longer hang a later fit.** `pt_emcee` and `transdim_pt_emcee` hold an interrupt until the step in flight ends, so it is never thrown inside output or a lock. Thrown there, it could leave a file lock held after the graceful stop, and the next threaded region could then hang. As before, the step it lands in is dropped.
 
 - **Sky orbits fit the plotted points.** The drawn orbit comes from the dominant period/inclination/Ω mode of the panel's draws, and the plotted astrometric points, O−C and errors are corrected with that orbit's own parallax, offsets and other nuisance terms instead of posterior medians.

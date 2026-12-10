@@ -89,7 +89,13 @@ _inside_band(ci,line=ci.median) = all(ci.lo3 .<= line .<= ci.hi3)
         push!(full,pred); push!(folded,data.rv .- pred .+ signal)
     end
     @test fb.residuals ≈ data.rv .- _median_rows(full)
-    @test fb.folded ≈ _median_rows(folded)
+    # A plotted point is the line at its phase plus its residual (one statistic),
+    # not the median of the draws' corrected points.
+    @test fb.folded ≈ fb.line_data .+ fb.residuals
+    @test fb.line_data ≈ Nereus._fold_registered_rv_band([Nereus._rv_planet_elements(
+        Nereus._theta_from_chain_row(chains,params,i),data,1) for i in fb.draw_idx],
+        fb.t0 .+ Nereus.phase_fold(data.t_rv,fb.P,fb.t0) .* fb.P,
+        Nereus._fold_periastron(ref,data,1,fb.t0)).median
     @test maximum(abs,fb.residuals .- (data.rv .- rv_predictions(ref,data)[1])) > 0.01
 
     mask = trues(length(data.t_phot))
@@ -109,6 +115,14 @@ _inside_band(ci,line=ci.median) = all(ci.lo3 .<= line .<= ci.hi3)
     end
     @test phot.bands.residuals.median ≈ data.flux .- _median_rows(pfull) atol=1e-14
     @test phot.bands.folded.median ≈ _median_rows(pfold)
+    # The transit fold's points: its line at each cadence's phase plus the O − C;
+    # inside the grid, `line_data` is the drawn line there.
+    phd = Nereus.phase_fold(data.t_phot,planet_P(ref,1),t0)
+    inn = findall(x -> -0.001 < x < 0.001, phd)
+    @test !isempty(inn)
+    lin(x) = (k = clamp(searchsortedlast(ph,x),1,length(ph)-1); a = (x-ph[k])/(ph[k+1]-ph[k]);
+              (1-a)*phot.bands.curve.median[k] + a*phot.bands.curve.median[k+1])
+    @test maximum(abs, phot.bands.line_data.median[inn] .- lin.(phd[inn])) < 2e-5
 
     scene = Nereus._astrometry_model_scene(chains,params,data,1)
     @test any(scene.draw_idx) do i

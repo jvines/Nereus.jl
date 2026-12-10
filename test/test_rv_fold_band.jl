@@ -190,6 +190,36 @@ function _fb_bimodal(; bimodal = true)
     return params, data, chains, arr, nm
 end
 
+# Two instruments: HARPS (offset pinned near 0) and FEROS, whose offset scatters
+# by 300 m/s across the draws and is correlated with K. Truth: P = 300 d,
+# K = 100 m/s, e = 0.3, FEROS offset 200 m/s.
+function _fb_weak_offset(; nd = 3000)
+    rng = MersenneTwister(23)
+    T0 = 2_455_000.0
+    t = vcat(T0 .+ 900 .* rand(rng, 30), T0 .+ 900 .* rand(rng, 10))
+    inst = vcat(ones(Int, 30), fill(2, 10))
+    data = Data(; t_rv = t, rv = zeros(40), rv_err = fill(5.0, 40), rv_inst = inst)
+    params = Params(; parametrization = ParametrizationConfig(time = :Tp), max_kplanet = 1,
+                    planet_modes = [RV_ONLY], instruments = InstrumentConfig(rv = ["HARPS", "FEROS"]),
+                    data = data, M_s = 1.0)
+    nm = params.layout.unfrozen_names
+    arr = zeros(nd, length(nm) + 1, 1)
+    e0, w0 = 0.3, 1.0
+    for i in 1:nd
+        z = i == 1 ? zeros(3) : randn(rng, 3)
+        v = Dict("P_k1" => 300.0 * (1 + 0.002z[1]), "K_k1" => 100.0 * (1 + 0.02z[2]),
+                 "sesinw_k1" => sqrt(e0) * sin(w0), "secosw_k1" => sqrt(e0) * cos(w0),
+                 "Tp_k1" => T0 + 0.5z[1], "gamma_HARPS" => 0.0, "sigma_HARPS" => 1.0,
+                 "gamma_FEROS" => 200.0 + 300.0z[3] + 50.0z[2], "sigma_FEROS" => 1.0)
+        arr[i, 1:end-1, 1] = [v[x] for x in nm]
+        arr[i, end, 1] = -sum(abs2, z) / 2
+    end
+    chains = Chains(arr, vcat(Symbol.(nm), :lp))
+    θ = Nereus._theta_from_chain_row(chains, params, 1)
+    data.rv .= rv_predictions(θ, data)[1] .+ 5 .* randn(rng, 40)
+    return params, data, chains
+end
+
 @testset "RV fold bands and line" begin
     @testset "broad omega: periastron registration preserves data-phase scatter" begin
         params, data, chains = _fb_broad_omega()
@@ -213,6 +243,29 @@ end
                     round.([fb.band.lo1[j], fb.band.hi1[j]] .- fb.line[j]; digits = 2),
                     "; physical scatter = ", round.([lo[j], hi[j]] .- fb.line[j]; digits = 2))
         end
+    end
+
+    # Point, line and residual are one statistic, and the band is the orbit's
+    # alone: a second instrument whose offset scatters by 300 m/s across the
+    # draws, correlated with K (HIP 75331's FEROS + Gaia RVS), must neither
+    # widen the band nor move its points off the line.
+    @testset "weak second offset: band is the orbit's, points sit by their residuals" begin
+        params, data, chains = _fb_weak_offset()
+        theta = Nereus._theta_from_chain_row(chains, params, 1)
+        pool = collect(1:size(chains, 1))
+        fb = Nereus._fold_band(chains, params, data, theta, 1, pool,
+                               Nereus._rv_fold_phase_grid(theta, 1); n_draws = length(pool))
+        @test fb.folded .- fb.line_data ≈ fb.residuals
+        # `line_data` is the drawn line at the data phases.
+        ph_d = Nereus.phase_fold(data.t_rv, fb.P, fb.t0)
+        o = sortperm(fb.ph); xg, yg = fb.ph[o], fb.line[o]
+        lin(x) = (j = clamp(searchsortedlast(xg, x), 1, length(xg) - 1);
+                  a = (x - xg[j]) / (xg[j+1] - xg[j]); (1 - a) * yg[j] + a * yg[j+1])
+        @test maximum(abs, lin.(ph_d) .- fb.line_data) < 1.0
+        # The points are on the line within the noise (5 m/s), FEROS included.
+        @test maximum(abs, fb.folded .- fb.line_data) < 25
+        # Band: K scatters by 2 %, so the 3σ half-width stays near 3 × 2 % × 100.
+        @test maximum(fb.band.hi3 .- fb.band.lo3) / 2 < 15
     end
 
     @testset "plot_rv_phasefold: line and phases use the posterior summary" begin

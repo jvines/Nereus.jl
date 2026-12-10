@@ -1782,9 +1782,9 @@ Every eccentric draw uses one fixed periastron translation across the grid;
 wholly low-e pools retain physical epochs. Periods and orbital shapes remain
 unchanged. Adaptive native samples and the optional shared refined grid
 resolve periastron; quantiles are empirical, without band expansion.
-`draw_idx` identifies exactly the retained draws. `folded` subtracts each
-draw's own offsets, trends and other planets before the median; `residuals`
-is data minus the median of the full models at the data times.
+`draw_idx` identifies exactly the retained draws. `residuals` is the median
+over draws of data minus the full model at the data times; `folded` is the
+line at each point's phase (`line_data`) plus that residual.
 """
 function _fold_band(chains, params, data, theta, planet::Int, pool, ph::AbstractVector;
                     n_draws::Int, refine::Bool=false, subtract_gp::Bool=false)
@@ -1807,8 +1807,16 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     t = t0 .+ ph .* P
     registered = planet_e_w(theta,planet)[1] >= 0.1 || any(el -> el[3] >= 0.1,elements)
     band = _fold_registered_rv_band(elements, t, tp_ref; registered)
+    # Each point is the line at its own phase plus its residual: point, line and
+    # residual are one statistic, so a point sits off the line by exactly the
+    # residual drawn below it. The median of each draw's corrected point is a
+    # different statistic: with a poorly constrained offset it put points
+    # hundreds of m/s off a line their residuals said they were on.
+    residuals = ds.bands.residuals.median
+    t_data = t0 .+ phase_fold(data.t_rv, P, t0) .* P
+    line_data = _fold_registered_rv_band(elements, t_data, tp_ref; registered).median
     return (; t0, P, t, ph, band, line = band.median, draw_idx,
-              folded = ds.bands.folded.median, residuals = ds.bands.residuals.median,
+              folded = line_data .+ residuals, residuals, line_data,
               mode = pm.info)
 end
 
@@ -2189,6 +2197,11 @@ function _transit_posterior(chains, params, data, t_grid, ins_idx;
     registered = folded && (planet_e_w(ref,planet)[1] >= 0.1 || any(draw_idx) do idx
         planet_e_w(_theta_from_chain_row(chains, params, idx; tdc, cols),planet)[1] >= 0.1
     end)
+    # The fold's line at each cadence's own phase: a folded point is this plus its
+    # residual (one statistic for point, line and residual; see `_fold_band`).
+    t_line = folded && data_mask !== nothing ?
+        centre .+ phase_fold(data.t_phot[data_mask], planet_P(ref, planet), centre) .*
+                  planet_P(ref, planet) : nothing
     return _posterior_summary(chains, params, draw_idx) do theta
         shift = registered ? _fold_periastron(theta, data, planet, tp_ref) - tp_ref : 0.0
         m = compute_transit_model_on_grid(theta, data, t_grid .+ shift, ins_idx;
@@ -2200,7 +2213,10 @@ function _transit_posterior(chains, params, data, t_grid, ins_idx;
         full = compute_transit_model_on_grid(theta, data, times, ins_idx; exposure=exp_i)
         signal = folded ? compute_transit_model_on_grid(theta, data, times, ins_idx;
                      planet, exposure=exp_i, trend=false) .- pm_offset(theta, ins_idx) : full
-        return (; curve = m, model = full, signal,
+        line_data = folded ? compute_transit_model_on_grid(theta, data, t_line .+ shift,
+                                 ins_idx; planet, exposure, trend) .- pm_offset(theta, ins_idx) :
+                    signal
+        return (; curve = m, model = full, signal, line_data,
                   folded = data.flux[data_mask] .- full .+ signal,
                   residuals = data.flux[data_mask] .- full)
     end
