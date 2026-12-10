@@ -80,10 +80,11 @@ both of them, and every panel of each, picture one and the same fit.
 catalogue marginalisation has parameters, companion `planet_idx` carries no
 astrometric orbit, or a trans-dim chain never has it active.
 
-The sky curve is the medoid orbit of the retained draws; O−C remains their
-pointwise median. Each
-draw removes its own catalogue solution and every other active companion
-through `_epoch_astrometry_oc` before these summaries are formed.
+The sky curve is the medoid orbit within the dominant mode of the retained
+credible draws. That same draw supplies the parallax, catalogue/frame solution,
+other companions, jitter weights and relative-to-reflex scaling of every
+plotted point, through the likelihood's `_epoch_astrometry_oc` helpers.
+Posterior sky bands still summarize the full retained draw pool.
 """
 function _astrometry_model_scene(chains, params, data, planet_idx::Int;
                                  bf_cutoff::Real = 5.0,
@@ -106,53 +107,40 @@ function _astrometry_model_scene(chains, params, data, planet_idx::Int;
     tp = PlanetOrbits.periastron(orb)
     track_t = _sky_track_times(orb,P_d,n_track)
     mark_t = [tp, tp + 0.1P_d, tp + 0.1P_d + P_d/200]
-    # Fix grouping, scan directions and evaluation times before looking at
-    # draw-dependent nuisance solutions. All quantities are reduced together.
-    grouping = _iad_normal_points(iad, zeros(n_iad(iad)), normal_point_gap; psi_tol)
-    relative = _am_relative_scene(orb,M_sec,data,planet_idx,tp,P_d)
     idx = _fold_draws(pool,1000,MersenneTwister(1))
     ps = _posterior_summary(chains,params,idx) do draw
         f = _epoch_astrometry_oc(draw,data,planet_idx)
         f === nothing && return nothing
         xy = [star_reflex_offset(f.orb,t,f.M_sec) for t in vcat(track_t,mark_t)]
-        bin = _iad_normal_points(iad,f.oc,normal_point_gap; psi_tol,σ=f.σ,theta=draw)
-        pts = [star_reflex_offset(f.orb,t,f.M_sec) for t in grouping.t]
-        xm,ym = first.(pts),last.(pts)
-        row = (; x=first.(xy), y=last.(xy), oc=f.oc, sigma=f.σ, chi2=f.chi2,
-                 bin_e=bin.e, bin_sigma=bin.σ, xm,ym,
-                 xn=xm .+ bin.e .* grouping.ux, yn=ym .+ bin.e .* grouping.uy)
-        if relative !== nothing
-            r = _am_relative_scene(f.orb,f.M_sec,data,planet_idx,tp,P_d)
-            row = merge(row,(; rel_xm=r.xm,rel_ym=r.ym,rel_xn=r.xn,rel_yn=r.yn,
-                               rel_σx=r.σx,rel_σy=r.σy,rel_factor=[r.factor]))
-        end
-        return row
+        return (; x=first.(xy), y=last.(xy))
     end
-    oc,σ = ps.bands.oc.median,ps.bands.sigma.median
-    np = merge(grouping,(; e=ps.bands.bin_e.median,σ=ps.bands.bin_sigma.median))
-    xm,ym = ps.bands.xm.median,ps.bands.ym.median
-    xn,yn = ps.bands.xn.median,ps.bands.yn.median
-    medoid = _sky_medoid(chains,params,data,ps,planet_idx,track_t; reflex=true)
+    medoid = _sky_medoid(chains,params,data,ps,planet_idx,track_t,pool; reflex=true)
     track_t = _sky_track_times(medoid.orb,planet_P(medoid.theta,planet_idx),n_track)
     xy = [star_reflex_offset(medoid.orb,t,medoid.M_sec) for t in track_t]
     x_t,y_t = first.(xy),last.(xy)
     med_tp,med_P = PlanetOrbits.periastron(medoid.orb),planet_P(medoid.theta,planet_idx)
     peri,p1,p2 = [star_reflex_offset(medoid.orb,t,medoid.M_sec)
                   for t in (med_tp,med_tp+0.1med_P,med_tp+0.1med_P+med_P/200)]
+    # Correct and project the measurements with the curve's entire physical
+    # draw. Medians of independently corrected x/y/OC can describe no fit.
+    fit = _epoch_astrometry_oc(medoid.theta,data,planet_idx)
+    oc,σ,chi2 = fit.oc,fit.σ,fit.chi2
+    np = _iad_normal_points(iad,oc,normal_point_gap; psi_tol,σ,theta=medoid.theta)
+    points = [star_reflex_offset(medoid.orb,t,medoid.M_sec) for t in np.t]
+    xm,ym = first.(points),last.(points)
+    xn,yn = xm .+ np.e .* np.ux,ym .+ np.e .* np.uy
+    tp,P_d = med_tp,med_P
+    relative = _am_relative_scene(medoid.orb,medoid.M_sec,data,planet_idx,tp,P_d)
     med_σ = [median(np.σ[np.inst .== m]) for m in 1:n_inst]
     zoom = n_inst >= 2 ? argmin(med_σ) : 0
-    if relative !== nothing
-        relative = merge(relative,(; (k => ps.bands[Symbol("rel_",k)].median
-                                      for k in (:xm,:ym,:xn,:yn,:σx,:σy))...),
-                         (; factor=only(ps.bands.rel_factor.median)))
-    end
     # Named relative series and absolute missions share a single palette;
     # independently sampling both palettes would repeat the magenta endpoint.
     # Keep the historical absolute colours for unnamed/no relative data.
     n_relative = relative !== nothing && any(g -> !isempty(g.key), relative.groups) ?
                  length(unique(data.relastrom.instrument)) : 0
     cols = cool_pastel(n_inst + n_relative)[1:n_inst]
-    return (; iad, oc, σ, chi2 = ps.bands.chi2.median, draw_idx=ps.draw_idx,
+    return (; iad, oc, σ, chi2, draw_idx=ps.draw_idx,
+              sky_draw_idx=medoid.draw_idx, sky_mode=medoid.mode,
               band_x=ps.bands.x, band_y=ps.bands.y, track_t, np, xm, ym, xn, yn, x_t, y_t, peri, p1, p2, n_inst, zoom,
               med_σ, tp, P_d, names = _iad_mission_names(iad; names = mission_names),
               cols, relative)

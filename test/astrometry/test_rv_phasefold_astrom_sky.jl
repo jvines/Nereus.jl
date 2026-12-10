@@ -182,17 +182,13 @@ end
     S = Nereus._astrometry_model_scene(chains, target.params, target.data, 1)
     R = S.relative
     @test R !== nothing
-    # Both the projected model and the photocentre scaling are medians of
-    # these same draws; correlated mass/orientation scatter is kept per draw.
-    xm,ym = Vector{Float64}[],Vector{Float64}[]
-    for i in S.draw_idx
-        draw = Nereus._theta_from_chain_row(chains,target.params,i)
-        orb,Ms = Nereus._planet_orbit(draw,1,astrom_M_pri(draw),astrom_plx(draw),target.data.t_ref)
-        pts = [Nereus.star_reflex_offset(orb,t,Ms) for t in target.data.relastrom.t]
-        push!(xm,first.(pts)); push!(ym,last.(pts))
-    end
-    @test R.xm ≈ vec(Statistics.median(reduce(vcat,permutedims.(xm)); dims=1))
-    @test R.ym ≈ vec(Statistics.median(reduce(vcat,permutedims.(ym)); dims=1))
+    # Relative points and errors use the same physical draw and photocentre
+    # scaling as the curve, including its mass and parallax.
+    draw = Nereus._theta_from_chain_row(chains,target.params,S.sky_draw_idx)
+    orb,Ms = Nereus._planet_orbit(draw,1,astrom_M_pri(draw),astrom_plx(draw),target.data.t_ref)
+    pts = [Nereus.star_reflex_offset(orb,t,Ms) for t in target.data.relastrom.t]
+    @test R.xm ≈ first.(pts)
+    @test R.ym ≈ last.(pts)
     @test R.xn ≈ R.factor .* rel.ra_off
     @test R.yn ≈ R.factor .* rel.dec_off
     # factor = -(B - β) for this dark companion: opposite sign, |f| < 1.

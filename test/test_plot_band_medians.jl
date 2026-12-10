@@ -117,8 +117,9 @@ _inside_band(ci,line=ci.median) = all(ci.lo3 .<= line .<= ci.hi3)
         xy = [Nereus.star_reflex_offset(orb,t,Ms) for t in scene.track_t]
         scene.x_t == first.(xy) && scene.y_t == last.(xy)
     end
-    @test scene.oc ≈ _median_rows([Nereus._epoch_astrometry_oc(
-        Nereus._theta_from_chain_row(chains,params,i),data,1).oc for i in scene.draw_idx])
+    # Sky data and O-C use the curve's physical draw and nuisance solution.
+    @test scene.oc ≈ Nereus._epoch_astrometry_oc(
+        Nereus._theta_from_chain_row(chains,params,scene.sky_draw_idx),data,1).oc
     sky = Nereus._sky_posterior(chains,params,data,idx,1,grid; reflex=true)
     @test _inside_band(sky.bands.x) && _inside_band(sky.bands.y)
     rel = Nereus._relastrom_posterior(chains,params,data,idx,1,grid)

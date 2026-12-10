@@ -329,22 +329,70 @@ function _sky_posterior(chains, params, data, idx, planet, times; reflex=false)
     end
 end
 
-# Select one physical orbit from exactly the panel's retained draws. Minimizing
-# squared distance is equivalent to minimizing RMS distance on this common grid;
-# observation and marker epochs outside the track do not enter the score.
-function _sky_medoid(chains, params, data, ps, planet, times; reflex=false)
+# Joint modes of the panel's retained credible draws. Reuse the RV fold's
+# KDE valley rule in log period, inclination, and a contiguous circular node
+# chart. Count joint memberships rather than choosing each marginal's winner:
+# the independently largest marginals need not describe any posterior mode.
+function _sky_orbit_mode(chains, params, idx, planet)
+    tdc,cols = _td_cols(chains,params),_chain_cols(chains,params)
+    # The full credible pool may be large; retain coordinates, never Thetas.
+    valid,P,inc,node = Int[],Float64[],Float64[],Float64[]
+    for i in idx
+        theta = _theta_from_chain_row(chains,params,i; tdc,cols)
+        row = _posterior_value(theta) do draw
+            p = Float64(planet_P(draw,planet))
+            p > 0 || return nothing
+            return (; coordinates=[p,planet_inc(draw,planet),planet_Omega(draw,planet)])
+        end
+        row === nothing && continue
+        p,iota,omega = row.coordinates
+        push!(valid,i); push!(P,p); push!(inc,iota); push!(node,omega)
+    end
+    isempty(valid) && throw(ArgumentError("no finite sky-orbit parameters to plot"))
+    node = circular_contiguous(node; period=2π)
+    labels = [_posterior_mode_partition(x).labels for x in (log.(P),inc,node)]
+    joint = collect(zip(labels...))
+    modes = unique(joint)
+    winner = modes[argmax([count(==(m),joint) for m in modes])]
+    mask = joint .== Ref(winner)
+    info = Dict{String,Any}("multimodal"=>length(modes)>1,"n_modes"=>length(modes),
+        "fraction_used"=>count(mask)/length(valid),
+        "P_range_used"=>collect(quantile(P[mask],(0.025,0.975))),
+        "inc_range_used"=>rad2deg.(collect(quantile(inc[mask],(0.025,0.975)))),
+        "Omega_range_used"=>rad2deg.(collect(quantile(node[mask],(0.025,0.975)))))
+    name = @sprintf("P=%.1f d, i=%.1f°, Ω=%.1f°",median(P[mask]),
+                    rad2deg(median(inc[mask])),mod(rad2deg(median(node[mask])),360))
+    @info "Sky orbit K$planet: dominant mode ($name), $(round(100*info["fraction_used"]; digits=1))% of panel draws"
+    return (; idx=valid[mask], info)
+end
+
+# Select a physical medoid WITHIN the dominant joint mode. A unimodal panel
+# keeps its existing summary and therefore exactly its previous medoid. Only
+# the common orbit grid enters the score, never observation/marker epochs.
+_sky_medoid(chains,params,data,ps,planet,times; reflex=false) =
+    _sky_medoid(chains,params,data,ps,planet,times,ps.draw_idx; reflex)
+
+function _sky_medoid(chains, params, data, ps, planet, times, pool; reflex=false)
+    isempty(ps.draw_idx) && return nothing
+    # As in the RV fold, detect modes before fan thinning: even a seven-draw
+    # fan must use the full credible pool's dominant mode and report its share.
+    mode = _sky_orbit_mode(chains,params,pool,planet)
+    candidates = _sorted_intersect(ps.draw_idx,mode.idx)
+    isempty(candidates) && (candidates = _fold_draws(mode.idx,length(ps.draw_idx),MersenneTwister(1)))
+    centre = mode.info["multimodal"] ?
+        _sky_posterior(chains,params,data,candidates,planet,times; reflex) : ps
     tdc,cols = _td_cols(chains,params),_chain_cols(chains,params)
     best,score = nothing,Inf
-    for i in ps.draw_idx
+    for i in centre.draw_idx
         theta = _theta_from_chain_row(chains,params,i; tdc,cols)
         orb,Ms = _planet_orbit(theta,planet,astrom_M_pri(theta),astrom_plx(theta),data.t_ref)
         distance = 0.0
         for (j,t) in enumerate(times)
             x,y = _sky_offset(orb,t,reflex ? Ms : nothing)
-            distance += abs2(x-ps.bands.x.median[j])+abs2(y-ps.bands.y.median[j])
+            distance += abs2(x-centre.bands.x.median[j])+abs2(y-centre.bands.y.median[j])
         end
         if distance < score
-            best = (; theta,orb,M_sec=Ms,draw_idx=i)
+            best = (; theta,orb,M_sec=Ms,draw_idx=i,mode=mode.info)
             score = distance
         end
     end
@@ -468,7 +516,7 @@ function plot_orbit_skyplane(chains, params, data;
 
         # Choose on the common panel grid, then close the selected draw's own
         # orbit. Coordinate-wise medians need not lie on any Keplerian ellipse.
-        medoid = _sky_medoid(chains,params,data,ps,planet_idx,times; reflex)
+        medoid = _sky_medoid(chains,params,data,ps,planet_idx,times,active_idx; reflex)
         track_t = _sky_track_times(medoid.orb,planet_P(medoid.theta,planet_idx),length(times))
         xy = [_sky_offset(medoid.orb,t,reflex ? medoid.M_sec : nothing) for t in track_t]
         Δra_m,Δdec_m = first.(xy),last.(xy)
@@ -487,8 +535,8 @@ function plot_orbit_skyplane(chains, params, data;
                 mask = data.rv_inst .== i
                 any(mask) || continue
                 t_i = t_obs[mask]
-                sel = findall(mask) .+ length(times)
-                scatter!(ax,ps.bands.x.median[sel],ps.bands.y.median[sel];
+                points = [_sky_offset(medoid.orb,t,reflex ? medoid.M_sec : nothing) for t in t_i]
+                scatter!(ax,first.(points),last.(points);
                     color=t_i .- t_min,colormap=NEREUS_CMAP,colorrange=(0,t_max-t_min),
                     marker=sky_inst_marker(i),markersize=11,strokewidth=1.0,strokecolor=:black,
                     label=_inst_display(ins) => _time_legend_style(t_i .- t_min))
