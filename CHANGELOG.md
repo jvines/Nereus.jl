@@ -3,7 +3,7 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
-## Unreleased
+## 0.9.20
 
 - **Credible-band curves use their own draw medians.** RV, transit, astrometry, proper-motion and activity plots share posterior draws for curves, corrections and residuals; sky orbits use the medoid draw, the Keplerian orbit closest in RMS sky distance to the pointwise-median track of the panel's draws. Folds select a coherent period mode before thinning and keep one periastron registration across the grid.
 
