@@ -198,15 +198,12 @@ function _sci_ylabel(name, params)
                                     rich(sym, "\n(", unit, ")")
 end
 
-# Chain values of `name` in the unit its axis label states. The labels above
-# append sci_param_unit's unit, which is "deg" for angles, but the values were
-# plotted straight from the chain -- radians under a degree label for Mo and ω,
-# and now for Ω and λ too. rad2deg only, never mod2pi: the draws arrive
-# contiguous (recenter_circular! ran before any plot), and a wrap would split a
-# posterior near 0 back into two lobes at 0 and 360.
-function _sci_values(chains, name, params)
+# Chain values in their labelled unit, on one contiguous angle chart. Choose
+# the whole-turn shift before thinning, so all panels use the same chart.
+function _sci_values(chains, name, params; reference_chains=chains)
     a = Array(chains[Symbol(name)])
-    return last(sci_param_unit(name, params)) ? rad2deg.(a) : a
+    reference = _draws_view(reference_chains, Symbol(name))
+    return _sci_value_transform(reference, name, params).(a)
 end
 
 # Map each sampled name → owning planet slot (0 = shared/noise/instrument).
@@ -292,6 +289,7 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
                               save_pdf::Bool=false, max_points::Int=120_000,
                               max_draws::Int=50_000, figsize=(900,420), planet=nothing)
+    reference_chains = chains
     chains = _thin_for_plot(chains, max_draws)
     cn = Set(names(chains, :parameters))
     (:lp in cn) || throw(ArgumentError("plot_posteriors_raw requires an :lp column"))
@@ -303,7 +301,7 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         for nm in names_
-            v = vec(_sci_values(chains, nm, params))
+            v = vec(_sci_values(chains, nm, params; reference_chains))
             hpd = _hpd_indices(chains, params, nm, owner, credmass)
             allidx = collect(1:length(v))
             length(allidx) > max_points &&
@@ -342,6 +340,7 @@ function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
                               save_pdf::Bool=false, max_points::Int=120_000,
                               max_draws::Int=50_000, figsize=(900,420), planet=nothing)
+    reference_chains = chains
     chains = _thin_for_plot(chains, max_draws)
     cn = Set(names(chains, :parameters))
     (:lp in cn) || throw(ArgumentError("plot_posteriors_parameters requires an :lp column"))
@@ -353,7 +352,7 @@ function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         for nm in names_
-            v = vec(_sci_values(chains, nm, params))
+            v = vec(_sci_values(chains, nm, params; reference_chains))
             hpd = collect(_hpd_indices(chains, params, nm, owner, credmass))
             length(hpd) > max_points &&
                 (hpd = hpd[round.(Int, range(1, length(hpd); length=max_points))])
@@ -386,6 +385,7 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
                               save_pdf::Bool=false, max_draws::Int=50_000,
                               figsize=(720,520), planet=nothing)
+    reference_chains = chains
     chains = _thin_for_plot(chains, max_draws)
     owner = _param_owner(params)
     names_ = _sci_post_names(chains, params, owner; planet=planet)
@@ -394,7 +394,7 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         for nm in names_
-            v = vec(_sci_values(chains, nm, params))
+            v = vec(_sci_values(chains, nm, params; reference_chains))
             hpd = collect(_hpd_indices(chains, params, nm, owner, credmass))
             x = v[hpd]
             length(x) < 10 && continue
@@ -481,12 +481,12 @@ function plot_traces_grouped(chains, params; output::Union{Nothing,String}=nothi
     end
     function _draw!(ax, name)
         series = _walker_series(name)
-        deg = last(sci_param_unit(name, params))
+        to_unit = _sci_value_transform(_draws_view(chains, Symbol(name)), name, params)
         nw = length(series)
         α = nw == 1 ? 0.85 : clamp(6.0 / nw, 0.02, 0.35)
         for s in series
             xs = length(s) > 1500 ? (1:cld(length(s),1500):length(s)) : (1:length(s))
-            ys = deg ? rad2deg.(s[xs]) : s[xs]
+            ys = to_unit.(s[xs])
             lines!(ax, collect(xs), ys; color=(:black, α), linewidth=0.4,
                    rasterize = nw > 20 ? 2 : false)
         end

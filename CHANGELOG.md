@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.20
 
+- Angle plots now shift every draw by the same whole turn so their circular mean lies between 0 and 360 degrees, preserving contiguous modes across zero. Corner plots, posterior histograms, traces and science tables use the same convention.
+
 - **Ctrl-C can no longer hang a later fit.** `pt_emcee` and `transdim_pt_emcee` hold an interrupt until the step in flight ends, so it is never thrown inside output or a lock. Thrown there, it could leave a file lock held after the graceful stop, and the next threaded region could then hang. As before, the step it lands in is dropped.
 
 - **Sky orbits fit the plotted points.** The drawn orbit comes from the dominant period/inclination/Ω mode of the panel's draws, and the plotted astrometric points, O−C and errors are corrected with that orbit's own parallax, offsets and other nuisance terms instead of posterior medians.

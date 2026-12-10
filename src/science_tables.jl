@@ -225,6 +225,46 @@ function sci_param_unit(name::AbstractString, params::Params)
     return r === nothing ? ("", false) : r
 end
 
+"""
+    _plot_angle_shift(values_deg) -> Float64
+
+Whole-turn offset to subtract from a contiguous angle sample. Lift its circular
+mean onto the sample's chart, then put that mean in [0, 360). Every draw gets
+the SAME offset: wrapping individual draws would split a mode at zero.
+Non-finite draws do not vote. With no defined circular mean (a uniform circle),
+use the arithmetic mean to choose a stable chart. Shared by plots and tables.
+"""
+function _plot_angle_shift(values_deg)
+    s, c, total, n = 0.0, 0.0, 0.0, 0
+    for x in values_deg
+        isfinite(x) || continue
+        s += sind(x)
+        c += cosd(x)
+        total += x
+        n += 1
+    end
+    n == 0 && return 0.0
+    centre = total / n
+    hypot(s, c) <= 64eps(Float64) * n && return 360.0 * floor(centre / 360)
+    μ = mod(atand(s, c), 360.0)
+    # Roundoff at a zero-centred mode must not select the chart around 360.
+    min(μ, 360 - μ) <= 64eps(Float64) * 360 && (μ = 0.0)
+    return 360.0 * round((centre - μ) / 360)
+end
+
+# An increasing scalar map, so corners/traces can scan the full sample for its
+# offset and convert only the draws they render (and the extrema they pin).
+function _sci_value_transform(values, name, params)
+    unit, radians = sci_param_unit(name, params)
+    if unit != "deg" && !radians
+        haskey(circular_windows(params), String(name)) || return identity
+        radians = true
+    end
+    to_deg = radians ? rad2deg : identity
+    shift = _plot_angle_shift(to_deg(x) for x in values)
+    return x -> to_deg(x) - shift
+end
+
 """Whether `name` has an explicit unit rule (dimensionless counts as one)."""
 sci_unit_known(name::AbstractString, params::Params) =
     _sci_unit_lookup(name, params) !== nothing
@@ -301,21 +341,13 @@ function sci_param_entry(chains, params::Params, name::AbstractString)
     occ = mask === nothing ? 1.0 : mean(mask)
     samp = mask === nothing ? v : v[mask]
     (isempty(samp) || occ < 0.01) && return nothing
-    unit, is_ang = sci_param_unit(name, params)
-    # rad2deg ONLY. This used to be rad2deg(mod2pi(x)), and mod2pi re-splits a
-    # contiguous posterior at 0/360: it already broke ω ≈ 0 for w_k under :ew,
-    # whose prior is (-π, π), and it would undo the seam re-chart of
-    # src/circular.jl for any angle whose median sits near 0. A circular
-    # parameter arrives contiguous with its median inside the user's window
-    # (recenter_circular! ran before anything reads the chains). Any other
-    # angle must not be wrapped at all: its walls are real (a non-uniform or
-    # multi-period prior) or the likelihood is not periodic in it (Mo under
-    # TTVs), so its values are already the right ones.
+    unit = first(sci_param_unit(name, params))
+    to_unit = _sci_value_transform(samp, name, params)
     # `samp` is ours (a copy of the column, its masked or converted copy), so
     # ParamStats! may sort it.
-    is_ang && (samp = rad2deg.(samp))
+    to_unit === identity || (samp = to_unit.(samp))
     return (stats = ParamStats!(samp), unit = unit, occupancy = occ,
-            n_used = length(samp))
+            n_used = length(samp), to_unit = to_unit)
 end
 
 # JSON-able dict for one parameter entry (1σ asymmetric + 3σ CI + unit + occ).
@@ -413,7 +445,7 @@ function science_fitted(chains, params::Params)
         if !(name in circ) && !(name in cinc) && !is_density_reparam_name(name)
             ps = params.config.priors[name]
             lo, hi = bounds(ps)
-            is_ang && ((lo, hi) = (rad2deg(lo), rad2deg(hi)))
+            is_ang && ((lo, hi) = (e.to_unit(lo), e.to_unit(hi)))
             rail, side = _railed(d["ci3"], lo, hi,
                                  is_ang ? nothing : log_scale_shift(ps);
                                  floor_ok = name in jit)
@@ -618,6 +650,8 @@ function science_derived(chains, params::Params;
                 s = mask === nothing ? copy(samp) : samp[mask]
                 (isempty(s) || any(!isfinite, extrema(s))) && continue
                 unit = derived_unit(key)
+                # Derived copies of sampled angles use their corner's chart.
+                unit == "deg" && (s .-= _plot_angle_shift(s))
                 # Every value is finite here, and `s` is our copy: sorted in place.
                 e = (stats=ParamStats!(s), unit=unit,
                      occupancy = mask === nothing ? 1.0 : mean(mask),

@@ -49,7 +49,8 @@ range (including a constant chain) has no density.
 function _histogram_data(chains, name, params; n_bins::Union{Nothing,Int}=nothing)
     n_bins === nothing || n_bins > 0 || throw(ArgumentError("n_bins must be positive"))
     samp = _draws(chains, Symbol(name))
-    last(sci_param_unit(name, params)) && (samp = rad2deg.(samp))
+    to_unit = _sci_value_transform(samp, name, params)
+    to_unit === identity || (samp = to_unit.(samp))
     isempty(samp) && return nothing
     lo, q16, med, q84, hi = quantile!(copy(samp), [0.005, 0.16, 0.5, 0.84, 0.995])
     lo < hi || return nothing
@@ -132,6 +133,7 @@ function plot_trace(chains, params;
             sym in chain_names || continue
 
             samp_arr = _iter_chain_view(chains, sym)   # (n_iter, n_chain), in place
+            to_unit = _sci_value_transform(samp_arr, name, params)
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1];
                         xlabel="Iteration", ylabel=_sci_label(name, params; show_unit = false))
@@ -151,14 +153,14 @@ function plot_trace(chains, params;
                 for c in 1:n_chain
                     c > 1 && push!(points, Makie.Point2d(NaN, NaN))
                     for i in xs
-                        push!(points, Makie.Point2d(i, samp_arr[i, c]))
+                        push!(points, Makie.Point2d(i, to_unit(samp_arr[i, c])))
                     end
                 end
                 lines!(ax, points; color=(:black, α), linewidth=0.6, rasterize=2)
             else
                 samp = vec(samp_arr)
                 xs = 1:cld(length(samp), max_points):length(samp)
-                lines!(ax, xs, samp[xs];
+                lines!(ax, xs, to_unit.(samp[xs]);
                         color=(:black, 0.85), linewidth=1.0)
             end
 
@@ -320,7 +322,9 @@ function plot_posteriors(chains, params;
         for name in reported_param_names(params)
             sym = Symbol(name)
             sym in chain_names || continue
-            samp = _draws_view(chains, sym)[keep]   # the kept draws only
+            full = _draws_view(chains, sym)
+            to_unit = _sci_value_transform(full, name, params)
+            samp = to_unit.(full[keep])   # the kept draws only
 
             # Full posterior
             fig = Figure(; size=figsize)
@@ -553,8 +557,8 @@ end
 
 # A corner panel's limits from the full sample: its finite extrema padded 5%, as
 # Makie's autolimits pad. No limits (`(;)`) for a constant or empty column. `f`
-# is the increasing map the panel draws the column through (`rad2deg` for an
-# angle), applied to the extrema rather than to a copy of the column.
+# is the increasing map the panel draws the column through (degree conversion
+# and one whole-turn shift for an angle), applied to the extrema without a copy.
 function _corner_lims(x::AbstractVector, f = identity)
     lo, hi = Inf, -Inf                      # finite extrema, without a filtered copy
     for v in x
@@ -649,8 +653,7 @@ function plot_corner(chains, params;
         # in degrees, as its label says.
         cols = [(c = _draws_view(chains, Symbol(name));
                  draws === nothing ? c : view(c, draws)) for name in pnames]
-        to_unit = [last(sci_param_unit(name, params)) ? rad2deg : identity
-                   for name in pnames]
+        to_unit = [_sci_value_transform(c, name, params) for (c, name) in zip(cols, pnames)]
         n_draws = isempty(cols) ? 0 : length(first(cols))
         keep = 1:max(1, cld(n_draws, max_draws)):n_draws     # every k-th draw
         syms = Tuple(Symbol.(pnames))
