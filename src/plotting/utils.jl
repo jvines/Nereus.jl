@@ -1564,6 +1564,45 @@ end
 # fraction of the lower of the two peaks (`_fold_period_mode`).
 const _FOLD_MODE_VALLEY = 0.1
 
+# Shared KDE valley partition for period folds and physical sky-orbit modes.
+# Inputs are finite coordinates in the chart being compared (log P, i, or a
+# contiguous circular Omega chart). Preserve the fold's bandwidth and threshold.
+function _posterior_mode_partition(x::AbstractVector{<:Real})
+    single = (; edges=[-Inf,Inf], labels=ones(Int,length(x)))
+    length(x) < 50 && return single
+    lo, hi = quantile(x, (0.001, 0.999))
+    hi > lo || return single
+    σ = std(x); iqr = quantile(x, 0.75) - quantile(x, 0.25)
+    h = 0.9 * min(σ, iqr > 0 ? iqr / 1.34 : σ) * length(x)^(-1 / 5)
+    h > 0 || return single
+    ng = 512
+    g = collect(range(lo - 3h, hi + 3h; length = ng))
+    dg = g[2] - g[1]
+    counts = zeros(ng)
+    for v in x
+        counts[clamp(round(Int, (v - g[1]) / dg) + 1, 1, ng)] += 1
+    end
+    w = max(1, ceil(Int, 4h / dg))
+    ker = [exp(-0.5 * (j * dg / h)^2) for j in -w:w]
+    dens = [sum(counts[k + j] * ker[j + w + 1] for j in -w:w if 1 <= k + j <= ng) for k in 1:ng]
+    # peaks, and the deepest valley between consecutive ones
+    pk = [k for k in 2:ng-1 if dens[k] > dens[k-1] && dens[k] >= dens[k+1] && dens[k] > 0]
+    length(pk) < 2 && return single
+    cuts = Float64[]
+    last = pk[1]
+    for k in pk[2:end]
+        v = last + argmin(view(dens, last:k)) - 1
+        if dens[v] < _FOLD_MODE_VALLEY * min(dens[last], dens[k])
+            push!(cuts, g[v]); last = k
+        elseif dens[k] > dens[last]
+            last = k
+        end
+    end
+    isempty(cuts) && return single
+    edges = vcat(-Inf, cuts, Inf)
+    return (; edges, labels=searchsortedlast.(Ref(edges),x))
+end
+
 """
     _period_mode_mask(P, P_ref) -> (mask, info)
 
@@ -1585,39 +1624,11 @@ function _period_mode_mask(P::AbstractVector{<:Real}, P_ref::Real)
     ok = [isfinite(p) && p > 0 for p in P]
     count(ok) < 50 && return uni
     x = log.(Float64[P[i] for i in 1:n if ok[i]])
-    lo, hi = quantile(x, (0.001, 0.999))
-    hi > lo || return uni
-    σ = std(x); iqr = quantile(x, 0.75) - quantile(x, 0.25)
-    h = 0.9 * min(σ, iqr > 0 ? iqr / 1.34 : σ) * length(x)^(-1 / 5)
-    h > 0 || return uni
-    ng = 512
-    g = collect(range(lo - 3h, hi + 3h; length = ng))
-    dg = g[2] - g[1]
-    counts = zeros(ng)
-    for v in x
-        counts[clamp(round(Int, (v - g[1]) / dg) + 1, 1, ng)] += 1
-    end
-    w = max(1, ceil(Int, 4h / dg))
-    ker = [exp(-0.5 * (j * dg / h)^2) for j in -w:w]
-    dens = [sum(counts[k + j] * ker[j + w + 1] for j in -w:w if 1 <= k + j <= ng) for k in 1:ng]
-    # peaks, and the deepest valley between consecutive ones
-    pk = [k for k in 2:ng-1 if dens[k] > dens[k-1] && dens[k] >= dens[k+1] && dens[k] > 0]
-    length(pk) < 2 && return uni
-    cuts = Float64[]
-    last = pk[1]
-    for k in pk[2:end]
-        v = last + argmin(view(dens, last:k)) - 1
-        if dens[v] < _FOLD_MODE_VALLEY * min(dens[last], dens[k])
-            push!(cuts, g[v]); last = k
-        elseif dens[k] > dens[last]
-            last = k
-        end
-    end
-    isempty(cuts) && return uni
-    edges = vcat(-Inf, cuts, Inf)
+    partition = _posterior_mode_partition(x)
+    edges, lab = partition.edges, partition.labels
+    length(edges) == 2 && return uni
     which(v) = searchsortedlast(edges, v)
     m_ref = which(log(P_ref))
-    lab = which.(x)
     any(==(m_ref), lab) || return uni
     rng(v) = isempty(v) ? [NaN, NaN] : exp.(collect(quantile(v, (0.025, 0.975))))
     others = [Dict{String, Any}("P_range" => rng(x[lab .== m]),

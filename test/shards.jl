@@ -35,6 +35,7 @@ end
 _in_tier(name) = !(_FAST_TIER && name in SLOW_UNITS)
 
 const TEST_UNITS = [
+    (name = "test_sky_orbit_mode.jl", seconds = 15, files = ["test_sky_orbit_mode.jl"]),
     (name = "test_noise_state_performance.jl", seconds = 30, files = ["test_noise_state_performance.jl"]),
     (name = "test_noise_state_chart_resume.jl", seconds = 30, files = ["test_noise_state_chart_resume.jl"]),
     (name = "test_noise_state_zero_planets.jl", seconds = 30, files = ["test_noise_state_zero_planets.jl"]),
