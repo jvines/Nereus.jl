@@ -1,9 +1,102 @@
 # Diagnostic plots: trace, posteriors, histograms, corner.
 
 using Statistics: mean, std, median, median!, quantile, quantile!
-using Distributions: fit, Normal
 using PairPlots                 # top-level load avoids world-age in plot_corner
 using PairPlots: pairplot       # pull the entry-point into local scope
+
+# Positive linear binning and direct spatial convolution. Store only occupied
+# grid nodes so remote tails cannot force a huge allocation. Use spacing much
+# finer than h/4 to match a brute-force Gaussian sum to 1e-6 relative accuracy.
+function _histogram_kde(values, points; bandwidth)
+    h = bandwidth
+    spacing = h / 4096
+    lo, hi = first(points) - 8h, last(points) + 8h
+    weights = Dict{Int,Float64}()
+    for x in values
+        lo <= x <= hi || continue
+        position = (x - lo) / spacing
+        node = floor(Int, position)
+        fraction = position - node
+        weights[node] = get(weights, node, 0.0) + (1 - fraction)
+        weights[node + 1] = get(weights, node + 1, 0.0) + fraction
+    end
+    nodes = sort!(collect(keys(weights)))
+    grid = lo .+ nodes .* spacing
+    mass = [weights[node] for node in nodes]
+    density = zeros(length(points))
+    normalisation = length(values) * h * sqrt(2pi)
+    for (i, x) in enumerate(points)
+        left = searchsortedfirst(grid, x - 8h)
+        right = searchsortedlast(grid, x + 8h)
+        for j in left:right
+            density[i] += mass[j] * exp(-0.5 * ((x - grid[j]) / h)^2)
+        end
+        density[i] /= normalisation
+    end
+    return density
+end
+
+"""
+    _histogram_data(chains, name, params; n_bins=nothing)
+
+Histogram of the central 99% of draws, in the science tables' units, with
+Freedman–Diaconis bins (at most 200 unless `n_bins` is specified). The KDE uses
+all draws, a Gaussian kernel of half the bin width, and is scaled by the retained fraction to match the bars' conditional
+density. Plot quantiles are not support boundaries. On a log axis both densities
+are per unit log10(x). Statistics retain the full sample. A constant central
+range (including a constant chain) has no density.
+"""
+function _histogram_data(chains, name, params; n_bins::Union{Nothing,Int}=nothing)
+    n_bins === nothing || n_bins > 0 || throw(ArgumentError("n_bins must be positive"))
+    samp = _draws(chains, Symbol(name))
+    last(sci_param_unit(name, params)) && (samp = rad2deg.(samp))
+    isempty(samp) && return nothing
+    lo, q16, med, q84, hi = quantile!(copy(samp), [0.005, 0.16, 0.5, 0.84, 0.995])
+    lo < hi || return nothing
+    samples = filter(x -> lo <= x <= hi, samp)
+    (isempty(samples) || minimum(samples) == maximum(samples)) && return nothing
+    n_clipped = length(samp) - length(samples)
+    clipped_text = "n clipped: $n_clipped ($(round(100n_clipped / length(samp); digits=1))%)"
+
+    logx = lo > 0 && hi / lo > 100
+    values = logx ? log10.(samples) : samples
+    lo_u, hi_u = logx ? (log10(lo), log10(hi)) : (lo, hi)
+    if n_bins === nothing
+        q25, q75 = quantile(values, [0.25, 0.75])
+        width = 2 * (q75 - q25) / cbrt(length(values))
+        # Nonconstant discrete draws can have zero IQR; keep the fallback bounded.
+        target = width > 0 ? (hi_u - lo_u) / width : sqrt(length(values))
+        n_bins = ceil(Int, clamp(target, 1, 200))
+    end
+    edges_u = range(lo_u, hi_u; length=n_bins + 1)
+    counts = zeros(Int, n_bins)
+    # Include the upper endpoint in the last bin, also when a quantile lands
+    # exactly on a draw. Clipping has already excluded everything out of range.
+    for x in values
+        counts[clamp(searchsortedlast(edges_u, x), 1, n_bins)] += 1
+    end
+    density = counts ./ (length(samples) .* diff(edges_u))
+
+    # Nonpositive draws lie outside the log coordinate's domain. They cannot
+    # contribute to a log-density; the count scaling below preserves their mass.
+    all_values = logx ? log10.(filter(>(0), samp)) : samp
+    # One bandwidth, half the bin width: the curve carries the bars'
+    # resolution. A per-sample rule (Silverman) is far narrower than the
+    # capped bins at millions of draws: a spike above the tallest bar, a jagged
+    # sparse tail, and a jump at a clip edge cutting through a narrow cluster.
+    bandwidth = step(edges_u) / 2
+    kde_u = collect(range(first(edges_u), last(edges_u); length=1025))
+    kde_y = _histogram_kde(all_values, kde_u; bandwidth)
+    # Match the bars' N_in_range normalisation without renormalising the curve
+    # over the window, which would depend on kernel leakage at the clip edges.
+    kde_y .*= length(all_values) / length(samples)
+    edges = logx ? 10.0 .^ edges_u : collect(edges_u)
+    kde_x = logx ? 10.0 .^ kde_u : kde_u
+    edges[1], edges[end] = lo, hi
+    kde_x[1], kde_x[end] = lo, hi
+    return (; samples, limits=(lo, hi), logx, edges, counts, density,
+              kde_x, kde_y, n_clipped, clipped_text, median=med, q16, q84)
+end
 
 """
     plot_trace(chains, params;
@@ -84,17 +177,24 @@ end
 """
     plot_histograms(chains, params;
                      output=nothing, fmt=:png, figsize=FIG_HIST,
-                     n_bins=30)
+                     n_bins=nothing)
 
-Parameter posterior histograms with Gaussian fit and statistics.
-One figure per parameter.
+Parameter posterior histograms with a KDE and statistics. The x range is the
+0.5–99.5% quantile interval, with the number of excluded draws annotated.
+Positive ranges spanning more than two decades use log bins and densities per
+unit log10(x). Bin widths follow Freedman–Diaconis in the axis coordinates, with
+at most 200 bins by default; `n_bins` overrides the automatic count. The KDE uses
+the full sample, scaled to the bars' retained-sample density, without treating
+the clip edges as support boundaries. Angles use the science tables' degree conversion and unit labels.
+Returns one figure per parameter (empty during batch rendering).
 """
 function plot_histograms(chains, params;
                           output::Union{Nothing, String}=nothing,
                           fmt::Symbol=:png,
                           save_pdf::Bool=false,
                           figsize=FIG_HIST,
-                          n_bins::Int=30)
+                          n_bins::Union{Nothing,Int}=nothing)
+    figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         chain_names = Set(names(chains, :parameters))
 
@@ -102,52 +202,47 @@ function plot_histograms(chains, params;
             sym = Symbol(name)
             sym in chain_names || continue
 
-            samp = _draws(chains, sym)
-            # Skip degenerate (all-equal) columns — Makie's hist! can't
-            # normalize a single-bin histogram and crashes downstream
-            # with "reducing over an empty collection". Common on
-            # nested-sampling chains where some params land at a prior
-            # bound and the top-N-by-weight fallback gives a constant.
-            samp_lo, samp_hi = extrema(samp)
-            if samp_hi - samp_lo < 1e-12
-                @info "plot_histograms: skipping '$name' — chain has " *
-                      "no variance (constant at $(round(samp_lo; digits=6)))"
+            d = _histogram_data(chains, name, params; n_bins)
+            if d === nothing
+                @info "plot_histograms: skipping '$name' — central draws have no variance"
                 continue
             end
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Density")
-
-            hist!(ax, samp; bins=n_bins, normalization=:pdf,
-                   color=(NEREUS_COLORS.hist_face, HIST_ALPHA),
-                   strokewidth=0.5, strokecolor=:black)
-
-            # Gaussian fit overlay
-            d = fit(Normal, samp)
-            x_fit = range(minimum(samp), maximum(samp); length=200)
-            y_fit = [pdf(d, x) for x in x_fit]
-            lines!(ax, collect(x_fit), y_fit;
-                    color=NEREUS_COLORS.post, linewidth=3)
+            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params),
+                      ylabel=d.logx ? "Density (per log₁₀ unit)" : "Density",
+                      xscale=d.logx ? log10 : identity)
+            if d.logx
+                ax.xticks = _log_ticks
+                ax.xminorticks = _LogMinorTicks()
+            end
+            widths = diff(d.edges)
+            centres = d.edges[1:end-1] .+ widths ./ 2
+            colors = cool_pastel(2)
+            barplot!(ax, centres, d.density; width=widths, gap=0,
+                     color=(first(colors), HIST_ALPHA),
+                     strokewidth=0.5, strokecolor=:black)
+            lines!(ax, d.kde_x, d.kde_y; color=last(colors), linewidth=3)
+            xlims!(ax, d.limits...)
 
             # Stats text box
-            # One scratch copy for the three order statistics, not one each.
-            buf = copy(samp)
-            med = median!(buf)
-            q16, q84 = quantile!(buf, [0.16, 0.84])
-            buf = nothing
-            stats_text = "median = $(round(med; digits=4))\n" *
-                         "+$(round(q84 - med; digits=4))\n" *
-                         "-$(round(med - q16; digits=4))"
+            stats_text = "median = $(round(d.median; digits=4))\n" *
+                         "+$(round(d.q84 - d.median; digits=4))\n" *
+                         "-$(round(d.median - d.q16; digits=4))"
             text!(ax, 0.95, 0.95; text=stats_text,
                    align=(:right, :top), space=:relative,
                    fontsize=16)
+            text!(ax, 0.02, 0.97; text=d.clipped_text,
+                  align=(:left, :top), space=:relative, fontsize=12)
 
             if output !== nothing
                 mkpath(joinpath(output, "histograms"))
                 _save_plot(joinpath(output, "histograms", "$name.$fmt"), fig;
                             save_pdf=save_pdf)
             end
+            _keep_fig!(figs, name, fig)
         end
     end
+    return figs
 end
 
 
