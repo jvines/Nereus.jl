@@ -319,14 +319,14 @@ function _pt_hmc_core(parts, dim::Int,
                 copy(saved.sweep_rng::MersenneTwister)
     cold_ys = saved === nothing || !record_cold ? Vector{Vector{Float64}}() :
               copy(saved.cold_ys::Vector{Vector{Float64}})
-    evidence_acc = saved === nothing ? EvidenceAccumulator(n_temps) :
+    evidence_acc = saved === nothing ? EvidenceAccumulator(n_temps; keep_blocks = false) :
                    deepcopy(saved.evidence::EvidenceAccumulator)
     # The same sums in blocks of sweeps, for the half-run settling check
-    # (`_evidence_halves`, `TEMPERED_SETTLE_TOL`): 64 blocks over the run. A
-    # checkpoint written before they were kept resumes with its accumulator as
-    # the first block.
-    ev_blocks = DiskEvidenceBlocks(1; len = max(1, n_sweeps ÷ 64),
-                                    checkpoint = history_checkpoint)
+    # (`_evidence_halves`, `TEMPERED_SETTLE_TOL`). One record per sweep keeps
+    # chronological batches and halves identical when a checkpoint is extended
+    # to a different horizon. Only the active sweep lives in RAM.
+    # A checkpoint predating the records resumes with its accumulator first.
+    ev_blocks = DiskEvidenceBlocks(1; len = 1, checkpoint = history_checkpoint)
     saved === nothing || _evidence_blocks_restore!(ev_blocks, saved, evidence_acc, 0)
     logL_buf = Vector{Float64}(undef, n_temps)
     # running mean/var of per-temp ⟨logL⟩ (walker-averaged) for ladder adaptation
@@ -401,7 +401,7 @@ function _pt_hmc_core(parts, dim::Int,
 
     meanL = sumL ./ max(nL, 1)
     varL = max.(sumL2 ./ max(nL, 1) .- meanL .^ 2, 0.0)
-    report = _with_halves(evidence_report(evidence_acc, βs),
+    report = _with_halves(evidence_report(_evidence_with_batches(evidence_acc, ev_blocks), βs),
                           _evidence_halves(ev_blocks, 0, βs; est = :ss_plus))
     return (cold_ys = cold_ys, report = report, meanlogL = meanL, varlogL = varL,
             swap_acc = swap_acc ./ max(1, nL * W))

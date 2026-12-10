@@ -278,6 +278,7 @@ end
 function _be_td_resume(src, n_steps; kw...)
     path = joinpath(mktempdir(), "td_state.jls")
     cp(src, path)
+    cp(src * ".moves.csv", path * ".moves.csv")
     reset_transdim_caches!()
     tg = _be_target()
     return sample_transdim_pt_emcee(tg, tg.data; _BE_TD_KW..., n_steps, checkpoint = path,

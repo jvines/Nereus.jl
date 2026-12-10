@@ -545,7 +545,8 @@ end
     end
     open(io -> serialize(io, merge(ck, (state = merge(st, (state = S, logπ = LP, logL = LL,
                                                            td_states = TDS)),))), src, "w")
-    go(; o...) = (p = joinpath(mktempdir(), "s.jls"); cp(src, p); reset_transdim_caches!();
+    go(; o...) = (p = joinpath(mktempdir(), "s.jls"); cp(src, p);
+                  cp(src * ".moves.csv", p * ".moves.csv"); reset_transdim_caches!();
                   tg = _bt_target();
                   sample_transdim_pt_emcee(tg, tg.data; kw..., n_steps = 1200,
                                            checkpoint = p, resume = true, o...))
@@ -562,6 +563,7 @@ end
     # Resumed mid-run, the same.
     p = joinpath(mktempdir(), "s.jls")
     cp(src, p)
+    cp(src * ".moves.csv", p * ".moves.csv")
     reset_transdim_caches!()
     tg = _bt_target()
     sample_transdim_pt_emcee(tg, tg.data; kw..., n_steps = 600, checkpoint = p,

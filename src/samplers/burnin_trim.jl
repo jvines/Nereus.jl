@@ -277,12 +277,18 @@ _evidence_cuts(eb::EvidenceBlocks, b_end::Integer, thin::Integer) =
 
 # The evidence of the blocks from the one starting at step `from` on.
 function _evidence_from(eb::EvidenceBlocks, from::Integer, n_chains::Integer)
+    return _evidence_from_records(zip(eb.start, eb.acc), from, n_chains)
+end
+
+# Both the legacy in-memory history and the disk iterator use this arithmetic.
+# Disk records reuse a scratch accumulator: copy a batch before retaining it.
+function _evidence_from_records(records, from::Integer, n_chains::Integer)
     out = EvidenceAccumulator(n_chains)
     # Rebin once at a common target size. Repeated count-based compaction
     # during append would leave very large old batches and tiny recent ones.
-    target = max(32,cld(sum(a.n_updates for (s,a) in zip(eb.start,eb.acc) if s>=from;init=0),128))
+    target = max(32,cld(sum(a.n_updates for (s,a) in records if s>=from;init=0),128))
     out.block_size = target
-    for (s,a) in zip(eb.start,eb.acc)
+    for (s,a) in records
         s >= from || continue
         _merge_evidence!(out,a)
         for b in (isempty(a.blocks) ? (a,) : a.blocks)
@@ -304,19 +310,40 @@ end
 # compared (`_tempered_settled`), never combined.
 function _evidence_halves(eb::EvidenceBlocks, from::Integer, βs::AbstractVector;
                           est::Symbol = :hybrid)
+    return _evidence_halves_records(zip(eb.start, eb.acc), from, βs; est)
+end
+
+function _evidence_halves_records(records, from::Integer, betas::AbstractVector;
+                                  est::Symbol = :hybrid)
     est in (:hybrid, :ss_plus, :ti_plus) ||
         throw(ArgumentError("est must be :hybrid, :ss_plus or :ti_plus; got :$est"))
-    idx = [i for i in eachindex(eb.start) if eb.start[i] >= from]
-    length(idx) >= 4 || return (NaN, NaN)
-    h = length(idx) ÷ 2
-    function val(ii)
-        acc = _evidence_from(EvidenceBlocks(eb.len, eb.start[ii], eb.acc[ii]),
-                             from, length(βs))
-        est === :hybrid && return hybrid_evidence(acc, βs)[1]
-        est === :ss_plus && return ss_plus(acc, βs)[1]
-        return ti_plus(acc, βs)[1]
+    selected = (p for p in records if p[1] >= from)
+    n = count(_ -> true, selected)
+    n >= 4 || return (NaN, NaN)
+    function val(half)
+        acc = _evidence_from_records(half, from, length(betas))
+        est === :hybrid && return hybrid_evidence(acc, betas)[1]
+        est === :ss_plus && return ss_plus(acc, betas)[1]
+        return ti_plus(acc, betas)[1]
     end
-    return (val(idx[1:h]), val(idx[(h + 1):end]))
+    return (val(Iterators.take(selected, n ÷ 2)), val(Iterators.drop(selected, n ÷ 2)))
+end
+
+# Keep the sampler's original summation order for an untrimmed report. Only
+# attach batches while calculating evidence; sampler/checkpoint RAM stays flat.
+function _evidence_with_batches(acc::EvidenceAccumulator, eb)
+    out = deepcopy(acc)
+    history = _evidence_from(eb, 0, length(acc.n))
+    out.blocks = history.blocks
+    out.block_size = history.block_size
+    if history.head_n < 0
+        # A merged checkpoint may have complete aggregate moments but v1 disk
+        # batches without them. Do not quote errors from only the new suffix.
+        out.head_n = -1
+        out.head_lse = NaN
+        fill!(out.ss_lse, NaN)
+    end
+    return out
 end
 
 # ------------------------------------------------------------------

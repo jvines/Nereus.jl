@@ -2172,7 +2172,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             discrete_cold; planets=td.planets && max_k>0,noise=do_noise)
     end
 
-    evidence_acc = EvidenceAccumulator(length(βs))
+    evidence_acc = EvidenceAccumulator(length(βs); keep_blocks = false)
     # The same sums in blocks of recorded steps, for the evidence of the steps a
     # burn-in trim keeps (`trim_burnin`, src/samplers/burnin_trim.jl).
     ev_blocks = DiskEvidenceBlocks(thin; checkpoint = ck_path)
@@ -3931,7 +3931,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         flat_shift, findall(is_held); trim = trim_burnin,
         cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin), n_burnin_used, thin,
         extend = ext_on, circ, names = layout.unfrozen_names, show_progress)
-    ev_acc = evidence_acc
+    ev_acc = _evidence_with_batches(evidence_acc, ev_blocks)
     r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
         keep_idx -= r0

@@ -467,10 +467,12 @@ end
             seed           = 1,
             show_progress  = false)
         @test res isa WhiteningPTResult
-        # Its log Z is the tempered one, quoted only from a ladder that reaches
-        # β = 0 with every pair swapping (`_tempered_quotable`); the default
-        # ladder, (1/√5)^i, stops short of it.
-        @test isnan(res.log_evidence)
+        # The positive endpoint is completed by the shared SS head. The
+        # headline remains the tempered hybrid estimate on this valid ladder.
+        @test minimum(res.betas) > 0
+        @test res.evidence.head.beta_min == minimum(res.betas)
+        @test isfinite(res.log_evidence)
+        @test res.log_evidence == res.evidence.hybrid[1]
         @test isfinite(res.evidence.ti_plus[1])
         @test length(res.acceptance_within) == 4
         @test length(res.acceptance_swap)   == 3

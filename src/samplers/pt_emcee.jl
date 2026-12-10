@@ -2274,7 +2274,7 @@ in place.
     # reddemcee TI+/SS+/H+ accumulators (one per pair of adjacent
     # temperatures; cf evidence.jl). We feed the FULL ensemble of
     # walkers at each (β_k, β_{k+1}) pair every post-burnin step.
-    evidence_acc = EvidenceAccumulator(length(βs))
+    evidence_acc = EvidenceAccumulator(length(βs); keep_blocks = false)
     # Threshold round for evidence accumulation matches reddemcee:
     # start streaming once burn-in is past so the leading transient
     # doesn't bias <logL>_β.
@@ -3109,7 +3109,7 @@ in place.
         trim = trim_burnin, cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin),
         n_burnin_used, thin, extend = ext_on, circ, names = layout.unfrozen_names,
         show_progress)
-    ev_acc = evidence_acc
+    ev_acc = _evidence_with_batches(evidence_acc, ev_blocks)
     r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
         keep_idx -= r0

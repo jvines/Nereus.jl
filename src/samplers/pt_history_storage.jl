@@ -12,9 +12,18 @@ function _pt_history_file(checkpoint, path)
     if checkpoint === nothing
         return mktemp()
     end
+    # Named after the checkpoint, so the companions are recognisable beside it
+    # and never mistaken for leftover temporary files. A counter, not an RNG:
+    # naming must not consume random numbers.
     dir = dirname(abspath(checkpoint))
     mkpath(dir)
-    return mktemp(dir; cleanup = false)
+    stem = joinpath(dir, basename(checkpoint) * ".history-")
+    i = 1
+    while ispath(stem * string(i))
+        i += 1
+    end
+    dest = stem * string(i)
+    return dest, open(dest, "w+")
 end
 
 function _pt_history_open(path, bytes)
@@ -55,7 +64,7 @@ end
 # entire set can be moved to another directory or mounted at another path.
 function _pt_relocate_history(x::NamedTuple, dir)
     storage = get(x, :storage, nothing)
-    if storage in (:ptmem_matrix_v1, :ptmem_evidence_v1)
+    if storage in (:ptmem_matrix_v1, :ptmem_evidence_v1, :ptmem_evidence_v2)
         relocated = joinpath(dir, basename(x.path))
         # A main-file-only copy can still borrow the original immutable prefix.
         # Restoring copies it into fresh files next to the new checkpoint.
@@ -180,22 +189,54 @@ end
 function DiskEvidenceBlocks(thin::Integer; len = thin * cld(50, thin),
                              checkpoint = nothing, path = nothing)
     p, io = _pt_history_file(checkpoint, path)
-    eb = DiskEvidenceBlocks(len, p, io, 0, 0, 0, EvidenceAccumulator(0))
+    eb = DiskEvidenceBlocks(len, p, io, 0, 0, 0, EvidenceAccumulator(0; keep_blocks = false))
     return eb
 end
 
 # Native fixed-width records, used only on the checkpoint's Julia platform.
-_evidence_record_bytes(n) = sizeof(Int) * (1 + 2n) + sizeof(Float64) * (4n - 2) + 1
+# v2 adds ordinary SS, centered head moments, reverse weights and update counts.
+# Chronological batches are rebuilt from these records, never retained twice.
+_evidence_record_bytes(n, version = 2) = version == 1 ?
+    sizeof(Int) * (1 + 2n) + sizeof(Float64) * (4n - 2) + 1 :
+    sizeof(Int) * (3 + 2n) + sizeof(Float64) * (5n + 3) + 1
 
 function _write_evidence_record!(eb::DiskEvidenceBlocks)
     seek(eb.io, eb.n_completed * _evidence_record_bytes(eb.n_chains))
     write(eb.io, eb.start)
     a = eb.acc
-    for f in (:n, :sum_logL, :sum_logL2, :ss_lse_fwd, :ss_lse_bwd, :n_nonfinite)
+    for f in (:n, :sum_logL, :sum_logL2, :ss_lse_fwd, :ss_lse_bwd, :n_nonfinite,
+              :ss_lse, :head_origin, :head_sums, :head_n, :head_lse, :n_updates)
         write(eb.io, getfield(a, f))
     end
     write(eb.io, UInt8(a.started))
     eb.n_completed += 1
+end
+
+function _read_evidence_record!(io::IO, a::EvidenceAccumulator; version = 2)
+    start = read(io, Int)
+    for f in (:n, :sum_logL, :sum_logL2, :ss_lse_fwd, :ss_lse_bwd, :n_nonfinite)
+        read!(io, getfield(a, f))
+    end
+    if version == 2
+        read!(io, a.ss_lse)
+        a.head_origin = read(io, Float64)
+        read!(io, a.head_sums)
+        a.head_n = read(io, Int)
+        a.head_lse = read(io, Float64)
+        a.n_updates = read(io, Int)
+    end
+    a.started = read(io, UInt8) != 0
+    if version == 1
+        # Match the legacy EvidenceAccumulator checkpoint deserializer. The
+        # missing moments/SS expectations cannot be recovered from log-L sums.
+        fill!(a.ss_lse, a.started ? NaN : -Inf)
+        a.head_origin = NaN
+        fill!(a.head_sums, 0.0)
+        a.head_n = a.started ? -1 : 0
+        a.head_lse = a.started ? NaN : -Inf
+        a.n_updates = maximum(a.n; init = 0)
+    end
+    return start
 end
 
 function _evidence_block!(eb::DiskEvidenceBlocks, step::Integer, b_end::Integer,
@@ -204,7 +245,7 @@ function _evidence_block!(eb::DiskEvidenceBlocks, step::Integer, b_end::Integer,
         eb.start == 0 || _write_evidence_record!(eb)
         eb.n_chains = n_chains
         eb.start = step
-        eb.acc = EvidenceAccumulator(n_chains)
+        eb.acc = EvidenceAccumulator(n_chains; keep_blocks = false)
     end
     return eb.acc
 end
@@ -214,7 +255,8 @@ struct _DiskEvidenceRecords
 end
 Base.IteratorSize(::Type{_DiskEvidenceRecords}) = Base.SizeUnknown()
 
-function Base.iterate(it::_DiskEvidenceRecords, state = (1, EvidenceAccumulator(it.blocks.n_chains)))
+function Base.iterate(it::_DiskEvidenceRecords,
+                      state = (1, EvidenceAccumulator(it.blocks.n_chains; keep_blocks = false)))
     i, scratch = state
     eb = it.blocks
     i > eb.n_completed + (eb.start > 0) && return nothing
@@ -222,70 +264,52 @@ function Base.iterate(it::_DiskEvidenceRecords, state = (1, EvidenceAccumulator(
         return ((eb.start, eb.acc), (i + 1, scratch))
     end
     seek(eb.io, (i - 1) * _evidence_record_bytes(eb.n_chains))
-    start = read(eb.io, Int)
-    for f in (:n, :sum_logL, :sum_logL2, :ss_lse_fwd, :ss_lse_bwd, :n_nonfinite)
-        read!(eb.io, getfield(scratch, f))
-    end
-    scratch.started = read(eb.io, UInt8) != 0
+    start = _read_evidence_record!(eb.io, scratch)
     return ((start, scratch), (i + 1, scratch))
-end
-
-function _merge_evidence!(out::EvidenceAccumulator, a::EvidenceAccumulator)
-    out.n .+= a.n
-    out.sum_logL .+= a.sum_logL
-    out.sum_logL2 .+= a.sum_logL2
-    out.n_nonfinite .+= a.n_nonfinite
-    out.ss_lse_fwd .= _logaddexp.(out.ss_lse_fwd, a.ss_lse_fwd)
-    out.ss_lse_bwd .= _logaddexp.(out.ss_lse_bwd, a.ss_lse_bwd)
-    out.started |= a.started
-    return out
 end
 
 _evidence_cuts(eb::DiskEvidenceBlocks, b_end::Integer, thin::Integer) =
     ((s - b_end - 1) ÷ thin for (s, _) in _DiskEvidenceRecords(eb)
      if (s - b_end - 1) % thin == 0)
 
-function _evidence_from(eb::DiskEvidenceBlocks, from::Integer, n_chains::Integer)
-    out = EvidenceAccumulator(n_chains)
-    for (s, a) in _DiskEvidenceRecords(eb)
-        s >= from && _merge_evidence!(out, a)
-    end
-    return out
-end
+_evidence_from(eb::DiskEvidenceBlocks, from::Integer, n_chains::Integer) =
+    _evidence_from_records(_DiskEvidenceRecords(eb), from, n_chains)
 
-function _evidence_halves(eb::DiskEvidenceBlocks, from::Integer, betas::AbstractVector;
-                          est::Symbol = :hybrid)
-    est in (:hybrid, :ss_plus, :ti_plus) ||
-        throw(ArgumentError("est must be :hybrid, :ss_plus or :ti_plus; got :$est"))
-    n = count(p -> p[1] >= from, _DiskEvidenceRecords(eb))
-    n >= 4 || return (NaN, NaN)
-    a, b = EvidenceAccumulator(length(betas)), EvidenceAccumulator(length(betas))
-    i = 0
-    for (s, block) in _DiskEvidenceRecords(eb)
-        s >= from || continue
-        i += 1
-        _merge_evidence!(i <= n ÷ 2 ? a : b, block)
-    end
-    val(acc) = est === :hybrid ? hybrid_evidence(acc, betas)[1] :
-               est === :ss_plus ? ss_plus(acc, betas)[1] : ti_plus(acc, betas)[1]
-    return (val(a), val(b))
-end
+_evidence_halves(eb::DiskEvidenceBlocks, from::Integer, betas::AbstractVector;
+                 est::Symbol = :hybrid) =
+    _evidence_halves_records(_DiskEvidenceRecords(eb), from, betas; est)
 
 function _evidence_blocks_checkpoint(eb::DiskEvidenceBlocks)
     flush(eb.io)
-    return (; storage = :ptmem_evidence_v1, path = eb.path, len = eb.len,
+    return (; storage = :ptmem_evidence_v2, path = eb.path, len = eb.len,
               n_chains = eb.n_chains, n_completed = eb.n_completed,
               start = eb.start, acc = eb.acc)
 end
 
 function _evidence_blocks_restore!(eb::DiskEvidenceBlocks, ck, evidence_acc, b_end::Integer)
     c = get(ck, :evidence_blocks, nothing)
-    if c isa NamedTuple && get(c, :storage, nothing) === :ptmem_evidence_v1
-        _copy_history_prefix!(eb.io, c.path, c.n_completed * _evidence_record_bytes(c.n_chains))
-        eb.n_chains = c.n_chains; eb.n_completed = c.n_completed
+    if c isa NamedTuple && get(c, :storage, nothing) in (:ptmem_evidence_v1, :ptmem_evidence_v2)
+        eb.n_chains = c.n_chains
+        if c.storage === :ptmem_evidence_v2
+            _copy_history_prefix!(eb.io, c.path, c.n_completed * _evidence_record_bytes(c.n_chains))
+            eb.n_completed = c.n_completed
+        else
+            # Convert the immutable v1 prefix one record at a time; all future
+            # appends use v2, including after another checkpoint/resume.
+            src = _pt_history_open(c.path, c.n_completed * _evidence_record_bytes(c.n_chains, 1))
+            try
+                eb.acc = EvidenceAccumulator(c.n_chains; keep_blocks = false)
+                for _ in 1:c.n_completed
+                    eb.start = _read_evidence_record!(src, eb.acc; version = 1)
+                    _write_evidence_record!(eb)
+                end
+            finally
+                close(src)
+            end
+        end
         eb.start = c.start; eb.acc = deepcopy(c.acc)
-        # As in the legacy restore, keep the caller's block length. In HMC it
-        # depends on the newly requested sweep count when extending a run.
+        # Keep the caller's block length when migrating older histories.
+        # New HMC histories always record one sweep per block.
     elseif c isa EvidenceBlocks
         for (s, a) in zip(c.start, c.acc)
             eb.start == 0 || _write_evidence_record!(eb)
@@ -297,6 +321,11 @@ function _evidence_blocks_restore!(eb::DiskEvidenceBlocks, ck, evidence_acc, b_e
         eb.n_chains = length(evidence_acc.n)
         eb.start = b_end + 1; eb.acc = deepcopy(evidence_acc)
     end
+    # Completed summaries already live in the single chronological store.
+    eb.acc.blocks = EvidenceAccumulator[]
+    eb.acc.keep_blocks = false
+    evidence_acc.blocks = EvidenceAccumulator[]
+    evidence_acc.keep_blocks = false
     return eb
 end
 

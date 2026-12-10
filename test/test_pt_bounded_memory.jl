@@ -1,7 +1,195 @@
 using Test, Nereus, Serialization
 include("fixtures/ptmem_fixture.jl")
 
-@testset "49adbe7 cold/lp/evidence/ladder bit patterns" begin
+# Accumulators contain mutable batch summaries, so compare their contents too.
+function ptmem_acc_equal(a, b)
+    all(f -> f === :blocks ?
+        length(a.blocks) == length(b.blocks) && all(ptmem_acc_equal(x, y) for (x, y) in zip(a.blocks, b.blocks)) :
+        isequal(getfield(a, f), getfield(b, f)), fieldnames(typeof(a)))
+end
+
+@testset "transdim checkpoint masks exclude uninitialized dimensions" begin
+    encoded(x) = (io = IOBuffer(); serialize(io, x); take!(io))
+    for (np, nn) in ((1, 0), (97, 5))
+        a = TransDimState(max_planets = np, n_noise = nn)
+        b = deepcopy(a)
+        for mask in (a.planet_active, a.noise_active, a.as_active)
+            mask.dims = (0,)
+        end
+        for mask in (b.planet_active, b.noise_active, b.as_active)
+            mask.dims = (typemax(Int),)
+        end
+        @test encoded(a) == encoded(b)
+        saved = deserialize(IOBuffer(encoded((a, a, a.planet_active))))
+        @test saved[1] === saved[2]
+        @test saved[1].planet_active === saved[3]
+        @test saved[1].n_planets_active == a.n_planets_active
+        @test saved[1].planet_active == a.planet_active
+        @test saved[1].noise_active == a.noise_active
+        @test saved[1].as_active == a.as_active
+        @test all(mask -> mask.dims == (0,), (a.planet_active, a.noise_active, a.as_active))
+        # The generic struct stream is the legacy checkpoint representation.
+        io = IOBuffer(); s = Serialization.Serializer(io)
+        Serialization.writeheader(s); Serialization.serialize_any(s, b)
+        old = deserialize(IOBuffer(take!(io)))
+        @test old.planet_active == b.planet_active && old.noise_active == b.noise_active
+        @test old.as_active == b.as_active
+    end
+end
+
+@testset "disk evidence retains SS head statistics and chronological windows" begin
+    for betas in ([1.0, 0.1, 1e-4], [1e-4, 0.1, 1.0])
+        disk = Nereus.DiskEvidenceBlocks(1; len = 10)
+        memory = Nereus.EvidenceBlocks(10, Int[], Nereus.EvidenceAccumulator[])
+        saved = nothing
+        for step in 1:1600
+            for eb in (disk, memory)
+                a = Nereus._evidence_block!(eb, step, 0, 3)
+                for w in 1:3
+                    x = sin((step + w) / 30)
+                    ll = [-3.0 + 0.1x, -2.0 + 0.1x, -5.0 + x]
+                    step % 37 == 0 && w == 1 && (ll[2] = -Inf)
+                    Nereus.update_evidence!(a, ll, betas)
+                end
+            end
+            if step == 797  # immutable completed prefix plus a partial active block
+                io = IOBuffer()
+                serialize(io, (; evidence_blocks = Nereus._evidence_blocks_checkpoint(disk)))
+                seekstart(io); saved = deserialize(io)
+            end
+        end
+        @test collect(Nereus._evidence_cuts(disk, 0, 1)) == Nereus._evidence_cuts(memory, 0, 1)
+        for from in (1, 11, 401, 791, 1591, 1601)
+            a = Nereus._evidence_from(disk, from, 3)
+            b = Nereus._evidence_from(memory, from, 3)
+            @test ptmem_acc_equal(a, b)
+            @test length(a.blocks) <= 128
+            @test isequal(Nereus.evidence_report(a, betas), Nereus.evidence_report(b, betas))
+            for est in (:hybrid, :ss_plus, :ti_plus)
+                @test isequal(Nereus._evidence_halves(disk, from, betas; est),
+                              Nereus._evidence_halves(memory, from, betas; est))
+            end
+        end
+        resumed = Nereus.DiskEvidenceBlocks(1; len = 10)
+        Nereus._evidence_blocks_restore!(resumed, saved, Nereus.EvidenceAccumulator(3), 0)
+        for step in 798:1600
+            a = Nereus._evidence_block!(resumed, step, 0, 3)
+            for w in 1:3
+                x = sin((step + w) / 30)
+                ll = [-3.0 + 0.1x, -2.0 + 0.1x, -5.0 + x]
+                step % 37 == 0 && w == 1 && (ll[2] = -Inf)
+                Nereus.update_evidence!(a, ll, betas)
+            end
+        end
+        @test ptmem_acc_equal(Nereus._evidence_from(resumed, 1, 3), Nereus._evidence_from(disk, 1, 3))
+    end
+end
+
+@testset "v1 disk evidence migrates without inventing head statistics" begin
+    mktempdir() do dir
+        betas = [1.0, 0.1, 1e-4]
+        old = Nereus.EvidenceBlocks(10, Int[], Nereus.EvidenceAccumulator[])
+        for step in 1:60
+            a = Nereus._evidence_block!(old, step, 0, 3)
+            Nereus.update_evidence!(a, [-3.0, -2.0, -5.0 + sin(step / 20)], betas)
+        end
+        path = joinpath(dir, "v1.history")
+        open(path, "w") do io
+            for (start, a) in zip(old.start[1:end-1], old.acc[1:end-1])
+                write(io, start)
+                for f in (:n, :sum_logL, :sum_logL2, :ss_lse_fwd, :ss_lse_bwd, :n_nonfinite)
+                    write(io, getfield(a, f))
+                end
+                write(io, UInt8(a.started))
+            end
+        end
+        @test filesize(path) == 5 * Nereus._evidence_record_bytes(3, 1)
+        # The old active block was a seven-field accumulator too.
+        active = deepcopy(old.acc[end])
+        active.ss_lse .= NaN; active.head_origin = NaN; active.head_sums .= 0.0
+        active.head_n = -1; active.head_lse = NaN
+        descriptor = (; storage = :ptmem_evidence_v1, path, len = 10,
+                        n_chains = 3, n_completed = 5, start = 51, acc = active)
+        disk = Nereus.DiskEvidenceBlocks(1; len = 10)
+        Nereus._evidence_blocks_restore!(disk, (; evidence_blocks = descriptor), active, 0)
+        @test disk.n_completed == 5
+        for (_, a) in Nereus._DiskEvidenceRecords(disk)
+            @test a.head_n == -1 && isnan(a.head_lse) && all(isnan, a.ss_lse)
+            @test a.n_updates == 10
+            @test isempty(a.blocks) && !a.keep_blocks
+        end
+        for step in 61:160
+            a = Nereus._evidence_block!(disk, step, 0, 3)
+            Nereus.update_evidence!(a, [-3.0, -2.0, -5.0 + sin(step / 20)], betas)
+        end
+        for from in (1, 11, 51)
+            a = Nereus._evidence_from(disk, from, 3)
+            r = Nereus.evidence_report(a, betas)
+            @test a.head_n == -1
+            @test isinf(r.head.se) && occursin("legacy checkpoint", r.head.why)
+            @test isnan(r.ss[1]) && isinf(r.ss[2])
+            @test isfinite(r.ss_plus[1]) && isinf(r.ss_plus[2])
+            @test isfinite(r.hybrid[1]) && isinf(r.hybrid[2])
+        end
+        # A window wholly after the legacy prefix has complete new statistics.
+        fresh = Nereus._evidence_from(disk, 61, 3)
+        @test fresh.head_n == 100
+        @test isfinite(Nereus.evidence_report(fresh, betas).ss[2])
+        saved = Nereus._evidence_blocks_checkpoint(disk)
+        @test saved.storage === :ptmem_evidence_v2
+        restored = Nereus.DiskEvidenceBlocks(1; len = 10)
+        Nereus._evidence_blocks_restore!(restored, (; evidence_blocks = saved), active, 0)
+        @test ptmem_acc_equal(Nereus._evidence_from(restored, 1, 3), Nereus._evidence_from(disk, 1, 3))
+        @test ptmem_acc_equal(Nereus._evidence_from(restored, 61, 3), fresh)
+        # A checkpoint from the broken merged tree can have complete aggregate
+        # moments alongside a v1 disk prefix with no chronological head stats.
+        aggregate = Nereus.EvidenceAccumulator(3; keep_blocks = false)
+        for step in 1:60
+            Nereus.update_evidence!(aggregate, [-3.0, -2.0, -5.0 + sin(step / 20)], betas)
+        end
+        mixed = Nereus.DiskEvidenceBlocks(1; len = 10)
+        mixed_descriptor = merge(descriptor, (; acc = old.acc[end]))
+        Nereus._evidence_blocks_restore!(mixed, (; evidence_blocks = mixed_descriptor), aggregate, 0)
+        for step in 61:160
+            ll = [-3.0, -2.0, -5.0 + sin(step / 20)]
+            Nereus.update_evidence!(aggregate, ll, betas)
+            Nereus.update_evidence!(Nereus._evidence_block!(mixed, step, 0, 3), ll, betas)
+        end
+        report = Nereus.evidence_report(Nereus._evidence_with_batches(aggregate, mixed), betas)
+        @test isinf(report.head.se) && occursin("legacy checkpoint", report.head.why)
+        @test isnan(report.ss[1]) && isinf(report.ss[2])
+        @test isinf(report.ss_plus[2]) && isinf(report.hybrid[2])
+        # Both descriptor versions relocate beside a moved checkpoint.
+        for desc in (descriptor, saved)
+            relocated = joinpath(dir, "moved", basename(desc.path))
+            mkpath(dirname(relocated)); cp(desc.path, relocated; force = true)
+            @test Nereus._pt_relocate_history(desc, dirname(relocated)).path == relocated
+        end
+    end
+end
+
+@testset "HMC evidence chronology survives a change in requested horizon" begin
+    parts(y) = (-sum(abs2, y) / 2, -sum(abs2, y .- 1) / 2)
+    betas = [1e-4, 0.1, 1.0]
+    function run(sweeps; saved = nothing)
+        snapshot = Ref{Any}(nothing)
+        result = Nereus._pt_hmc_core(parts, 1, saved === nothing ? [[0.1] for _ in betas] : nothing, betas;
+            n_sweeps = sweeps, n_warmup = 12, swap_interval = 1, target_accept = 0.8,
+            W = 1, progress = false, rng = MersenneTwister(73344), saved,
+            save = state -> (snapshot[] = deepcopy(state)))
+        return result, snapshot[]
+    end
+    _, saved = run(220)
+    resumed, _ = run(440; saved)
+    full, _ = run(440)
+    @test resumed.cold_ys == full.cold_ys
+    @test resumed.meanlogL == full.meanlogL && resumed.varlogL == full.varlogL
+    for f in fieldnames(typeof(full.report))
+        @test isequal(getfield(resumed.report, f), getfield(full.report, f))
+    end
+end
+
+@testset "49adbe7 cold/lp/ladder bit patterns (evidence includes the SS head)" begin
     # Random/BLAS/libm bit patterns are pinned to the requested Docker runtime;
     # the storage/evidence/resume tests below also run on other Julia platforms.
     if VERSION == v"1.13.3" && Sys.islinux() && Sys.ARCH === :aarch64
@@ -29,7 +217,7 @@ end
                 @test r.ladder.betas isa Nereus.DiskHistoryMatrix
                 saved = open(deserialize, path).state
                 histories = (; saved.evidence_blocks, saved.β_hist, saved.swap_hist, saved.smd_hist)
-                @test saved.evidence_blocks.storage === :ptmem_evidence_v1
+                @test saved.evidence_blocks.storage === :ptmem_evidence_v2
                 @test all(getproperty(histories, f).storage === :ptmem_matrix_v1
                           for f in (:β_hist, :swap_hist, :smd_hist))
                 cold_bytes = 8 * (length(saved.samples) + length(saved.lp_samples))
@@ -115,6 +303,10 @@ end
                 end
             end
             short = run(200; ck = path)
+            # History companions are named after their checkpoint, never jl_*.
+            others = filter(n -> n != "new.jls" && !startswith(n, "new.jls."), readdir(dir))
+            @test isempty(others)
+            @test any(n -> startswith(n, "new.jls.history-"), readdir(dir))
             raw = open(deserialize, path)
             st = raw.state
             disk = Nereus.DiskEvidenceBlocks(3)
@@ -127,6 +319,9 @@ end
                 β_hist = Matrix(short.ladder.betas), swap_hist = Matrix(short.ladder.swap_rate),
                 smd_hist = Matrix(short.ladder.swap_distance)))
             legacy_path = joinpath(dir, "legacy.jls")
+            # The merged move logger keeps a companion beside the checkpoint.
+            # Renaming this fixture must carry its committed log prefix too.
+            engine === :transdim && cp(path * ".moves.csv", legacy_path * ".moves.csv")
             open(legacy_path, "w") do io
                 # The old on-disk envelope, ordinary arrays and original struct.
                 serialize(io, merge(raw, (; state = legacy_state)))
@@ -236,9 +431,7 @@ end
             for from in (1, 51, 151)
                 x = Nereus._evidence_from(eb, from, 4)
                 y = Nereus._evidence_from(old, from, 4)
-                for f in fieldnames(typeof(x))
-                    @test isequal(getfield(x, f), getfield(y, f))
-                end
+                @test ptmem_acc_equal(x, y)
                 for est in (:hybrid, :ss_plus, :ti_plus)
                     @test isequal(Nereus._evidence_halves(eb, from, betas; est),
                                   Nereus._evidence_halves(old, from, betas; est))

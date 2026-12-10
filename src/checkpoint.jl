@@ -17,6 +17,28 @@
 
 using Serialization
 
+# BitVector does not initialize its unused `dims` field. Julia's generic
+# serializer still writes it, making a matrix of transdim masks vary in size
+# with allocator contents. Keep the existing struct wire layout, but write the
+# logical dimensions. Use the original objects in the cycle table so aliases
+# survive, and leave the sampler's masks untouched.
+function _serialize_td_mask(s::Serialization.AbstractSerializer, mask::BitVector)
+    Serialization.serialize_cycle(s, mask) && return
+    Serialization.serialize_type(s, BitVector, true)
+    serialize(s, mask.chunks)
+    serialize(s, length(mask))
+    serialize(s, (length(mask),))
+end
+
+function Serialization.serialize(s::Serialization.AbstractSerializer, state::TransDimState)
+    Serialization.serialize_cycle(s, state) && return
+    Serialization.serialize_type(s, TransDimState, true)
+    for f in fieldnames(TransDimState)
+        value = getfield(state, f)
+        value isa BitVector ? _serialize_td_mask(s, value) : serialize(s, value)
+    end
+end
+
 const _CHECKPOINT_FORMAT = 1
 
 # Serialize state fields individually rather than encoding their NamedTuple's

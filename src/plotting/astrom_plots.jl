@@ -93,7 +93,9 @@ function _theta_median(chains, params; active_idx = nothing)
         if active_idx !== nothing
             vals = vals[active_idx]
         end
-        set_param!(theta, name, median(vals))
+        # Subsetting above creates owned storage; median! avoids copying it
+        # again. The unselected path still views the chain and must not mutate.
+        set_param!(theta, name, active_idx === nothing ? median(vals) : median!(vals))
     end
     return theta
 end

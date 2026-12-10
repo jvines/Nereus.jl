@@ -6,6 +6,7 @@
 # its hexbin, and a boxed float per grid point per band draw.
 using Test, Nereus, MCMCChains, Random
 using CairoMakie
+using Statistics: median
 
 const _PLOTMEM_MAKIE = Nereus.CairoMakie.Makie
 
@@ -296,6 +297,23 @@ _plotmem_stage(chains, params, data) = Nereus._make_plots(
         @test Nereus._RELEASE_MEMORY[] == false        # restored after the stage
     end
 
+    @testset "median coordinates preserve every chain draw" begin
+        ch = _plotmem_chain(params, vals, 4_000, 4)
+        original = copy(ch.value.data)
+        # Include a non-sorted, repeated-index pool. Only the owned workspace
+        # may be reordered, whether a subset or the whole chain is requested.
+        pool = vcat(collect(3_998:-3:2), [17, 17])
+        for selected in (nothing, pool)
+            theta = Nereus._theta_median(ch, params; active_idx = selected)
+            for (j, name) in enumerate(params.layout.unfrozen_names)
+                column = vec(original[:, j, :])
+                expected = median(selected === nothing ? column : column[selected])
+                @test isequal(theta.values[params.layout.name_to_idx[name]], expected)
+            end
+            @test isequal(ch.value.data, original)
+        end
+    end
+
     @testset "the plotting stage allocates little per draw" begin
         # both above the 60,000-draw band and the RV fold's 100,000 draws (taken
         # from the 85 % credible pool: 150,000 draws give 127,500)
@@ -315,6 +333,7 @@ _plotmem_stage(chains, params, data) = Nereus._make_plots(
         # replaced. Before the stage was bounded it took 46: a copy of every
         # column in each figure, a sub-chain per fold, two effective sample
         # sizes per corner panel.
+        @info "plot memory stage" per_draw limit = 6 * row
         @test per_draw < 6 * row
     end
 end

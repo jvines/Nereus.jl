@@ -547,7 +547,7 @@ the distinguishing feature of this sampler.
     keep_idx = 0
 
     # reddemcee TI+/SS+/H+ accumulators (same evidence stack as pt_emcee).
-    evidence_acc = EvidenceAccumulator(length(βs))
+    evidence_acc = EvidenceAccumulator(length(βs); keep_blocks = false)
     # The same sums in blocks of recorded steps, for the evidence of the steps a
     # burn-in trim keeps (`trim_burnin`, src/samplers/burnin_trim.jl).
     ev_blocks = DiskEvidenceBlocks(thin; checkpoint = ck_path)
@@ -1024,7 +1024,7 @@ the distinguishing feature of this sampler.
         cuts = _evidence_cuts(ev_blocks, n_burnin, thin), n_burnin_used, thin,
         extend = nothing, circ = circular_indices(params),
         names = layout.unfrozen_names, show_progress)
-    ev_acc = evidence_acc
+    ev_acc = _evidence_with_batches(evidence_acc, ev_blocks)
     r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
         keep_idx -= r0

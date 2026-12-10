@@ -110,11 +110,11 @@ _signal_without_timing(x) = x
 _signal_without_timing(x::AbstractVector) = map(_signal_without_timing, x)
 function _signal_without_timing(x::NamedTuple)
     storage = get(x, :storage, nothing)
-    if storage in (:ptmem_matrix_v1, :ptmem_evidence_v1)
+    if storage in (:ptmem_matrix_v1, :ptmem_evidence_v1, :ptmem_evidence_v2)
         # Compare the committed contents, not companion filenames or an
         # uncommitted appended tail. The signal fixtures keep only 120 steps.
         bytes = storage === :ptmem_matrix_v1 ? 8 * x.nrows * x.ncols :
-                x.n_completed * Nereus._evidence_record_bytes(x.n_chains)
+                x.n_completed * Nereus._evidence_record_bytes(x.n_chains, storage === :ptmem_evidence_v1 ? 1 : 2)
         payload = open(x.path) do io
             Nereus.content_hash(read(io, bytes))
         end
