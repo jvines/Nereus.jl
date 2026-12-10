@@ -82,10 +82,12 @@ function plot_posteriors_lp(chains, params;
         for nm in pnames
             k = get(owner, nm, 0)
             idx = k == 0 ? finite_idx : active_for(k)
+            full = _draws_view(chains, Symbol(nm))
+            to_unit = _sci_value_transform(view(full, idx), nm, params)
             if length(idx) > max_points
                 idx = idx[round.(Int, range(1, length(idx); length = max_points))]
             end
-            v   = _draws_view(chains, Symbol(nm))[idx]
+            v   = to_unit.(full[idx])
             lps = lp[idx]
             ibest = argmax(lps)
 
