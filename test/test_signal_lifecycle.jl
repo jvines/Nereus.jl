@@ -24,6 +24,15 @@ function _signal_lifecycle_wait(p, predicate; seconds = _SIGNAL_STARTUP_TIMEOUT)
     return predicate()
 end
 
+# The child's exit code, and when it is not the checkpoint stop's, how the
+# child ended: a process killed by a signal reports exit code 0 and the signal
+# separately, and an empty log means it never reached Julia's own reporting.
+function _signal_child_exit(p, log)
+    p.termsignal == 0 && p.exitcode >= 128 && return p.exitcode
+    @warn "signal child did not stop at a checkpoint" exitcode = p.exitcode termsignal = p.termsignal log = read(log, String)
+    return p.exitcode
+end
+
 function _signal_lifecycle_cleanup(p)
     process_exited(p) || kill(p, Base.SIGKILL)
     wait(p) # only the subprocess created by this test
@@ -229,7 +238,7 @@ end
                             end
                             if process_exited(p)
                                 wait(p)
-                                @test p.exitcode == 128 + sig
+                                @test _signal_child_exit(p, log) == 128 + sig
                                 @test occursin("STOPPED_BY_SIGNAL checkpoint written at step 5",
                                                read(log, String))
                                 @test isfile(path)
@@ -289,7 +298,7 @@ end
                 end
                 if process_exited(p)
                     wait(p)
-                    @test p.exitcode == 143
+                    @test _signal_child_exit(p, log) == 143
                     @test occursin("STOPPED_BY_SIGNAL checkpoint written", read(log, String))
                     @test isfile(path)
                     if isfile(path) && isfile(ready)
@@ -368,7 +377,7 @@ end
                         end
                         if process_exited(p)
                             wait(p)
-                            @test p.exitcode == 128 + sig
+                            @test _signal_child_exit(p, log) == 128 + sig
                             @test occursin("STOPPED_BY_SIGNAL checkpoint written", read(log, String))
                             @test isfile(path)
                             if isfile(path)
