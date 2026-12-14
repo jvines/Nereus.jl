@@ -780,11 +780,16 @@ function plot_rv_phasefold(chains, params, data;
         # overwritten by a second mechanism down here.
         # Both panels are framed on the points they draw (`keep`): the
         # in-transit RM points are not drawn and must not set the scale.
-        # A partial orbit (`_fold_partial_coverage`): the whole model is shown,
-        # its line and band over the full cycle, the data where they fall.
-        partial = _fold_partial_coverage(phases_data[ykeep])
-        whole = partial ? vcat(fb.line, _fold_resolved_band_edges(ci, length(fb.draw_idx))...) :
-                          Float64[]
+        # The x range is the data's; the line and band frame the y range only
+        # where they are drawn. Off the data of a partial orbit the posterior
+        # is open (eccentricity, the time of periastron), and the line and band
+        # there must not set the scale the data are read on.
+        ph_lo, ph_hi = extrema(phases_data)
+        ph_pad = 0.02 * (ph_hi - ph_lo)
+        vis = (isfinite(ph_lo) && isfinite(ph_hi)) ?
+              (ph_lo - ph_pad .<= ph_fine .<= ph_hi + ph_pad) : trues(length(ph_fine))
+        line_vis = fb.line[vis]
+        ci_vis = map(v -> v[vis], ci)
         if robust_ylim
             _fmax(v) = (f = filter(isfinite, v); isempty(f) ? -Inf : maximum(f))
             fold_k = rv_folded[ykeep]
@@ -812,14 +817,14 @@ function plot_rv_phasefold(chains, params, data;
                            abs(quantile(res_fin, 0.90)))
                 rpad = 1.3
             end
-            _data_model_ylims!(ax, bounds; extra = vcat(fb.line, whole), pad_frac = 0.15)
+            _data_model_ylims!(ax, bounds; extra = line_vis, pad_frac = 0.15)
             isfinite(rmax) && rmax > 0 && ylims!(ax_r, -rpad * rmax, rpad * rmax)
         else
             _frame_all_ylims!(ax, ax_r, rv_folded[ykeep], residuals[ykeep],
                               data.rv_err[ykeep];
-                              extra = vcat(fb.line, yb .- eb, yb .+ eb, whole,
+                              extra = vcat(line_vis, yb .- eb, yb .+ eb,
                                            _band_extra(rv_folded[ykeep], data.rv_err[ykeep],
-                                                       vcat(fb.line, yb .- eb, yb .+ eb), ci)))
+                                                       vcat(line_vis, yb .- eb, yb .+ eb), ci_vis)))
         end
 
 
@@ -827,12 +832,7 @@ function plot_rv_phasefold(chains, params, data;
         # no cut-off markers at the panel edges.
         _hide_outside_markers!(fold_pts)
 
-        ph_lo, ph_hi = partial ? (-0.5, 0.5) : extrema(phases_data)
-        ph_pad = partial ? 0.0 : 0.02 * (ph_hi - ph_lo)
-        if partial
-            xlims!(ax, -0.5, 0.5)
-            xlims!(ax_r, -0.5, 0.5)
-        elseif isfinite(ph_lo) && isfinite(ph_hi) && ph_pad > 0
+        if isfinite(ph_lo) && isfinite(ph_hi) && ph_pad > 0
             xlims!(ax, ph_lo - ph_pad, ph_hi + ph_pad)
             xlims!(ax_r, ph_lo - ph_pad, ph_hi + ph_pad)
         end
@@ -853,33 +853,3 @@ function plot_rv_phasefold(chains, params, data;
     end
 end
 
-"""
-    _fold_resolved_band_edges(ci, n) -> (lo, hi)
-
-The finite edges of the widest band level that `n` draws resolve: at least one
-draw lies beyond the quantile in each tail (tail probability times `n` at
-least 1). With few draws the 3-sigma quantiles are the extreme draws, and one
-poorly constrained draw must not set the frame of a partial-orbit fold.
-"""
-function _fold_resolved_band_edges(ci, n::Integer)
-    for (p, lo, hi) in ((0.00135, ci.lo3, ci.hi3), (0.02275, ci.lo2, ci.hi2),
-                        (0.15866, ci.lo1, ci.hi1))
-        p * n >= 1 && return (filter(isfinite, lo), filter(isfinite, hi))
-    end
-    return (Float64[], Float64[])
-end
-
-"""
-    _fold_partial_coverage(ph) -> Bool
-
-Whether the data cover only part of the cycle: the largest gap between
-consecutive data phases, around the circle, is over a quarter of it. The fold
-of a partial orbit shows the whole model (phases -0.5 to 0.5, the line and band
-framed in full) instead of zooming on the data.
-"""
-function _fold_partial_coverage(ph)
-    p = sort!(filter(isfinite, collect(Float64, ph)))
-    isempty(p) && return false
-    gaps = vcat(diff(p), p[1] + 1 - p[end])
-    return maximum(gaps) > 0.25
-end
