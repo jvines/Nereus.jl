@@ -1770,34 +1770,86 @@ function _fold_registered_rv_band(elements, t, tp_ref; registered=true,
     return _band_nt(q)
 end
 
-# Half-width, in phase, of the window the 2- and 3-sigma band edges are averaged over.
-const FOLD_TAIL_HALFWIDTH = 0.002
+# Largest half-width, in phase, of the box the fold's line and band are
+# smoothed with (applied twice: a triangle of twice this half-width).
+const FOLD_SMOOTH_HALFWIDTH = 0.003
+# The box is at most this fraction of the line draw's periastron passage (the
+# phase from E = -90 deg to +90 deg), so a sharp, well-constrained periastron
+# is not blurred.
+const FOLD_SMOOTH_PASSAGE_FRACTION = 0.25
 
 """
-    _fold_smooth_tail(band, ph; halfwidth = FOLD_TAIL_HALFWIDTH) -> band
+    _fold_smooth_halfwidth(e) -> h
 
-The fold band with the distance of its 2- and 3-sigma edges from the median
-averaged over `ph ± halfwidth` (trapezoids on the phase grid), each edge kept
-outside the level inside it; the median and the 1-sigma edges are unchanged.
-The distance, not the edge: the band swings with the line through periastron,
-and one draw stays a zero-width band. The outer levels are the tails of
-the draws, and near an unobserved periastron those are the high-e draws, whose
-walkers move least: in HD 205577 the 1033 draws past the 3-sigma edge at one
-phase were 65 distinct solutions. The edge then follows a few dozen orbits,
-each swinging through periastron, and drawing more of the same chain does not
-change it (20 000 to 400 000 draws gave the same teeth). Two tenths of a
-percent of the cycle either side is a few pixels of the figure.
+The smoothing half-width for a fold whose line draw has eccentricity `e`:
+`FOLD_SMOOTH_HALFWIDTH`, or a quarter of the periastron passage
+`(E90 - e sin E90) / pi` when that is narrower.
 """
-function _fold_smooth_tail(band, ph; halfwidth::Real = FOLD_TAIL_HALFWIDTH)
+function _fold_smooth_halfwidth(e::Real)
+    ee = clamp(Float64(e), 0.0, 1 - 1e-9)
+    E90 = 2atan(sqrt(1 - ee), sqrt(1 + ee))
+    passage = (E90 - ee * sin(E90)) / pi
+    return min(FOLD_SMOOTH_HALFWIDTH, FOLD_SMOOTH_PASSAGE_FRACTION * passage)
+end
+
+"""
+    _fold_smooth_band(band, ph; halfwidth = FOLD_SMOOTH_HALFWIDTH, base = nothing) -> band
+
+The fold band with every level averaged twice over `ph ± halfwidth` (a
+triangle window; trapezoids on the phase grid), each edge then kept outside
+the level inside it. The same window for every level, so the band does not
+bulge where it swings with the line.
+
+`base` is the line draw's own Keplerian, one exact curve. What the window
+takes off its periastron, `c = base - smoothed base`, is given back to each
+level where the posterior is narrow: all of it where the smoothed 1-sigma
+width is under `max|c|`, none where it is over `3 max|c|`, the same share for
+every level. One draw is then left as it is and a well-constrained sharp
+periastron stays sharp; where the draws disagree (the teeth come from there)
+the levels are only averaged, and do not take on one draw's curvature.
+
+The quantiles are of a finite chain, and near an unobserved periastron its
+tails are the high-e draws, whose walkers move least: in HD 205577 the 1033
+draws past the 3-sigma edge at one phase were 65 distinct solutions, and the
+median there is set by a few hundred. Each swings through periastron, so the
+edges and the line follow a few dozen orbits by turns; drawing more of the
+same chain does not change it (20 000 to 400 000 draws gave the same teeth).
+"""
+function _fold_smooth_band(band, ph; halfwidth::Real = FOLD_SMOOTH_HALFWIDTH,
+                           base::Union{Nothing,AbstractVector} = nothing)
     x = collect(Float64, ph)
-    (length(x) < 3 || !issorted(x)) && return band
-    m = band.median
-    off(e) = _phase_window_mean(x, e .- m, halfwidth)
-    lo2 = min.(m .+ off(band.lo2), band.lo1)
-    hi2 = max.(m .+ off(band.hi2), band.hi1)
-    lo3 = min.(m .+ off(band.lo3), lo2)
-    hi3 = max.(m .+ off(band.hi3), hi2)
-    return merge(band, (; lo2, hi2, lo3, hi3))
+    (length(x) < 3 || !issorted(x) || !(halfwidth > 0)) && return band
+    w(y) = _phase_window_mean(x, _phase_window_mean(x, y, halfwidth), halfwidth)
+    if base === nothing
+        sm = w
+    else
+        b0 = collect(Float64, base)
+        bs = w(b0)
+        c = b0 .- bs
+        cmax = maximum(abs, c) + eps(maximum(abs, b0) + 1.0)
+        g = @. clamp(1.5 - $w(band.hi1 .- band.lo1) / (2 * cmax), 0.0, 1.0)
+        sm = y -> w(y) .+ g .* c
+    end
+    median = sm(band.median)
+    lo1 = min.(sm(band.lo1), median); hi1 = max.(sm(band.hi1), median)
+    lo2 = min.(sm(band.lo2), lo1);    hi2 = max.(sm(band.hi2), hi1)
+    lo3 = min.(sm(band.lo3), lo2);    hi3 = max.(sm(band.hi3), hi2)
+    return merge(band, (; median, lo1, hi1, lo2, hi2, lo3, hi3))
+end
+
+# Linear interpolation of `y` on sorted `x` at `u`, held at the end values
+# outside the grid.
+function _interp_clamped(x::AbstractVector, y::AbstractVector, u::AbstractVector)
+    n = length(x)
+    n == 0 && return zeros(length(u))
+    n == 1 && return fill(Float64(y[1]), length(u))
+    map(u) do v
+        v <= x[1] && return Float64(y[1])
+        v >= x[n] && return Float64(y[n])
+        j = searchsortedlast(x, v)
+        a = (v - x[j]) / (x[j+1] - x[j])
+        (1 - a) * y[j] + a * y[j+1]
+    end
 end
 
 # The mean of `y` over [x_k - h, x_k + h] at each x_k (trapezoids, x sorted;
@@ -1835,7 +1887,8 @@ each draw's full model minus its own, for the instrument carrying most of the
 RV weight. Where the data are, the draws agree with them and the band is
 narrow; offsets that trade against the orbit and loose periods do not widen it.
 
-The line is the band's pointwise median. `residuals` are the data minus the
+The line is the band's pointwise median, and line and band are smoothed over
+a short phase window (`_fold_smooth_band`). `residuals` are the data minus the
 draws' median full model; a point (`folded`) is the line at its epoch
 (`line_data`) plus its residual, so it sits off the line by exactly that
 residual.
@@ -1883,11 +1936,16 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     q = isempty(rows) ? _nan_bands(length(tt)) :
         _band_quantiles(reduce(vcat, permutedims.(rows)), length(rows))
     n = length(t)
-    band = _fold_smooth_tail(map(v -> v[1:n], q), ph)
-    # The line is the band's pointwise median; residuals are the data minus the
-    # draws' median full model, so a point (line at its epoch + residual) sits
-    # off the line by exactly its residual.
-    line_data = q.median[n+1:end]
+    raw = map(v -> v[1:n], q)
+    band = _fold_smooth_band(raw, ph; halfwidth = _fold_smooth_halfwidth(planet_e_w(lt, planet)[1]),
+                             base = kep[1:n])
+    # The line is the band's smoothed pointwise median; residuals are the data
+    # minus the draws' median full model, so a point (line at its epoch +
+    # residual) sits off the line by exactly its residual. The line at the data
+    # is the median there plus the smoothing's change at that phase.
+    ph_data = phase_fold(data.t_rv, P, t0)
+    dline = band.median .- raw.median
+    line_data = q.median[n+1:end] .+ _interp_clamped(ph, dline, ph_data)
     residuals = ds.bands.residuals.median
     return (; t0, P, t, ph, band, line = band.median, line_data, draw_idx, line_draw,
               folded = line_data .+ residuals, residuals, mode = pm.info)

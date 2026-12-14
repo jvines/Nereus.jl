@@ -124,14 +124,11 @@ end
     uniform = collect(range(-0.5, 0.5; length=1000))
     idx = [searchsortedfirst(ph, p) for p in uniform]
     old = Nereus._fold_band(chains, params, data, ref, 1, pool, uniform; n_draws=3)
-    @test fb.line[idx] == old.line
-    for k in (:median, :lo1, :hi1)
-        @test getfield(fb.band, k)[idx] == getfield(old.band, k)
-    end
-    # The outer edges are averaged over a phase window on each grid
-    # (`_fold_smooth_tail`): the same to a percent of the band.
+    # Line and band are averaged over a phase window on each grid
+    # (`_fold_smooth_band`): the same to a percent of the band.
     wid = maximum(fb.band.hi3 .- fb.band.lo3)
-    for k in (:lo2, :hi2, :lo3, :hi3)
+    @test maximum(abs.(fb.line[idx] .- old.line)) < 0.01 * wid
+    for k in propertynames(fb.band)
         @test maximum(abs.(getfield(fb.band, k)[idx] .- getfield(old.band, k))) < 0.01 * wid
     end
 
@@ -175,12 +172,9 @@ end
     M = reduce(vcat, [(kep .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
                       for i in fb.draw_idx])
     stepmax = vec(maximum(abs.(diff(M; dims = 2)); dims = 1))
-    for k in (:lo1, :hi1, :median)
-        @test all(abs.(diff(getfield(fb.band,k))) .<= stepmax .+ 1e-6)
-    end
-    # The outer edges are window averages (`_fold_smooth_tail`): a hair past.
+    # Line and band are window averages (`_fold_smooth_band`): a hair past.
     wid = maximum(fb.band.hi3 .- fb.band.lo3)
-    for k in (:lo2, :hi2, :lo3, :hi3)
+    for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
         @test all(abs.(diff(getfield(fb.band,k))) .<= stepmax .+ 1e-4 * wid)
     end
     # Native adaptive samples must resolve EVERY draw, not just the line.
