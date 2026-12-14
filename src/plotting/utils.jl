@@ -1770,6 +1770,57 @@ function _fold_registered_rv_band(elements, t, tp_ref; registered=true,
     return _band_nt(q)
 end
 
+# Half-width, in phase, of the window the 2- and 3-sigma band edges are averaged over.
+const FOLD_TAIL_HALFWIDTH = 0.002
+
+"""
+    _fold_smooth_tail(band, ph; halfwidth = FOLD_TAIL_HALFWIDTH) -> band
+
+The fold band with the distance of its 2- and 3-sigma edges from the median
+averaged over `ph ± halfwidth` (trapezoids on the phase grid), each edge kept
+outside the level inside it; the median and the 1-sigma edges are unchanged.
+The distance, not the edge: the band swings with the line through periastron,
+and one draw stays a zero-width band. The outer levels are the tails of
+the draws, and near an unobserved periastron those are the high-e draws, whose
+walkers move least: in HD 205577 the 1033 draws past the 3-sigma edge at one
+phase were 65 distinct solutions. The edge then follows a few dozen orbits,
+each swinging through periastron, and drawing more of the same chain does not
+change it (20 000 to 400 000 draws gave the same teeth). Two tenths of a
+percent of the cycle either side is a few pixels of the figure.
+"""
+function _fold_smooth_tail(band, ph; halfwidth::Real = FOLD_TAIL_HALFWIDTH)
+    x = collect(Float64, ph)
+    (length(x) < 3 || !issorted(x)) && return band
+    m = band.median
+    off(e) = _phase_window_mean(x, e .- m, halfwidth)
+    lo2 = min.(m .+ off(band.lo2), band.lo1)
+    hi2 = max.(m .+ off(band.hi2), band.hi1)
+    lo3 = min.(m .+ off(band.lo3), lo2)
+    hi3 = max.(m .+ off(band.hi3), hi2)
+    return merge(band, (; lo2, hi2, lo3, hi3))
+end
+
+# The mean of `y` over [x_k - h, x_k + h] at each x_k (trapezoids, x sorted;
+# the window is cut at the grid's ends). Non-finite values pass through.
+function _phase_window_mean(x::Vector{Float64}, y::AbstractVector, h::Real)
+    all(isfinite, y) || return collect(Float64, y)
+    n = length(x)
+    C = zeros(n)                       # running integral of y
+    for j in 2:n
+        C[j] = C[j-1] + 0.5 * (y[j] + y[j-1]) * (x[j] - x[j-1])
+    end
+    yint(u) = (j = clamp(searchsortedlast(x, u), 1, n - 1);
+               a = x[j+1] > x[j] ? (u - x[j]) / (x[j+1] - x[j]) : 0.0;
+               yu = (1 - a) * y[j] + a * y[j+1];
+               C[j] + 0.5 * (y[j] + yu) * (u - x[j]))
+    out = similar(x)
+    for k in 1:n
+        a, b = max(x[k] - h, x[1]), min(x[k] + h, x[n])
+        out[k] = b > a ? (yint(b) - yint(a)) / (b - a) : Float64(y[k])
+    end
+    return out
+end
+
 """
     _fold_band(chains, params, data, theta, planet, pool, ph; n_draws, refine=false,
                subtract_gp=false, line_draw=nothing)
@@ -1832,7 +1883,7 @@ function _fold_band(chains, params, data, theta, planet::Int, pool, ph::Abstract
     q = isempty(rows) ? _nan_bands(length(tt)) :
         _band_quantiles(reduce(vcat, permutedims.(rows)), length(rows))
     n = length(t)
-    band = map(v -> v[1:n], q)
+    band = _fold_smooth_tail(map(v -> v[1:n], q), ph)
     # The line is the band's pointwise median; residuals are the data minus the
     # draws' median full model, so a point (line at its epoch + residual) sits
     # off the line by exactly its residual.

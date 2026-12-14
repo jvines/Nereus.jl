@@ -76,18 +76,21 @@ end
     @test last.(Tuple.(line[1][])) ≈ fb.line
     ys = sort(reduce(vcat, [last.(Tuple.(p[1][])) for p in axs[1].scene.plots if p isa _PMk.Scatter]))
     @test all(y -> any(f -> isapprox(y, f; atol = 1e-3), fb.folded), filter(isfinite, ys))
-    # A partial orbit shows the whole model: every phase, and the full line and
-    # band inside the y-limits.
-    @test Nereus._fold_partial_coverage(ph_d)
-    @test !Nereus._fold_partial_coverage(range(-0.5, 0.45; length = 40))
+    # A partial orbit is framed on its data: x over the data phases, y on the
+    # points and the line and band where they are drawn. Off the data the
+    # posterior is open, and that band must not set the scale.
+    ph_lo, ph_hi = extrema(ph_d)
     for a in axs
         xl = a.finallimits[]
-        @test isapprox(xl.origin[1], -0.5; atol = 1e-9) && isapprox(xl.origin[1] + xl.widths[1], 0.5; atol = 1e-9)
+        @test xl.origin[1] >= ph_lo - 0.03 * (ph_hi - ph_lo) - 1e-9
+        @test xl.origin[1] + xl.widths[1] <= ph_hi + 0.03 * (ph_hi - ph_lo) + 1e-9
     end
     yl = axs[1].finallimits[]
     lo, hi = yl.origin[2], yl.origin[2] + yl.widths[2]
-    @test lo <= minimum(fb.band.lo3) && hi >= maximum(fb.band.hi3)
-    @test lo <= minimum(fb.line) && hi >= maximum(fb.line)
+    @test lo <= minimum(fb.folded) && hi >= maximum(fb.folded)
+    vis = ph_lo .<= fb.ph .<= ph_hi
+    @test lo <= minimum(fb.line[vis]) && hi >= maximum(fb.line[vis])
+    @test hi - lo < (maximum(fb.band.hi1) - minimum(fb.band.lo1)) / 4
     rs = sort(filter(isfinite, reduce(vcat, [last.(Tuple.(p[1][])) for p in axs[2].scene.plots if p isa _PMk.Scatter])))
     @test all(r -> any(f -> isapprox(r, f; atol = 1e-3), fb.residuals), rs)
 end

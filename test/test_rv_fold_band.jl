@@ -308,8 +308,17 @@ end
         base = grid(lt)
         kep = Nereus.compute_rv_model_planet(lt, data, fb.t, 1)
         M = reduce(vcat, [(kep .+ grid(th(i)) .- base)' for i in fb.draw_idx])
-        for (k, p) in zip(propertynames(fb.band), (0.5, 0.1587, 0.8413, 0.0228, 0.9772, 0.0013, 0.9987))
-            @test getfield(fb.band, k) ≈ [quantile(view(M, :, j), p) for j in axes(M, 2)] atol = 1e-6
+        # The median and 1-sigma edges are those quantiles; the 2- and 3-sigma
+        # edges, their phase-window average (`_fold_smooth_tail`).
+        raw = NamedTuple{propertynames(fb.band)}(
+            Tuple([quantile(view(M, :, j), p) for j in axes(M, 2)]
+                  for p in (0.5, 0.1587, 0.8413, 0.0228, 0.9772, 0.0013, 0.9987)))
+        want = Nereus._fold_smooth_tail(raw, fb.ph)
+        for k in (:median, :lo1, :hi1)
+            @test getfield(want, k) == getfield(raw, k)
+        end
+        for k in propertynames(fb.band)
+            @test getfield(fb.band, k) ≈ getfield(want, k) atol = 1e-6
         end
         @test all(fb.band.lo1 .<= fb.line .<= fb.band.hi1)
 
@@ -358,8 +367,14 @@ end
         M = reduce(vcat, [(kep .+ grid(Nereus._theta_from_chain_row(chains, params, i)) .- base)'
                           for i in fb.draw_idx])
         stepmax = vec(maximum(abs.(diff(M; dims = 2)); dims = 1))
-        for k in (:lo1, :hi1, :lo2, :hi2, :lo3, :hi3, :median)
+        for k in (:lo1, :hi1, :median)
             @test all(abs.(diff(getfield(fb.band, k))) .<= stepmax .+ 1e-6)
+        end
+        # The outer edges are averaged over a window (`_fold_smooth_tail`), which
+        # can step a hair past the steepest draw: 2e-2 m/s on a 500 m/s band.
+        wid = maximum(fb.band.hi3 .- fb.band.lo3)
+        for k in (:lo2, :hi2, :lo3, :hi3)
+            @test all(abs.(diff(getfield(fb.band, k))) .<= stepmax .+ 1e-4 * wid)
         end
         @test jump(fb.line) > 0
     end
@@ -592,5 +607,31 @@ end
         # every point is drawn as itself; nothing stands in at the edges
         @test sum(length(p[1][]) for p in ax.scene.plots if p isa _FMk.Scatter) == n
         @test Nereus._precise_points(err, inst) == precise
+    end
+
+    @testset "outer band edges: a few distinct tail draws do not make teeth" begin
+        # A band whose 3-sigma edge follows a handful of solutions: teeth of
+        # 200 m/s a few 1e-4 of the cycle wide on a smooth edge.
+        ph = collect(range(-0.5, 0.5; length = 20001))
+        smooth3 = 1000 .* exp.(-(ph ./ 0.05) .^ 2)
+        teeth = 200 .* (mod.(ph, 0.0007) ./ 0.0007)
+        b = (; median = zeros(length(ph)), lo1 = fill(-100.0, length(ph)), hi1 = fill(100.0, length(ph)),
+               lo2 = fill(-300.0, length(ph)), hi2 = 300 .+ 0.5 .* smooth3,
+               lo3 = -(400 .+ smooth3), hi3 = 400 .+ smooth3 .+ teeth)
+        s = Nereus._fold_smooth_tail(b, ph)
+        @test s.median == b.median && s.lo1 == b.lo1 && s.hi1 == b.hi1
+        # the teeth average out to their mean, the smooth edge is kept
+        core = abs.(ph) .< 0.45
+        @test maximum(abs.(s.hi3[core] .- (400 .+ smooth3[core] .+ 100))) < 15
+        @test maximum(abs.(diff(s.hi3))) < 6    # the raw edge steps by 200
+        @test s.lo3 ≈ b.lo3 rtol = 1e-3
+        # each level stays outside the one inside it
+        @test all(s.lo3 .<= s.lo2 .<= s.lo1) && all(s.hi1 .<= s.hi2 .<= s.hi3)
+        # one draw is a zero-width band, through the steepest swing too
+        y = 300 .* tanh.(ph ./ 0.003)
+        one = NamedTuple{propertynames(b)}(ntuple(_ -> copy(y), 7))
+        @test all(getfield(Nereus._fold_smooth_tail(one, ph), k) == y for k in propertynames(b))
+        # an unsorted or tiny grid is returned as is
+        @test Nereus._fold_smooth_tail(b, reverse(ph)) === b
     end
 end
