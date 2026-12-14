@@ -5,6 +5,12 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.20
 
+- **The RM anomaly and the Doppler shadow of a partly occulting planet.** Both used a point planet: the occulted flux at the planet's centre, zero once the centre left the disc. Through ingress and egress the model was therefore cut while the planet still covered the star (for NGTS-33 b, 1.05 < |t − Tc| < 1.32 h, a fifth of the transit). The occulted flux is now the overlap of the planet's disc with the limb-darkened star, and its velocity that of the overlap's intensity-weighted centroid (`occulted_moments`), in `rm_anomaly`, the joint fit, the disc RM model, `shadow_map` and `shadow_track(...; rr, u1, u2)`. Checked against a direct integration over the disc.
+
+- **Doppler-shadow fits run in a per-fit scratch.** `tomogram_bayes` and `joint_obliquity_fit` evaluate the shadow log-posterior without allocating, so several fits on threads in one process no longer contend for the garbage collector. Burn-in also moves a walker stranded in a distant low basin onto the bulk; the stretch move cannot bring it back, and it showed as a spurious second λ mode.
+
+- **Jitter prior documented as it is.** The default RV jitter is half-Cauchy (scale the median formal error, upper bound 2e4 m/s); the obliquity docs said log-uniform.
+
 - **The RV phase fold is drawn in one draw's frame.** Phase is the period and conjunction of one posterior draw: the sky orbit's draw when the planet has one, otherwise the draw whose model best matches the posterior median at the data. The band is every draw evaluated at those epochs, in that draw's offset frame (the instrument carrying most of the RV weight), so it shows the orbit's uncertainty where the data constrain it. Weakly constrained offsets, loose periods and the ω of near-circular orbits no longer widen it. The line is the band's pointwise median; the residuals are the data minus the draws' median model, and each point is the line at its epoch plus its residual, so it sits off the line by exactly that residual. When the data cover only part of the cycle (a gap over a quarter of it), the fold shows the whole orbit: phases −0.5 to 0.5, with the y-limits framing the full line and band. Transit folds draw each point as the line at its phase plus its O − C.
 
 - **Plotted angles stay within one turn.** Angle plots now shift every draw by the same whole turn so their circular mean lies between 0 and 360 degrees, preserving contiguous modes across zero. Corner plots, posterior histograms, traces and science tables use the same convention.

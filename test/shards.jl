@@ -103,6 +103,7 @@ const TEST_UNITS = [
     (name = "test_runner_dispatch.jl", seconds = 271, files = ["test_runner_dispatch.jl"]),
     (name = "test_init_validation.jl", seconds = 425, files = ["test_init_validation.jl"]),
     (name = "test_rm.jl", seconds = 5, files = ["test_rm.jl"]),
+    (name = "test_rm_partial_occultation.jl", seconds = 20, files = ["test_rm_partial_occultation.jl"]),
     (name = "test_rv_offset_priors.jl", seconds = 17, files = ["test_rv_offset_priors.jl"]),
     (name = "test_tomography.jl", seconds = 36, files = ["test_tomography.jl"]),
     (name = "test_tomography_framework.jl", seconds = 1, files = ["test_tomography_framework.jl"]),

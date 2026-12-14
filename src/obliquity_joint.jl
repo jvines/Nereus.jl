@@ -72,7 +72,9 @@ end
     rm_anomaly(t, Tc, P, a_Rs, inc, λ, vsini, σ0; rr, u1, u2) -> Vector
 
 The ARoME radial-velocity anomaly (Boué et al. 2013, Eq. 15) for one night, in
-m/s, zero outside transit. `vsini` and `σ0` in m/s.
+m/s, zero outside transit. `vsini` and `σ0` in m/s. The occulted flux and its
+velocity are those of the overlap of the planet's disc with the limb-darkened
+star ([`occulted_moments`](@ref)), nonzero from first to fourth contact.
 
 The sub-planet line width follows from the CCF width rather than being fitted:
 a rotationally broadened profile fitted by a Gaussian has σ ≈ 0.5503 v sin i
@@ -83,15 +85,23 @@ function rm_anomaly(t::AbstractVector, Tc::Real, P::Real, a_Rs::Real, inc::Real,
                     λ::Real, vsini::Real, σ0::Real; rr::Real = 0.116,
                     u1::Real = 0.23, u2::Real = 0.15)
     βp = sqrt(max(σ0^2 - (0.5503 * vsini)^2, 4.0e6))
-    norm = 1 - u1 / 3 - u2 / 6
+    uniform = iszero(u1) && iszero(u2)
+    ld = QuadLimbDark([u1, u2])
     out = zeros(Float64, length(t))
     @inbounds for i in eachindex(t)
         x, y, z = planet_sky_position(t[i] - Tc, P, 0.0, π/2, 0.0,
                                       a_Rs * cos(inc), a_Rs)
-        (hypot(x, y) < 1 && z > 0) || continue
-        μ  = sqrt(max(1 - x^2 - y^2, 0.0))
-        Δf = rr^2 * (1 - u1 * (1 - μ) - u2 * (1 - μ)^2) / norm
-        out[i] = rm_signal_arome(x, y, Δf, vsini, λ, σ0, βp)
+        z > 0 || continue
+        # The planet's disc on the star (`occulted_moments`): the anomaly runs
+        # from first to fourth contact, ingress and egress included, at the
+        # velocity of the occulted part of the star.
+        hypot(x, y) < 1 + rr || continue
+        # The flux exactly as the framework's `:disc` occultation has it
+        # (`_rm_disc_flux`), the velocity at the overlap's centroid.
+        Δf = 1 - _rm_disc_flux(uniform, ld, hypot(x, y), rr)
+        Δf > 0 || continue
+        _, xc, yc = occulted_moments(x, y, rr, u1, u2)
+        out[i] = rm_signal_arome(xc, yc, Δf, vsini, λ, σ0, βp)
     end
     return out
 end
@@ -155,7 +165,8 @@ function joint_obliquity_logpost(θ::AbstractVector,
                                  use_tomo_gp::Bool = true,
                                  use_rv_gp::Bool = true,
                                  gamma_bounds::Vector{NTuple{2, Float64}} =
-                                     _rm_gamma_bounds(rm_nights))
+                                     _rm_gamma_bounds(rm_nights),
+                                 work = nothing)
     λ = mod(θ[1] + π, 2π) - π
     vsini, b, a_Rs = θ[2], θ[3], θ[4]
     (vsini > 0 && a_Rs > 1 && 0 <= b < a_Rs) || return -Inf
@@ -165,7 +176,7 @@ function joint_obliquity_logpost(θ::AbstractVector,
                          vsini_mu = vsini_mu, vsini_sd = vsini_sd,
                          b_mu = b_mu, b_sd = b_sd, a_mu = a_mu, a_sd = a_sd,
                          rr = rr, u1 = u1, u2 = u2, α_max = α_max,
-                         use_gp = use_tomo_gp)
+                         use_gp = use_tomo_gp, work = work)
     else
         -0.5 * ((vsini - vsini_mu) / vsini_sd)^2 -
         0.5 * ((b - b_mu) / b_sd)^2 - 0.5 * ((a_Rs - a_mu) / a_sd)^2
@@ -239,6 +250,7 @@ function joint_obliquity_fit(tomo_nights::Vector{TomoNight},
     hours = [(nt.t .- nt.Tc) .* 24 for nt in tomo_nights]
     ndim  = _joint_npar(length(tomo_nights), length(rm_nights))
     γ_bounds = _rm_gamma_bounds(rm_nights)
+    work = _tomo_logpost_work(tomo_nights, hours)  # this fit's scratch
     lp(θ) = joint_obliquity_logpost(θ, tomo_nights, hours, rm_nights, P;
                                     vsini_mu = vsini[1], vsini_sd = vsini[2],
                                     b_mu = b[1], b_sd = b[2],
@@ -248,7 +260,7 @@ function joint_obliquity_fit(tomo_nights::Vector{TomoNight},
                                     α_max = α_max, use_tomogram = use_tomogram,
                                     use_tomo_gp = use_tomo_gp,
                                     use_rv_gp = use_rv_gp,
-                                    gamma_bounds = γ_bounds)
+                                    gamma_bounds = γ_bounds, work = work)
 
     rng = MersenneTwister(seed)
     x0  = Matrix{Float64}(undef, ndim, n_walkers)

@@ -40,7 +40,10 @@ op_params(rm, tomo; vel = false, shared = false) = begin
     p = obliquity_params(d, names; P = OS_P, Tc = OS_TC0, b = b, a_Rs = a,
         rr = OS_RR, vsini = OS_VSINI_MS, K = isempty(rm) ? nothing : OS_K,
         sigma0 = isempty(rm) ? nothing : rm, beta_p_floor = 2000.0,
-        occultation = :point, ld = (OS_U1, OS_U2), shared_alpha = shared, priors = priors)
+        # The verbatim velocities-only script used a point planet; the library
+        # joint model (`rm_anomaly`) uses the disc overlap.
+        occultation = vel ? :point : :disc, ld = (OS_U1, OS_U2), shared_alpha = shared,
+        priors = priors)
     return d, names, p
 end
 
@@ -71,11 +74,12 @@ function op_point(rng, kind, rm)
     return θ
 end
 
-function op_check(kind, d, names, p, bespoke; n = 40, use_tomo = !isempty(d.tomo), C)
+function op_check(kind, d, names, p, bespoke; n = 40, use_tomo = !isempty(d.tomo), C,
+                  rm = isempty(names) ? RMNight[] : OP_RM[1:length(names)])
     rng = MersenneTwister(hash(kind))
     worst = (rv = 0.0, tomo = 0.0, prior = 0.0)
     for k in 1:n
-        θ = op_point(rng, kind, isempty(names) ? RMNight[] : OP_RM[1:length(names)])
+        θ = op_point(rng, kind, rm)     # offsets drawn for the nights fitted
         k > n ÷ 2 && (θ[1] = -π + 2π * (k - n ÷ 2 - 0.5) / (n ÷ 2))   # lambda round the circle
         bt = bespoke(θ)
         th, lJ = os_seat(kind === :joint_rv ? :joint : kind, θ, p;
@@ -161,7 +165,8 @@ end
             (-log(OS_ARS[2]) - hlog2π) + (-log(OS_K[2]) - hlog2π) +
             rv_box_C() + 3 * (-log(20.0) + tomo_box_C())
         w = op_check(:joint, d, names, p,
-                     θ -> os_bespoke_joint(θ, OP_TOMO, OP_RM[3:3]); C = C)
+                     θ -> os_bespoke_joint(θ, OP_TOMO, OP_RM[3:3]); C = C,
+                     rm = OP_RM[3:3])
         @info "parity, joint one night" w
     end
 end
