@@ -88,7 +88,7 @@ summarised.
 | `K_k1` | N(μ, σ) truncated at 0 | with velocities |
 | `sesinw_k1`, `secosw_k1` | fixed at 0 | `ecc = "free"` samples them |
 | `gamma_<tag>` | U(μ_n ± s) | μ_n the night's mean RV; s the Nereus γ rule: max(3 × largest per-night MAD, 3 × the night's std, 100 m/s) |
-| `sigma_<tag>` | HalfCauchy(median formal RV error, 3162) m/s | |
+| `sigma_<tag>` | HalfCauchy(median formal RV error), upper bound 2e4 m/s | the default RV jitter of every fit |
 | `gp_log_S0_<tag>` | U(ln 1e-2, ln 1e12) | |
 | `gp_log_Q_<tag>` | U(ln 0.2, ln 100) | |
 | `gp_log_omega0_<tag>` | U(ln 0.2, ln 60) | rad/day |
