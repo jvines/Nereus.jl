@@ -457,13 +457,117 @@ function spectroscopic_ld(theta::Theta{T}) where {T}
     return (zero(T), zero(T))
 end
 
+# Gauss-Legendre nodes and weights on [-1, 1], by Newton iteration on P_n.
+function _gauss_legendre(n::Int)
+    x = zeros(n); w = zeros(n)
+    for i in 1:n
+        z = cos(π * (i - 0.25) / (n + 0.5))
+        for _ in 1:100
+            p0, p1 = 1.0, z
+            for k in 2:n
+                p0, p1 = p1, ((2k - 1) * z * p1 - (k - 1) * p0) / k
+            end
+            dp = n * (z * p1 - p0) / (z * z - 1)
+            dz = p1 / dp
+            z -= dz
+            abs(dz) < 1e-15 && break
+        end
+        p0, p1 = 1.0, z
+        for k in 2:n
+            p0, p1 = p1, ((2k - 1) * z * p1 - (k - 1) * p0) / k
+        end
+        dp = n * (z * p1 - p0) / (z * z - 1)
+        x[i] = z; w[i] = 2 / ((1 - z * z) * dp * dp)
+    end
+    return x, w
+end
+
+const _OCC_GL_R = _gauss_legendre(12)     # radial nodes per ring segment
+const _OCC_GL_A = _gauss_legendre(24)     # angular nodes on a clipped arc
+const _OCC_N_FULL = 24                    # trapezoid nodes on a whole ring
+
+"""
+    occulted_moments(x, y, rr, u1, u2) -> (f, xc, yc)
+
+The occulted part of a quadratically limb-darkened star under a planet of
+radius `rr` (stellar radii) centred at sky position `(x, y)`: the occulted flux
+fraction `f = ∫ I dA / ∫_star I dA` over the overlap of the two discs, and the
+intensity-weighted centroid `(xc, yc)` of that overlap. Nonzero from first to
+fourth contact, so ingress and egress carry the anomaly of the part of the
+planet that is on the star; with the planet wholly on the disc `(xc, yc)` is
+the planet centre shifted by the limb-darkening gradient across it.
+
+Integrated in polar rings about the planet centre: on each ring the arc inside
+the star is found exactly (circle-circle intersection) and integrated by
+Gauss-Legendre, and the radial integral is split where rings start to cross
+the limb, so every piece is smooth. Generic in the number type (ForwardDiff).
+"""
+@inline function occulted_moments(x::Real, y::Real, rr::Real, u1::Real, u2::Real)
+    TT = promote_type(typeof(x), typeof(y), typeof(rr), typeof(u1), typeof(u2), Float64)
+    X, Y, R = TT(x), TT(y), TT(rr)
+    d = sqrt(X * X + Y * Y)
+    z0 = zero(TT)
+    (R > 0 && d < 1 + R) || return (z0, X, Y)
+    ex, ey = d > 1e-12 ? (X / d, Y / d) : (one(TT), z0)
+    F = z0; Fx = z0; Fy = z0
+    # Rings of radius s < |1 - d| are wholly on (d < 1) or wholly off (d > 1)
+    # the star; beyond that each ring crosses the limb.
+    s1 = min(abs(1 - d), R)
+    rxs, rws = _OCC_GL_R
+    axs, aws = _OCC_GL_A
+    if d < 1 && s1 > 0
+        h = s1 / 2
+        @inbounds for (u, wu) in zip(rxs, rws)
+            sr = h * (1 + u)
+            for m in 1:_OCC_N_FULL
+                ψ = 2 * TT(π) * (m - 1) / _OCC_N_FULL
+                sψ, cψ = sincos(ψ)
+                px = X + sr * (cψ * ex - sψ * ey)
+                py = Y + sr * (cψ * ey + sψ * ex)
+                I = _occ_intensity(px, py, u1, u2)
+                wgt = wu * h * sr * (2 * TT(π) / _OCC_N_FULL) * I
+                F += wgt; Fx += wgt * px; Fy += wgt * py
+            end
+        end
+    end
+    if s1 < R
+        h = (R - s1) / 2
+        @inbounds for (u, wu) in zip(rxs, rws)
+            sr = s1 + h * (1 + u)
+            # inside the star where cos ψ < k (ψ from the direction of the centre)
+            k = (1 - d * d - sr * sr) / (2 * d * sr)
+            k >= 1 && (k = one(TT) - eps(Float64))
+            k <= -1 && continue
+            α = TT(π) - acos(k)            # half-width of the arc about ψ = π
+            for (v, wv) in zip(axs, aws)
+                ψ = TT(π) + α * v
+                sψ, cψ = sincos(ψ)
+                px = X + sr * (cψ * ex - sψ * ey)
+                py = Y + sr * (cψ * ey + sψ * ex)
+                I = _occ_intensity(px, py, u1, u2)
+                wgt = wu * h * sr * wv * α * I
+                F += wgt; Fx += wgt * px; Fy += wgt * py
+            end
+        end
+    end
+    F > 0 || return (z0, X, Y)
+    norm = TT(π) * (1 - TT(u1) / 3 - TT(u2) / 6)
+    return (F / norm, Fx / F, Fy / F)
+end
+
+@inline function _occ_intensity(px, py, u1, u2)
+    μ = sqrt(max(1 - px * px - py * py, zero(px)))
+    return 1 - u1 * (1 - μ) - u2 * (1 - μ)^2
+end
+
 """
     point_occulted_flux(x, y, rr, u1, u2) -> f
 
 Occulted flux fraction of a POINT planet at sky position `(x, y)` (stellar
 radii): `rr² I(μ)/⟨I⟩` with quadratic limb darkening, zero unless the planet's
-centre is on the disc. The approximation the tomographic shadow model uses;
-see `ObliquityConfig.occultation`.
+centre is on the disc, so ingress and egress carry no anomaly. Only for
+`ObliquityConfig(occultation = :point)`; the default is the disc overlap
+([`occulted_moments`](@ref)).
 """
 @inline function point_occulted_flux(x, y, rr, u1, u2)
     (hypot(x, y) < 1) || return zero(promote_type(typeof(x), typeof(rr), typeof(u1)))
@@ -530,7 +634,13 @@ end
         z2 = x_sky * x_sky + y_sky * y_sky
         limit = 1 + state.rrs[r]
         z2 > limit * limit && return Δ
-        1 - _rm_disc_flux(state.ld_uniform, state.ld, sqrt(z2), state.rrs[r])
+        f = 1 - _rm_disc_flux(state.ld_uniform, state.ld, sqrt(z2), state.rrs[r])
+        # The occulted light moves at the velocity of the part of the star
+        # under the planet: its intensity-weighted centroid, not the planet's
+        # centre, which lies off the disc during ingress and egress.
+        f > 0 && ((_, x_sky, y_sky) = occulted_moments(x_sky, y_sky, state.rrs[r],
+                                                        state.u1, state.u2))
+        f
     end
     Δflux > 0 || return Δ
     @inbounds return Δ + if state.is_arome[r]

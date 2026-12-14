@@ -1520,7 +1520,7 @@ configuration (see `docs/src/obliquity.md`).
   `:disc` (default): the exact overlap of the planet's disc with the
   limb-darkened star, nonzero from first to fourth contact. `:point`: the
   planet as a point, `f = (R_p/R★)² I(μ)/⟨I⟩` at its centre, zero unless the
-  centre is on the disc (the approximation the tomographic shadow uses).
+  centre is on the disc. The tomographic shadow uses the disc overlap.
 - `spec_ld::Bool` -- allocate the quadratic limb-darkening pair of the
   spectroscopic band, `u1_spec` and `u2_spec`, read by the RM anomaly and the
   shadow. Without it (default) both read the first photometric instrument's

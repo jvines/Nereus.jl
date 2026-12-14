@@ -274,7 +274,11 @@ end
 function act_tomo_shadow_track(p)
     t, Tc, P, a_Rs, inc, vsini = _tomo_geom(p)
     _need(p, :lambda)
-    v = shadow_track(t, Tc, P, a_Rs, inc, Float64(_pget(p, :lambda)), vsini)
+    # With `rr` the track is the velocity of the occulted part of the star,
+    # first to fourth contact; without it, the planet centre while on the disc.
+    _opt(k) = haskey(p, k) && _pget(p, k) !== nothing ? Float64(_pget(p, k)) : 0.0
+    v = shadow_track(t, Tc, P, a_Rs, inc, Float64(_pget(p, :lambda)), vsini;
+                     rr = _opt(:rr), u1 = _opt(:u1), u2 = _opt(:u2))
     return Dict{String,Any}("t" => t, "v_shadow" => v,
                             "in_transit" => .!isnan.(v),
                             "n_in_transit" => count(!isnan, v))

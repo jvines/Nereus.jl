@@ -52,7 +52,9 @@ end
         λ = deg2rad(-47.0)
         s = simulate_tomogram(; SP..., λ = λ, sigma_pixel = 0.0, cadence = 632.0)
         g, R = tomogram_residuals(s.profiles, s.vgrid, s.in_transit; bervs = s.bervs)
-        tr = shadow_track(s.times, s.Tc, SP.P, SP.a_Rs, s.truth.inc, λ, SP.vsini)
+        # the velocity of the occulted part of the star, as the simulator draws it
+        tr = shadow_track(s.times, s.Tc, SP.P, SP.a_Rs, s.truth.inc, λ, SP.vsini;
+                          rr = SP.rr, u1 = 0.23, u2 = 0.15)
         for i in findall(s.in_transit)
             isfinite(tr[i]) || continue
             @test abs(g[argmin(view(R, i, :))] - tr[i]) < 1.0   # within 2 pixels
@@ -109,10 +111,12 @@ end
     @testset "snr scaling" begin
         mk(σ) = simulate_tomogram(; SP..., sigma_pixel = σ, cadence = 632.0).truth.snr_white
         @test mk(0.066) / mk(0.132) ≈ 2.0 rtol = 1e-8
-        # rr enters squared: half the radius ratio is a quarter of the signal.
+        # rr enters squared: half the radius ratio is about a quarter of the
+        # signal. Not exactly: the planet's disc spends a time ∝ rr in ingress
+        # and egress, so the smaller planet's shadow is full for longer.
         half = simulate_tomogram(; SP..., rr = SP.rr / 2, sigma_pixel = 0.066,
                                  cadence = 632.0).truth.snr_white
-        @test mk(0.066) / half ≈ 4.0 rtol = 0.02
+        @test 3.8 < mk(0.066) / half < 4.0
         # a single night at this cadence and noise is a marginal 3-4 sigma in
         # the white limit — which is why pooling exists.
         @test 2.5 < mk(0.066) < 5.0
