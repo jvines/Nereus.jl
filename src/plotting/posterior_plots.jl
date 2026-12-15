@@ -92,15 +92,17 @@ function plot_posteriors_lp(chains, params;
             ibest = argmax(lps)
 
             fig = Figure(size = figsize)
-            ax = Axis(fig[1, 1]; xlabel = _sci_label(nm, params; show_unit = false), ylabel = "log P")
+            ax = Axis(fig[1, 1]; xlabel = _sci_label(nm, params; show_unit = false), ylabel = "log P",
+                      xtickformat = _angle_tickformat(nm, params),
+                      xticks = _angle_tickvalues(nm, params))
             _lnp_density!(ax, v, lps; cbar = fig[1, 2])
             vmax  = v[ibest]
             vmean = mean(v)
             vlines!(ax, [vmax]; color = :black, linewidth = 1.6,
-                     label = "max = $(round(vmax, sigdigits = 7))")
+                     label = "max = $(round(_shown_value(vmax, nm, params), sigdigits = 7))")
             vlines!(ax, [vmean]; color = :black, linestyle = :dash,
                      linewidth = 1.6,
-                     label = "mean = $(round(vmean, sigdigits = 7))")
+                     label = "mean = $(round(_shown_value(vmean, nm, params), sigdigits = 7))")
             _inside_legend!(ax, v, lps; framevisible = false, labelsize = 12)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing

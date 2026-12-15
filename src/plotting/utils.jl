@@ -494,6 +494,29 @@ Score the measured legend box against every point, line segment and shading
 boundary. Try the four corners first, then the four mid-edges. The first clear
 position wins; otherwise return the least obstructed position.
 """
+# An angle is drawn on one contiguous chart (`_plot_angle_shift`): a mode across
+# zero stays whole, so its axis can run past 360 deg or below 0. Its numbers are
+# shown modulo one turn. `+ 0.0` turns a -0.0 into 0.0.
+_angle_shown(v::Real) = mod(round(Float64(v); digits = 8), 360.0) + 0.0
+_angle_ticklabels(vs) = Makie.showoff_minus(map(_angle_shown, vs))
+_angle_tickformat(name, params) =
+    first(_display_angle(name, params)) ? _angle_ticklabels : Makie.automatic
+# Tick positions on a step that divides one turn, so the labels read on through
+# 0 (240, 300, 0, 60) instead of jumping (300, 40, 140). At most ~6 ticks.
+const _ANGLE_TICK_STEPS = (0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0,
+                           20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0)
+function _angle_ticks(vmin, vmax)
+    span = vmax - vmin
+    (isfinite(span) && span > 0) || return Float64[]
+    s = something(findfirst(st -> span / st <= 6, _ANGLE_TICK_STEPS), length(_ANGLE_TICK_STEPS))
+    st = _ANGLE_TICK_STEPS[s]
+    return [round(k * st; digits = 8) for k in ceil(Int, vmin / st):floor(Int, vmax / st)]
+end
+_angle_tickvalues(name, params) =
+    first(_display_angle(name, params)) ? _angle_ticks : Makie.automatic
+# A value printed on an angle's figure (median, max, mean), modulo one turn.
+_shown_value(v, name, params) = first(_display_angle(name, params)) ? _angle_shown(v) : v
+
 function _best_legend_corner(ax, legend, geometry)
     best, overlaps = :rt, typemax(Int)
     for position in (:rt, :lt, :rb, :lb, :ct, :cb, :lc, :rc)

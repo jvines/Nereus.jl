@@ -30,6 +30,9 @@ const _ABBR = ("bisector_span"=>"BIS", "fwhm"=>"FWHM", "halpha"=>"Halpha",
 _abbr(s) = (o = String(s); for (k,v) in _ABBR; o = replace(o, k => v); end; o)
 # instrument/indicator token → math-safe \mathrm content (underscores → thin space)
 _mtxt(s) = replace(_abbr(s), "_" => "\\,")
+# An IAD instrument as a label shows it: a trailing catalogue id (the default
+# name `GaiaDR4_<source_id>`) is dropped, and GaiaDR<n> reads "Gaia DR<n>".
+_iad_display(r) = replace(replace(String(r), r"_\d{6,}$" => ""), r"^GaiaDR(\d+)$" => s"Gaia_DR\1")
 
 # One underscore-separated token → LaTeX: symbol words become commands, single
 # letters stay italic variables, multi-letter words are upright text.
@@ -75,6 +78,8 @@ function _sci_sym(name)
         base == "eta"      && return "\\eta_{$k}"
         return _sym_sub(base, k)
     end
+    startswith(s, "sigma_iad_") &&
+        return "\\sigma_{\\mathrm{IAD,\\,$(_mtxt(_iad_display(s[11:end])))}}"
     for (pre, sym) in (("gamma","\\gamma"), ("sigma","\\sigma"), ("jitter","\\sigma"))
         startswith(s, pre*"_") &&
             return "$(sym)_{\\mathrm{$(_mtxt(s[length(pre)+2:end]))}}"
@@ -165,6 +170,7 @@ function _sci_sym_u(name)
         base == "eta"      && return "η" * ks
         return _sym_sub_u(base) * ks
     end
+    startswith(s, "sigma_iad_") && return "σ IAD, " * _utxt(_iad_display(s[11:end]))
     for (pre, sym) in (("gamma","γ"), ("sigma","σ"), ("jitter","σ"))
         startswith(s, pre*"_") && return sym * " " * _utxt(s[length(pre)+2:end])
     end
@@ -312,7 +318,9 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
             med = median(hpd_v)
             vmax = v[argmax(lp)]
             fig = Figure(size=figsize)
-            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P")
+            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P",
+                      xtickformat=_angle_tickformat(nm, params),
+                      xticks=_angle_tickvalues(nm, params))
             isempty(disc) || scatter!(ax, v[disc], lp[disc]; color=(_TAB.cyan,0.35),
                                       markersize=3, strokewidth=0, rasterize=2)
             scatter!(ax, v[keep], lp[keep]; color=(_TAB.pink,0.5),
@@ -358,7 +366,9 @@ function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
                 (hpd = hpd[round.(Int, range(1, length(hpd); length=max_points))])
             med = median(v[hpd]); vmax = v[argmax(lp)]
             fig = Figure(size=figsize)
-            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P")
+            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P",
+                      xtickformat=_angle_tickformat(nm, params),
+                      xticks=_angle_tickvalues(nm, params))
             scatter!(ax, v[hpd], lp[hpd]; color=(_TAB.cyan,0.45),
                      markersize=3, strokewidth=0, rasterize=2)
             vlines!(ax, [med];  color=_TAB.purple, linewidth=1.8, label="median")
@@ -402,7 +412,9 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
             z = σ > 0 ? (x .- μ) ./ σ : zeros(length(x))
             skew = mean(z .^ 3); kurt = mean(z .^ 4) - 3
             fig = Figure(size=figsize)
-            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="density")
+            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="density",
+                      xtickformat=_angle_tickformat(nm, params),
+                      xticks=_angle_tickvalues(nm, params))
             hist!(ax, x; bins=40, normalization=:pdf,
                   color=(_TAB.cyan,0.55), strokewidth=0)
             if σ > 0
@@ -411,7 +423,7 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
                 lines!(ax, xs, pdf; color=_TAB.pink, linewidth=2.2)
             end
             vlines!(ax, [median(x)]; color=_TAB.purple, linewidth=1.8)
-            txt = "μ = $(round(μ,sigdigits=5))\nσ = $(round(σ,sigdigits=4))\n" *
+            txt = "μ = $(round(_shown_value(μ, nm, params),sigdigits=5))\nσ = $(round(σ,sigdigits=4))\n" *
                   "skew = $(round(skew,sigdigits=3))\nkurt = $(round(kurt,sigdigits=3))"
             text!(ax, 0.97, 0.97; text=txt, align=(:right,:top), space=:relative,
                   fontsize=13, color=:black)
@@ -500,6 +512,8 @@ function plot_traces_grouped(chains, params; output::Union{Nothing,String}=nothi
             axs = Axis[]
             for (i, n) in enumerate(ns)
                 ax = Axis(fig[i, 1]; ylabel=_sci_ylabel(n, params),
+                          ytickformat=_angle_tickformat(n, params),
+                          yticks=_angle_tickvalues(n, params),
                           xlabel=(i == np ? "Iteration" : ""))
                 # hide ALL x-decorations (incl. ticks) on upper panels — the
                 # protruding ticks were the gap; rowgap=0 then truly glues them.

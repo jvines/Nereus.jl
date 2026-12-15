@@ -254,12 +254,19 @@ end
 
 # An increasing scalar map, so corners/traces can scan the full sample for its
 # offset and convert only the draws they render (and the extrema they pin).
-function _sci_value_transform(values, name, params)
+# (is an angle, stored in radians) for a parameter as plots and tables show it.
+function _display_angle(name, params)
     unit, radians = sci_param_unit(name, params)
     if unit != "deg" && !radians
-        haskey(circular_windows(params), String(name)) || return identity
+        haskey(circular_windows(params), String(name)) || return (false, false)
         radians = true
     end
+    return (true, radians)
+end
+
+function _sci_value_transform(values, name, params)
+    angle, radians = _display_angle(name, params)
+    angle || return identity
     to_deg = radians ? rad2deg : identity
     shift = _plot_angle_shift(to_deg(x) for x in values)
     return x -> to_deg(x) - shift
