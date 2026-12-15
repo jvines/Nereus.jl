@@ -498,7 +498,18 @@ position wins; otherwise return the least obstructed position.
 # zero stays whole, so its axis can run past 360 deg or below 0. Its numbers are
 # shown modulo one turn. `+ 0.0` turns a -0.0 into 0.0.
 _angle_shown(v::Real) = mod(round(Float64(v); digits = 8), 360.0) + 0.0
-_angle_ticklabels(vs) = Makie.showoff_minus(map(_angle_shown, vs))
+# Self-contained (no Makie internals): the fewest decimals that show every tick
+# exactly, the same count for all of them.
+function _angle_ticklabels(vs)
+    m = map(_angle_shown, vs)
+    d = something(findfirst(k -> all(x -> abs(x - round(x; digits = k)) < 1e-7, m), 0:8), 9) - 1
+    return [d == 0 ? string(round(Int, x)) : _fixed_decimals(x, d) for x in m]
+end
+function _fixed_decimals(x, d)
+    s = string(round(Int, x * 10^d))
+    s = lpad(s, d + 1, '0')
+    return s[1:end-d] * "." * s[end-d+1:end]
+end
 _angle_tickformat(name, params) =
     first(_display_angle(name, params)) ? _angle_ticklabels : Makie.automatic
 # Tick positions on a step that divides one turn, so the labels read on through
