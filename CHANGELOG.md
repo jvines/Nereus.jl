@@ -15,6 +15,8 @@ git history (`git log --first-parent develop`).
 
 - **Plotted angles stay within one turn.** Angle plots now shift every draw by the same whole turn so their circular mean lies between 0 and 360 degrees, preserving contiguous modes across zero. Corner plots, posterior histograms, traces and science tables use the same convention.
 
+- **A stop signal can no longer hang or kill a checkpointing sampler.** The SIGTERM / SIGINT handler was Julia code, which must pass a garbage-collector safepoint: a signal landing while the collector stopped the world left the process deadlocked, or dead by SIGSEGV with no output and no checkpoint. The handler is now libc's `sigignore`, which only marks the signal as received; the sampler reads that mark at its next step boundary and stops as before.
+
 - **Ctrl-C can no longer hang a later fit.** `pt_emcee` and `transdim_pt_emcee` hold an interrupt until the step in flight ends, so it is never thrown inside output or a lock. Thrown there, it could leave a file lock held after the graceful stop, and the next threaded region could then hang. As before, the step it lands in is dropped.
 
 - **Sky orbits fit the plotted points.** The drawn orbit comes from the dominant period/inclination/Ω mode of the panel's draws, and the plotted astrometric points, O−C and errors are corrected with that orbit's own parallax, offsets and other nuisance terms instead of posterior medians.

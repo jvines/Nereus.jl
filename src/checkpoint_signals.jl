@@ -6,9 +6,22 @@ const _CHECKPOINT_SIGNAL_USERS = Ref(0)
 const _CHECKPOINT_SIGNAL_HANDLER = Ref{Ptr{Cvoid}}(C_NULL)
 const _CHECKPOINT_STEP_HOOK = Ref{Union{Nothing,Function}}(nothing)
 
-function _checkpoint_signal_handler(sig::Cint)::Cvoid
-    Threads.atomic_cas!(_CHECKPOINT_SIGNAL, Cint(0), sig)
-    return nothing
+# The OS handler is libc's own `sigignore`: on SIGTERM/SIGINT it sets that
+# signal's disposition to SIG_IGN, nothing else. No Julia code runs in signal
+# context: a Julia @cfunction entered there must pass a GC safepoint, and a
+# signal landing while the GC stops the world left thread 1 waiting for the GC
+# from inside the handler (deadlock) or killed the process by SIGSEGV with no
+# output. Sampler boundaries read the dispositions back (two sigaction calls).
+_checkpoint_signal_handler_ptr() = cglobal(:sigignore)
+
+const _SIG_IGN = Ptr{Cvoid}(1)
+
+function _checkpoint_signal_ignored(sig)
+    act = zeros(UInt64, 32)
+    ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{Cvoid}), sig, C_NULL, act) == 0 ||
+        return false
+    # sa_handler is the first field of struct sigaction on glibc and Darwin.
+    return reinterpret(Ptr{Cvoid}, act[1]) == _SIG_IGN
 end
 
 struct _CheckpointSignalStop <: Exception
@@ -64,9 +77,7 @@ function _checkpoint_signal_begin(checkpoint)
                 saved_actions = false
                 try
                     _CHECKPOINT_SIGNAL[] = 0
-                    # Compile/warm the callback before a signal can enter it.
-                    _checkpoint_signal_handler(Cint(0))
-                    handler = @cfunction(_checkpoint_signal_handler, Cvoid, (Cint,))
+                    handler = _checkpoint_signal_handler_ptr()
                     _CHECKPOINT_SIGNAL_HANDLER[] = handler
                     # Capture BOTH complete actions before changing either one.
                     for (i, sig) in enumerate((Base.SIGTERM, Base.SIGINT))
@@ -127,7 +138,19 @@ function _checkpoint_signal_end(scope)
     return nothing
 end
 
-_checkpoint_signal_pending() = _CHECKPOINT_SIGNAL[] != 0
+# Only while Nereus owns the dispositions does SIG_IGN mean "a signal came":
+# outside that window it may be the user's own choice.
+function _checkpoint_signal_pending()
+    _CHECKPOINT_SIGNAL[] != 0 && return true
+    _CHECKPOINT_SIGNAL_USERS[] == 0 && return false
+    for sig in (Base.SIGTERM, Base.SIGINT)
+        if _checkpoint_signal_ignored(sig)
+            Threads.atomic_cas!(_CHECKPOINT_SIGNAL, Cint(0), Cint(sig))
+            return true
+        end
+    end
+    return false
+end
 
 # Chains that share adaptive circular charts must not leave a re-cut while
 # another participant is still approaching it. Reserve each chain's next
