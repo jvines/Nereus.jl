@@ -136,7 +136,9 @@ function plot_trace(chains, params;
             to_unit = _sci_value_transform(samp_arr, name, params)
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1];
-                        xlabel="Iteration", ylabel=_sci_label(name, params; show_unit = false))
+                        xlabel="Iteration", ylabel=_sci_label(name, params; show_unit = false),
+                        ytickformat=_angle_tickformat(name, params),
+                        yticks=_angle_tickvalues(name, params))
             # Multi-chain: separate thin lines so the eye can spot stuck
             # walkers / mode-hopping, in ONE plot object. CairoMakie's vector
             # exporter allocates an axis-sized raster per rasterized object;
@@ -211,6 +213,8 @@ function plot_histograms(chains, params;
             end
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params),
+                      xtickformat=_angle_tickformat(name, params),
+                      xticks=_angle_tickvalues(name, params),
                       ylabel=d.logx ? "Density (per log₁₀ unit)" : "Density",
                       xscale=d.logx ? log10 : identity)
             if d.logx
@@ -227,7 +231,7 @@ function plot_histograms(chains, params;
             xlims!(ax, d.limits...)
 
             # Stats text box
-            stats_text = "median = $(round(d.median; digits=4))\n" *
+            stats_text = "median = $(round(_shown_value(d.median, name, params); digits=4))\n" *
                          "+$(round(d.q84 - d.median; digits=4))\n" *
                          "-$(round(d.median - d.q16; digits=4))"
             text!(ax, 0.95, 0.95; text=stats_text,
@@ -328,7 +332,9 @@ function plot_posteriors(chains, params;
 
             # Full posterior
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior")
+            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior",
+                      xtickformat=_angle_tickformat(name, params),
+                      xticks=_angle_tickvalues(name, params))
             _lnp_density!(ax, samp, lp; cbar = fig[1, 2])
             _keep_fig!(figs, name, fig)
             if output !== nothing
@@ -341,7 +347,9 @@ function plot_posteriors(chains, params;
             cherry_mask = (lp_max .- lp) .< 2 * log(150)
             if count(cherry_mask) > 10
                 fig2 = Figure(; size=figsize)
-                ax2 = Axis(fig2[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior")
+                ax2 = Axis(fig2[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior",
+                           xtickformat=_angle_tickformat(name, params),
+                           xticks=_angle_tickvalues(name, params))
                 _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask]; cbar = fig2[1, 2])
                 if output !== nothing
                     _save_plot(joinpath(output, "posteriors",
@@ -659,9 +667,12 @@ function plot_corner(chains, params;
         syms = Tuple(Symbol.(pnames))
         data_nt = NamedTuple{syms}(Tuple(f.(view(c, keep)) for (c, f) in zip(cols, to_unit)))
         # Thinned: pin each panel to the full sample's range (see docstring).
-        pin = length(keep) < n_draws ?
-            (; axis = NamedTuple{syms}(Tuple(
-                _corner_lims(c, f) for (c, f) in zip(cols, to_unit)))) : (;)
+        thinned = length(keep) < n_draws
+        axis_kw = Tuple(merge(thinned ? _corner_lims(c, f) : (;),
+                              first(_display_angle(name, params)) ?
+                                  (; ticks = _angle_ticks, tickformat = _angle_ticklabels) : (;))
+                        for (c, f, name) in zip(cols, to_unit, pnames))
+        pin = all(isempty, axis_kw) ? (;) : (; axis = NamedTuple{syms}(axis_kw))
         labels = Dict{Symbol, Any}(Symbol(name) => _sci_label(name, params)
                                    for name in pnames)
 
