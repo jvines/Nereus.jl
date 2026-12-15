@@ -145,6 +145,9 @@ end
     @test fmt([180.0, 270, 360, 450, 540]) == ["180", "270", "0", "90", "180"]
     @test fmt([-90.0, 0, 90]) == ["270", "0", "90"]
     @test fmt([359.99999999999, 720.0]) == ["0", "0"]
+    @test fmt([359.5, 359.75, 360.0, 360.25]) == ["359.50", "359.75", "0.00", "0.25"]
+    @test fmt([0.1, 0.2, 0.3]) == ["0.1", "0.2", "0.3"]
+    @test fmt(Float64[]) == String[]
     @test Nereus._shown_value(380.0, "Mo_k1", params) ≈ 20
     @test Nereus._shown_value(380.0, "P_k1", params) == 380
     @test Nereus._angle_tickformat("P_k1", params) === Makie.automatic
