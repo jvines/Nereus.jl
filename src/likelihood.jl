@@ -684,8 +684,9 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
     isfinite(lp_ext) || return convert(T, -Inf)
 
     # --- Astrometry log-likelihoods (relative + HGCA) ----------------
-    # No-op when data.relastrom and data.hgca are both nothing.
-    ll_astrom = astrom_log_likelihood(theta, data)
+    # No-op when data.relastrom and data.hgca are both nothing. The IAD
+    # residual vector comes from the workspace.
+    ll_astrom = astrom_log_likelihood(theta, data; iad_r = ws.iad_r)
     isfinite(ll_astrom) || return convert(T, -Inf)
 
     # Indicator floor: zero unless an IndicatorFloor noise model is active.

@@ -163,6 +163,37 @@ using ForwardDiff
         # neighbour refinement would fail; the residual guard sends those to a
         # full solve instead.
         @test worst < 1e-9
+
+        # Several companions take the same grouped path, one head state per
+        # companion (HIP 107122: b at 360 d plus B at 8.4 au through 584 DR4
+        # CCDs). Each companion is refined from its own head, so mixing a
+        # short, eccentric orbit that falls back to full solves with a wide one
+        # that never does must still give the per-abscissa answer.
+        mk() = begin
+            P     = exp(log(0.8) + (log(20_000.0) - log(0.8)) * rand(rng))
+            e     = 0.999 * rand(rng)
+            M_sec = exp(log(1e-3) + (log(0.4) - log(1e-3)) * rand(rng))
+            orb = Nereus.build_orbit(P, e, 2π*rand(rng), 2π*rand(rng),
+                                     acos(2*rand(rng) - 1), 0.9, M_sec,
+                                     57000.0 + 500*rand(rng), 20.0)
+            Nereus._reflex_kernel(orb, M_sec)
+        end
+        for K in (2, 3, 4)
+            worst_K = 0.0
+            for _ in 1:60
+                ks = [mk() for _ in 1:K]
+                Nereus._iad_residuals_kernels!(r1, iad, ks, 20.0)
+                Nereus._iad_residuals_generic!(r2, iad, ks, 20.0)
+                worst_K = max(worst_K, maximum(abs.(r1 .- r2)))
+            end
+            @test worst_K < 1e-9
+        end
+        # A single companion still lands on exactly what the K-companion loop
+        # gives it: the grouped loop has one code path for every K.
+        k1 = mk()
+        Nereus._iad_residuals_kernels!(r1, iad, [k1], 20.0)
+        Nereus._iad_residuals_grouped!(r2, iad, (k1,), 20.0)
+        @test r1 == r2
     end
 
     @testset "ForwardDiff flows through the kernel" begin
