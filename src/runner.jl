@@ -610,8 +610,26 @@ function _validate_config(cfg::AbstractDict)
                 push!(errs, "model.external_priors[$i] missing `quantity`"); continue
             end
             q = String(_get(e, :quantity))
-            q in ("ecc", "rho_s") || push!(errs,
-                "model.external_priors[$i].quantity=`$q` unknown (known: ecc, rho_s)")
+            q in ("ecc", "rho_s", "joint_normal") || push!(errs,
+                "model.external_priors[$i].quantity=`$q` unknown " *
+                "(known: ecc, rho_s, joint_normal)")
+            if q == "joint_normal"
+                miss = [k for k in ("names", "mean", "cov") if !_has(e, Symbol(k))]
+                if !isempty(miss)
+                    push!(errs, "model.external_priors[$i] (joint_normal) missing " *
+                                join(("`$k`" for k in miss), ", "))
+                else
+                    try
+                        _joint_normal_from_cfg(e)
+                    catch err
+                        err isa Union{ArgumentError, DimensionMismatch, MethodError,
+                                      InexactError} || rethrow()
+                        push!(errs, "model.external_priors[$i] (joint_normal): " *
+                                    sprint(showerror, err))
+                    end
+                end
+                continue
+            end
             if !_has(e, :prior)
                 push!(errs, "model.external_priors[$i] missing `prior`"); continue
             end
@@ -1031,6 +1049,13 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
     obliquity === nothing ||
         (inst_names_rv = _add_obliquity_data!(kw, inst_names_rv, data_cfg, obliquity; conv = conv))
 
+    # The epoch the Mo / Tp anchors and the RV trend are measured from. Omitted,
+    # `Data` takes the median data time, which moves with the data set; set it
+    # to carry phase priors from one data set's posterior to another's. Full
+    # BJD_TDB unless the data block declares `time_format`.
+    if _has(data_cfg, :t_ref)
+        kw[:t_ref] = only(conv([_get(data_cfg, :t_ref)], data_cfg, "data.t_ref"))
+    end
     data = Data(; kw...)
     return data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
            iad_outliers, gaia_dr4 === nothing ? nothing : gaia_dr4.provenance
@@ -2080,8 +2105,19 @@ function _prior_args_to_bjd(name, spec, args, star)
     return out
 end
 
+# `cov` is a list of rows, as JSON writes a matrix.
+function _joint_normal_from_cfg(spec)
+    rows = collect(_get(spec, :cov))
+    d = length(rows)
+    all(r -> length(r) == d, rows) || throw(ArgumentError(
+        "`cov` must be a square list of $d rows of $d numbers"))
+    Σ = [Float64(rows[i][j]) for i in 1:d, j in 1:d]
+    return JointNormalPrior(collect(_get(spec, :names)), collect(_get(spec, :mean)), Σ)
+end
+
 function _build_external_prior(spec)
     q = Symbol(_get(spec, :quantity; required = true))
+    q === :joint_normal && return ExternalPrior(_joint_normal_from_cfg(spec))
     pr = _get(spec, :prior; required = true)
     T = _prior_constructor(_get(pr, :type; required = true))
     args = collect(_get(pr, :args; default = Any[]))
