@@ -48,6 +48,35 @@ a stellar-density prior) that `rv_log_likelihood` adds to its value. They are
 priors, not data: `model_stats` subtracts them to report the likelihood alone.
 `-Inf` as soon as one is not finite.
 """
+# A `JointNormalPrior`'s term: the Gaussian's log-density at the listed
+# parameters, minus their own marginal log-priors, so that the Gaussian replaces
+# those priors (see its docstring). The marginals are read from the layout's
+# CURRENT priors, whose windows a re-chart may have moved; a wrapped angle's
+# residual is the same in any window.
+function _joint_normal_lp(jp::JointNormalPrior, theta::Theta{T}) where {T}
+    L = theta.params.layout
+    d = length(jp.names)
+    q = zero(T)
+    lm = zero(T)
+    @inbounds for i in 1:d
+        vi = L.name_to_idx[jp.names[i]]
+        xi = theta.values[vi]
+        u = findfirst(==(vi), L.unfrozen_idx)
+        lm += logpdf(L.unfrozen_priors[u], xi)
+        ri = _joint_resid(xi, jp.mean[i], jp.wrap[i])
+        q += ri * jp.prec[i, i] * ri
+        for j in (i + 1):d
+            rj = _joint_resid(theta.values[L.name_to_idx[jp.names[j]]],
+                              jp.mean[j], jp.wrap[j])
+            q += 2 * ri * jp.prec[i, j] * rj
+        end
+    end
+    isfinite(lm) || return convert(T, -Inf)
+    return jp.lognorm - q / 2 - lm
+end
+
+@inline _joint_resid(x, μ, wrap::Bool) = wrap ? rem2pi(x - μ, RoundNearest) : x - μ
+
 function _external_prior_lp(theta::Theta{T}, p_idx) where {T}
     lp_ext = zero(T)
     for ep in theta.params.config.external_priors
@@ -59,6 +88,8 @@ function _external_prior_lp(theta::Theta{T}, p_idx) where {T}
             end
         elseif ep.quantity === :rho_s && !ep.per_planet
             lp_ext += logpdf(ep.prior, rho_s(theta))
+        elseif ep.quantity === :joint_normal
+            lp_ext += _joint_normal_lp(ep.prior, theta)
         end
         isfinite(lp_ext) || return convert(T, -Inf)
     end

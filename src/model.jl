@@ -1372,6 +1372,64 @@ end
 # =====================================================================
 
 """
+    JointNormalPrior(names, mean, cov)
+
+A correlated Gaussian prior over several SAMPLED parameters, e.g. a previous
+posterior's mean and covariance over `P_k1, K_k1, sesinw_k1, secosw_k1,
+phic_k1`. Give it to a model as `ExternalPrior(JointNormalPrior(...))`, or in a
+job config as a `model.external_priors` entry with `quantity = "joint_normal"`.
+
+It REPLACES the listed parameters' own priors rather than multiplying them: the
+term added to the log-density is `log N(x; mean, cov)` minus the parameters'
+marginal log-priors, so the prior the model states on them is the Gaussian,
+restricted to their prior bounds, and the evidence stays that of a normalised
+prior. Keep those bounds wide enough to hold the Gaussian, or its mass outside
+them is lost. Engines that draw from the marginal priors (nested sampling, prior
+starts) see the Gaussian through the likelihood, as every external prior does.
+
+A full-circle angle in `names` (Mo, φ_c, Ω, ...) enters through its residual
+wrapped into (−π, π]: a wrapped normal, exact for σ ≪ 2π, and independent of
+where the angle's window was re-charted during the run.
+
+`names` must be distinct sampled parameters of the model (checked when the model
+is built); `cov` must be symmetric positive-definite.
+"""
+mutable struct JointNormalPrior
+    names::Vector{String}
+    mean::Vector{Float64}
+    cov::Matrix{Float64}
+    prec::Matrix{Float64}      # cov⁻¹
+    lognorm::Float64           # −½ log det cov − (d/2) log 2π
+    wrap::Vector{Bool}         # full-circle angle: residual wrapped into (−π, π]
+end
+
+function JointNormalPrior(names, mean, cov)
+    nm = String[String(n) for n in names]
+    μ  = Float64[Float64(m) for m in mean]
+    Σ  = Matrix{Float64}(cov)
+    d  = length(nm)
+    d >= 1 || throw(ArgumentError("JointNormalPrior needs at least one parameter name"))
+    allunique(nm) || throw(ArgumentError("JointNormalPrior: repeated names in $(nm)"))
+    length(μ) == d || throw(ArgumentError(
+        "JointNormalPrior: $(d) names but $(length(μ)) mean entries"))
+    size(Σ) == (d, d) || throw(ArgumentError(
+        "JointNormalPrior: $(d) names but a $(size(Σ, 1))×$(size(Σ, 2)) covariance"))
+    all(isfinite, μ) && all(isfinite, Σ) || throw(ArgumentError(
+        "JointNormalPrior: mean and covariance must be finite"))
+    sc = maximum(abs, Σ)
+    maximum(abs, Σ .- Σ') <= 1e-10 * sc || throw(ArgumentError(
+        "JointNormalPrior: the covariance is not symmetric"))
+    S = LinearAlgebra.Symmetric((Σ .+ Σ') ./ 2)
+    F = LinearAlgebra.cholesky(S; check = false)
+    LinearAlgebra.issuccess(F) || throw(ArgumentError(
+        "JointNormalPrior: the covariance is not positive-definite"))
+    prec = Matrix(inv(F))
+    prec = (prec .+ prec') ./ 2
+    lognorm = -LinearAlgebra.logdet(F) / 2 - d / 2 * log(2π)
+    return JointNormalPrior(nm, μ, Matrix(S), prec, lognorm, fill(false, d))
+end
+
+"""
     ExternalPrior
 
 A prior on a derived quantity (not a direct sampled parameter). Evaluated
@@ -1382,6 +1440,8 @@ the prior acts on a value computed from sampled parameters (e.g.,
 eccentricity derived from √e sin ω / √e cos ω).
 
 # Supported quantities
+- `:joint_normal` — a correlated Gaussian over several sampled parameters
+  ([`JointNormalPrior`](@ref)); build it with `ExternalPrior(JointNormalPrior(...))`
 - `:ecc`   — eccentricity (per-planet, evaluated for each active planet)
 - `:rho_s` — stellar density in SOLAR units, ρ★/ρ☉ with ρ☉ = `RHO_SUN_CGS` ≈ 1.4098 g/cm³, as
   `rho_s` is sampled (global, evaluated once)
@@ -1399,11 +1459,13 @@ ExternalPrior(:rho_s, NormalPrior(1.4, 0.1),  false)   # ρ★ = 1.4 ± 0.1 ρ�
 """
 struct ExternalPrior
     quantity::Symbol
-    prior::PriorSpec
+    prior::Union{PriorSpec, JointNormalPrior}
     per_planet::Bool
 end
 
-const _VALID_EXTERNAL_QUANTITIES = (:ecc, :rho_s)
+ExternalPrior(jp::JointNormalPrior) = ExternalPrior(:joint_normal, jp, false)
+
+const _VALID_EXTERNAL_QUANTITIES = (:ecc, :rho_s, :joint_normal)
 
 # =====================================================================
 # CompanionLight — the light of a single-lined astrometric companion
@@ -2205,6 +2267,30 @@ function needs_plx_slot(config, data)
     return data.iad !== nothing && n_iad(data.iad) > 0
 end
 
+"""
+    reads_primary_mass(config) -> Bool
+
+Whether the likelihood reads the primary mass M★ even without an astrometric
+planet: under `mass = :a_driven` (P from a through Kepler's third law) and
+`:M_sec_driven` (K from M_sec through the mass function) every RV planet does.
+Under `:K_driven` an RV-only model reads it nowhere; only derived masses do.
+"""
+reads_primary_mass(config) =
+    config.max_kplanet > 0 &&
+    config.parametrization.mass in (:a_driven, :M_sec_driven)
+
+"""
+    needs_mpri_slot(config) -> Bool
+
+Whether the layout carries an `M_pri` slot. Always with an astrometric planet
+(it scales the reflex). Without one, when the likelihood reads M★
+([`reads_primary_mass`](@ref)) and the priors give `M_pri`: that prior is then
+sampled (or held, if fixed) instead of M★ being pinned at `M_s`.
+"""
+needs_mpri_slot(config) =
+    any(has_as(m) for m in config.planet_modes) ||
+    (reads_primary_mass(config) && haskey(config.priors, "M_pri"))
+
 
 """
     _build_layout(config::ParamsConfig) -> ParamsLayout
@@ -2485,15 +2571,16 @@ function _build_layout(config::ParamsConfig; data::Union{Data, Nothing}=nothing)
     # RV-only). The IAD abscissae carry the parallactic wobble whatever the
     # orbit, so the single-star model -- zero reflex, the same sampled ϖ and the
     # same marginalised position/proper motion -- needs it as much as K = 1
-    # does; without the slot ϖ would silently read as 0. M_pri only scales a
-    # reflex, so it exists only with an astrometric planet.
+    # does; without the slot ϖ would silently read as 0. M_pri exists with an
+    # astrometric planet, and in an RV-only model whose likelihood reads M★ when
+    # the priors give it (`needs_mpri_slot`).
     plx_idx = 0
     m_pri_idx = 0
     if needs_plx_slot(config, data)
         push!(names, "plx")
         plx_idx = length(names)
     end
-    if any(has_as(m) for m in config.planet_modes)
+    if needs_mpri_slot(config)
         push!(names, "M_pri")
         m_pri_idx = length(names)
     end

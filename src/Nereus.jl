@@ -244,7 +244,7 @@ export
     # Physical validation
     PHYSICAL_BOUNDS, extract_base_name, physical_bounds, validate_physical,
     # Model configuration
-    ExternalPrior,
+    ExternalPrior, JointNormalPrior,
     CompanionLight, resolve_companion_light, companion_beta, companion_dG,
     ms_abs_G, light_fraction, photocentre_mass,
     PlanetDataSources, has_rv, has_pm, has_as, has_rm, has_ttv,

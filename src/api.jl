@@ -1503,6 +1503,7 @@ that is the only sensible choice for each, and getting it wrong is silent.
 """
 _as_external(::Nothing) = ExternalPrior[]
 _as_external(v::Vector{ExternalPrior}) = v
+_as_external(jp::JointNormalPrior) = [ExternalPrior(jp)]
 _as_external(e::Union{AbstractDict, NamedTuple}) = _as_external([e])
 function _as_external(v::AbstractVector)
     out = ExternalPrior[]
@@ -1512,8 +1513,12 @@ function _as_external(v::AbstractVector)
         haskey(d, "quantity") || throw(ArgumentError(
             "external_priors entry needs a `quantity` (ecc or rho_s)"))
         q = Symbol(String(d["quantity"]))
+        if q === :joint_normal
+            push!(out, ExternalPrior(_joint_normal_from_cfg(d)))
+            continue
+        end
         q in (:ecc, :rho_s) || throw(ArgumentError(
-            "external prior quantity $(repr(q)) unknown; use :ecc or :rho_s"))
+            "external prior quantity $(repr(q)) unknown; use :ecc, :rho_s or :joint_normal"))
         haskey(d, "prior") || throw(ArgumentError(
             "external_priors entry for $(q) needs a `prior`"))
         pr = d["prior"]
