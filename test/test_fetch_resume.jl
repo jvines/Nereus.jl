@@ -57,6 +57,14 @@ function _serve(payload::Vector{UInt8}; range::Bool = true, cut::Ref{Int} = Ref(
                 end
             end
             flush(sock)
+            # Graceful shutdown: send FIN, then wait for the client to close.
+            # A bare close() can reset the connection before the client has
+            # read the tail of the body (on a 1-CPU or loaded host the
+            # transfer died at 294912 of 300000 bytes on every attempt).
+            closewrite(sock)
+            while !eof(sock)
+                readavailable(sock)
+            end
         catch
         finally
             close(sock)
