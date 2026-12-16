@@ -236,6 +236,12 @@ rather than a single number trusted.
   // reduced values as that mission's time. Undeclared reduced times are refused.
   // ---- Data (at least ONE of these; src/runner.jl:574-663) ----------
   "data": {
+    "t_ref": 2459000.0,                    // optional, full BJD_TDB: the epoch the Mo / Tp anchors and
+                                           //   the RV trend are measured from. Omit it for the median
+                                           //   data time (RV, else photometry, else astrometry). Set it
+                                           //   to carry Mo priors from one data set's posterior to
+                                           //   another's, where the median epoch differs. phic has its
+                                           //   own epoch, model.parametrization.t_ref_c.
     "rv": {                                // omit for transit-only / astrometry-only
       // EITHER a CSV file …
       "csv": "/work/in/rvs.csv",
@@ -411,10 +417,25 @@ rather than a single number trusted.
     //   per_planet defaults from the quantity (true for ecc, false for rho_s).
     // The ecc prior is not cosmetic on a sparse, activity-contaminated RV:
     // uniform sesinw/secosw implies p(e) ∝ e, which rails e → 1.
+    //             "joint_normal" — a correlated Gaussian over SAMPLED parameters,
+    //               e.g. a previous posterior's mean and covariance. `cov` is a list
+    //               of rows. It REPLACES the listed parameters' own priors (their
+    //               marginal log-priors are subtracted), so keep their prior bounds
+    //               wide enough to hold it. A full-circle angle (Mo, phic, Omega) enters
+    //               through its residual wrapped into (−π, π]. The names must be
+    //               sampled parameters of the model, each in at most one joint prior.
     "external_priors": [
       { "quantity": "ecc",
         "prior": { "type": "NormalPrior", "args": [0.0, 0.3] },
-        "per_planet": true }
+        "per_planet": true },
+      { "quantity": "joint_normal",
+        "names": ["P_k1", "K_k1", "sesinw_k1", "secosw_k1", "phic_k1"],
+        "mean":  [360.2, 41.3, 0.12, -0.31, 1.05],
+        "cov":   [[0.25, 0.01, 0.0,    0.0,     0.0  ],
+                  [0.01, 0.64, 0.0,    0.0,     0.0  ],
+                  [0.0,  0.0,  0.0025, 0.0,     0.0  ],
+                  [0.0,  0.0,  0.0,    0.0016, -0.0019],
+                  [0.0,  0.0,  0.0,   -0.0019,  0.0036]] }
     ]
   },
 
@@ -425,6 +446,11 @@ rather than a single number trusted.
   //   RM:          v_sin_i_star (m/s; default LogUniformPrior(500,100000)),
   //                lambda_k1 (rad; default UniformPrior(-π, π))   — src/default_priors.jl:447,487
   //   Systemic:    plx, M_pri, trend_1, trend_2
+  //                M_pri exists with an astrometric planet, and in an RV-only model under
+  //                mass = a_driven or M_sec_driven when a prior on it is given (the
+  //                likelihood reads M★ there). Under K_driven an RV-only model does not
+  //                read it: the prior is dropped with a warning, and derived masses use
+  //                star.M_s ± star.sigma_M_s.
   //   Per-instrument: gamma_<inst>, jitter_<inst>, offset_<inst>, … (suffix = instrument name)
   // VALID prior types (src/priors.jl:458-474, src/runner.jl:1230-1240): the constructor
   //   names UniformPrior, LogUniformPrior, ModJeffreysPrior, HalfCauchyPrior, NormalPrior, FixedPrior,

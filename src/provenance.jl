@@ -168,7 +168,13 @@ function provenance_block(engine::AbstractString, params)
             let o = _ODict()
                 o["quantity"] = String(e.quantity)
                 o["per_planet"] = e.per_planet
-                for (k, v) in prior_provenance(e.prior); o[k] = v; end
+                if e.prior isa JointNormalPrior
+                    o["names"] = copy(e.prior.names)
+                    o["mean"] = copy(e.prior.mean)
+                    o["cov"] = [e.prior.cov[i, :] for i in axes(e.prior.cov, 1)]
+                else
+                    for (k, v) in prior_provenance(e.prior); o[k] = v; end
+                end
                 o
             end for e in cfg.external_priors]
     end
