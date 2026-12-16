@@ -430,3 +430,32 @@ end
               "GaiaDR4_12"
     end
 end
+
+@testset "IAD residuals in the sampler workspace" begin
+    # pt_emcee hands each slot's PTWorkspace to `rv_log_likelihood`, and the IAD
+    # likelihood fills `ws.iad_r` instead of allocating its residual vector.
+    # Same arithmetic into a different buffer: the astrometric term must be the
+    # same bits, also after the buffer was last filled at another orbit. (The
+    # total differs in the last bit between the two RV paths, as it did before.)
+    orb = _jit_orbit()
+    iad = _jit_iad(; s_true = 0.15, orb = orb, M_sec = _JIT_ORB.M_sec)
+    d, p, th = _jit_params(iad; iad_names = ["G"])
+    set_param!(th, "sigma_iad_G", 0.12)
+    ws = Nereus.PTWorkspace(p, 1; n_obs = length(d.t_rv))
+    @test isempty(ws.iad_r)
+    la = astrom_log_likelihood(th, d)
+    @test astrom_log_likelihood(th, d; iad_r = ws.iad_r) === la
+    @test length(ws.iad_r) == n_iad(iad)
+    @test rv_log_likelihood(th, d, ws) ≈ rv_log_likelihood(th, d) rtol = 1e-14
+    set_param!(th, "inc_k1", 0.4)
+    la2 = astrom_log_likelihood(th, d)
+    @test la2 != la
+    @test astrom_log_likelihood(th, d; iad_r = ws.iad_r) === la2
+    @test rv_log_likelihood(th, d, ws) ≈ rv_log_likelihood(th, d) rtol = 1e-14
+    # the residual vector is no longer allocated per call
+    a_gen = @allocated astrom_log_likelihood(th, d)
+    a_ws  = @allocated astrom_log_likelihood(th, d; iad_r = ws.iad_r)
+    @test a_gen - a_ws >= 8 * n_iad(iad)
+    # nor kept in a checkpoint's workspace snapshot
+    @test !haskey(Nereus._ws_snapshot(ws), :iad_r)
+end
