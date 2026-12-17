@@ -1,7 +1,9 @@
 # Posterior distribution plots for the science-output package (Jose's spec):
-#   posteriors/raw         — lp-vs-param skyline; discarded=cyan, HPD=pink,
-#                            median=purple vline, max=red vline. Full sample.
-#   posteriors/parameters  — HPD-only points, all cyan; median/max vlines.
+#   posteriors/raw         — lp-vs-param skyline; draws outside the credible
+#                            region in pastel cyan, inside it in pastel magenta,
+#                            median (solid) and max-lp (dashed) black vlines,
+#                            both groups named in the legend. Full sample.
+#   posteriors/parameters  — credible-region points only; median/max vlines.
 #   posteriors/histograms  — HPD histogram + fitted normal + annotated moments
 #                            (astroEMPEROR emperors_canvas style).
 #
@@ -10,8 +12,20 @@
 
 using LaTeXStrings: latexstring   # CairoMakie re-exports the type, not this fn
 
-# matplotlib tab colors
-const _TAB = (cyan = "#17becf", pink = "#e377c2", purple = "#9467bd", red = "#d62728")
+# Discrete colours of the posterior plots: pastel samples of `cool` (both ends),
+# `out` for draws outside the credible region, `hpd` for those inside it. The
+# median and max-lp lines are black, solid and dashed, over either.
+const _POST_COLORS = let c = cool_pastel(2)
+    (out = c[1], hpd = c[2])
+end
+const _POST_LINE = colorant"black"
+
+# Legend name of the draws `_hpd_indices` keeps: the planet's JOINT credible
+# region (so along one parameter its draws overlap the ones outside it), or the
+# central marginal region of a shared/noise/instrument parameter.
+_hpd_label(name, owner, credmass) =
+    "$(round(Int, 100credmass))% " *
+    (get(owner, String(name), 0) > 0 ? "HPD (joint)" : "central region")
 
 # ---- LaTeX axis labels (symbol + unit; greek words → LaTeX) -----------
 # Symbol words are matched per UNDERSCORE-SEPARATED TOKEN, never by substring:
@@ -287,9 +301,11 @@ end
 """
     plot_posteriors_raw(chains, params; credmass=0.85, output, …) -> Dict
 
-One lp-vs-parameter skyline per sampled param: discarded draws in tab:cyan, HPD
-draws in tab:pink, a tab:purple vline at the (HPD) median and a tab:red vline at
-the max-lp value. Writes to `output/posteriors/raw/`.
+One lp-vs-parameter skyline per sampled param: draws outside the credible region
+(`_hpd_indices`) in pastel cyan, inside it in pastel magenta, both named in the
+legend, a solid black vline at the region's median and a dashed one at the
+max-lp value. A planet's region is joint, so along one of its parameters the two
+groups overlap. Writes to `output/posteriors/raw/`.
 """
 function plot_posteriors_raw(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
@@ -321,12 +337,15 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
             ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P",
                       xtickformat=_angle_tickformat(nm, params),
                       xticks=_angle_tickvalues(nm, params))
-            isempty(disc) || scatter!(ax, v[disc], lp[disc]; color=(_TAB.cyan,0.35),
-                                      markersize=3, strokewidth=0, rasterize=2)
-            scatter!(ax, v[keep], lp[keep]; color=(_TAB.pink,0.5),
-                     markersize=3, strokewidth=0, rasterize=2)
-            vlines!(ax, [med];  color=_TAB.purple, linewidth=1.8, label="median")
-            vlines!(ax, [vmax]; color=_TAB.red,    linewidth=1.8, label="max")
+            isempty(disc) || scatter!(ax, v[disc], lp[disc]; color=(_POST_COLORS.out,0.5),
+                                      markersize=3, strokewidth=0, rasterize=2,
+                                      label="outside region" => (; markersize=8))
+            scatter!(ax, v[keep], lp[keep]; color=(_POST_COLORS.hpd,0.6),
+                     markersize=3, strokewidth=0, rasterize=2,
+                     label=_hpd_label(nm, owner, credmass) => (; markersize=8))
+            vlines!(ax, [med];  color=_POST_LINE, linewidth=1.8, label="median")
+            vlines!(ax, [vmax]; color=_POST_LINE, linewidth=1.8, linestyle=:dash,
+                    label="max lp")
             axislegend(ax; position=:rb, framevisible=false, labelsize=11)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
@@ -341,8 +360,9 @@ end
 """
     plot_posteriors_parameters(chains, params; credmass=0.85, output, …) -> Dict
 
-HPD-only lp-vs-parameter skyline, all points tab:cyan, with median (purple) and
-max (red) vlines. Writes to `output/posteriors/parameters/`.
+Credible-region-only lp-vs-parameter skyline, points in pastel magenta (as
+inside the region on the raw plot), with median (solid) and max-lp (dashed)
+black vlines. Writes to `output/posteriors/parameters/`.
 """
 function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
@@ -369,10 +389,12 @@ function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
             ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P",
                       xtickformat=_angle_tickformat(nm, params),
                       xticks=_angle_tickvalues(nm, params))
-            scatter!(ax, v[hpd], lp[hpd]; color=(_TAB.cyan,0.45),
-                     markersize=3, strokewidth=0, rasterize=2)
-            vlines!(ax, [med];  color=_TAB.purple, linewidth=1.8, label="median")
-            vlines!(ax, [vmax]; color=_TAB.red,    linewidth=1.8, label="max")
+            scatter!(ax, v[hpd], lp[hpd]; color=(_POST_COLORS.hpd,0.6),
+                     markersize=3, strokewidth=0, rasterize=2,
+                     label=_hpd_label(nm, owner, credmass) => (; markersize=8))
+            vlines!(ax, [med];  color=_POST_LINE, linewidth=1.8, label="median")
+            vlines!(ax, [vmax]; color=_POST_LINE, linewidth=1.8, linestyle=:dash,
+                    label="max lp")
             axislegend(ax; position=:rb, framevisible=false, labelsize=11)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
@@ -416,13 +438,13 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
                       xtickformat=_angle_tickformat(nm, params),
                       xticks=_angle_tickvalues(nm, params))
             hist!(ax, x; bins=40, normalization=:pdf,
-                  color=(_TAB.cyan,0.55), strokewidth=0)
+                  color=(_POST_COLORS.out,0.8), strokewidth=0)
             if σ > 0
                 xs = range(minimum(x), maximum(x); length=200)
                 pdf = @. exp(-0.5*((xs-μ)/σ)^2) / (σ*sqrt(2π))
-                lines!(ax, xs, pdf; color=_TAB.pink, linewidth=2.2)
+                lines!(ax, xs, pdf; color=_POST_COLORS.hpd, linewidth=2.2)
             end
-            vlines!(ax, [median(x)]; color=_TAB.purple, linewidth=1.8)
+            vlines!(ax, [median(x)]; color=_POST_LINE, linewidth=1.8)
             txt = "μ = $(round(_shown_value(μ, nm, params),sigdigits=5))\nσ = $(round(σ,sigdigits=4))\n" *
                   "skew = $(round(skew,sigdigits=3))\nkurt = $(round(kurt,sigdigits=3))"
             text!(ax, 0.97, 0.97; text=txt, align=(:right,:top), space=:relative,
