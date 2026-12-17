@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.20
 
+- **Transit time series show the transits.** `plot_pm_timeseries` frames every in-transit cadence and the model's full dip (a ~1% TESS transit was cut at 0.990 by the 2-98% flux quantiles), draws the posterior-median model as a line on a fine grid over the covered stretches (it was 3-px dots at the cadences, a few specks per transit in a 27-d sector), and marks each mid-transit with the planet's letter. `instrument_labels` (also `output.plot_kwargs.instrument_labels`) sets the panel text of the time series and phase folds per instrument key.
+
 - **The RM anomaly and the Doppler shadow of a partly occulting planet.** Both used a point planet: the occulted flux at the planet's centre, zero once the centre left the disc. Through ingress and egress the model was therefore cut while the planet still covered the star (for NGTS-33 b, 1.05 < |t − Tc| < 1.32 h, a fifth of the transit). The occulted flux is now the overlap of the planet's disc with the limb-darkened star, and its velocity that of the overlap's intensity-weighted centroid (`occulted_moments`), in `rm_anomaly`, the joint fit, the disc RM model, `shadow_map` and `shadow_track(...; rr, u1, u2)`. Checked against a direct integration over the disc.
 
 - **Doppler-shadow fits run in a per-fit scratch.** `tomogram_bayes` and `joint_obliquity_fit` evaluate the shadow log-posterior without allocating, so several fits on threads in one process no longer contend for the garbage collector. Burn-in also moves a walker stranded in a distant low basin onto the bulk; the stretch move cannot bring it back, and it showed as a spurious second λ mode.
