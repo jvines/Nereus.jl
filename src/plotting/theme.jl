@@ -20,13 +20,16 @@ const COOL_PASTEL_STRENGTH = 0.45f0
 _cool_pastel_at(x::Real; strength::Real = COOL_PASTEL_STRENGTH) =
     (s = Float32(strength); x = Float32(x);
      Makie.RGBAf(x + (1 - x) * s, (1 - x) + x * s, 1f0, 1f0))
+# The map itself, for photometry that must read on white: every pastel of the
+# cyan half is under 1.3:1 contrast against the page.
+_cool_at(x::Real) = _cool_pastel_at(x; strength = 0)
 
 const NEREUS_COLORS = (
     ci        = _cool_pastel_at(1.0),      # credible bands (magenta end)
     rv_bin    = _cool_pastel_at(0.5),      # binned RV points (black outline)
-    pm_marker = _cool_pastel_at(0.0),      # unbinned photometry (cyan end)
+    pm_marker = _cool_at(0.3),             # unbinned photometry, 2.3:1 on white (alpha from overlap)
     pm_model  = _cool_pastel_at(0.5),      # TTV transit model line
-    pm_bin    = _cool_pastel_at(1.0),      # binned photometry (magenta end)
+    pm_bin    = _cool_at(1.0),             # binned photometry, opaque, 3.1:1 (magenta end)
     post      = _cool_pastel_at(0.25),     # posterior scatter
     hist_face = _cool_pastel_at(0.25),     # histogram fill
     gp        = _cool_pastel_at(0.75),     # GP component
