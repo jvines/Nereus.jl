@@ -5,14 +5,24 @@ using Test, Nereus, CairoMakie
 # `inst_palette = :classical` instrument set is the one exception.
 @testset "plot colours: cool pastels and black only" begin
     s = Nereus.COOL_PASTEL_STRENGTH
-    # A pastel cool sample: blue saturated, r + g = 1 + s (cool(x) = (x, 1-x, 1)).
+    # A pastel cool sample: blue saturated, r + g = 1 + s (cool(x) = (x, 1-x, 1));
+    # photometry may use the map itself (s = 0) to read on white.
     is_cool_pastel(c) = (c = Makie.RGBAf(c); isapprox(c.b, 1; atol=1e-3) &&
                          isapprox(c.r + c.g, 1 + s; atol=2e-3))
+    is_cool(c) = (c = Makie.RGBAf(c); isapprox(c.b, 1; atol=1e-3) && isapprox(c.r + c.g, 1; atol=2e-3))
+    # WCAG contrast against white
+    lum(v) = v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055)^2.4
+    contrast(c) = (c = Makie.RGBAf(c); 1.05 / (0.2126lum(c.r) + 0.7152lum(c.g) + 0.0722lum(c.b) + 0.05))
     is_neutral(c) = (c = Makie.RGBAf(c); c.r ≈ c.g ≈ c.b)
     for (k, c) in pairs(Nereus.NEREUS_COLORS)
-        @test is_cool_pastel(c) || (k in (:model, :zero_line) && is_neutral(c))
+        @test is_cool_pastel(c) || (k in (:model, :zero_line) && is_neutral(c)) ||
+              (k in (:pm_marker, :pm_bin) && is_cool(c))
     end
-    @test is_cool_pastel(Nereus.DETREND_DATA_COLOR) && is_cool_pastel(Nereus.DETREND_MASK_COLOR)
+    # Photometry reads on white: unbinned points at least 2:1, bins darker still.
+    @test contrast(Nereus.NEREUS_COLORS.pm_marker) >= 2
+    @test contrast(Nereus.NEREUS_COLORS.pm_bin) > contrast(Nereus.NEREUS_COLORS.pm_marker)
+    @test Nereus.DETREND_DATA_COLOR == Nereus.NEREUS_COLORS.pm_marker
+    @test Nereus.DETREND_MASK_COLOR == Nereus.NEREUS_COLORS.pm_bin
 
     # `cool_pastel` is cgrad(:cool), blended.
     g = cgrad(:cool)

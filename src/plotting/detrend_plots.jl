@@ -5,7 +5,7 @@
 # x-axis range, separated by visible "//" break marks. This is the standard
 # way to display TESS data with downlink gaps and sector boundaries.
 
-# Pastel cool: cyan for data, magenta for the transit shading; black model.
+# Photometry colours of the theme: cyan-blue data, magenta transit shading; black model.
 const DETREND_DATA_COLOR  = NEREUS_COLORS.pm_marker
 const DETREND_MODEL_COLOR = colorant"black"
 const DETREND_MASK_COLOR  = NEREUS_COLORS.pm_bin
