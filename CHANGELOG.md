@@ -5,6 +5,8 @@ git history (`git log --first-parent develop`).
 
 ## 0.9.20
 
+- **Every plot colour from `cool`.** The theme's matplotlib tab colours (photometry points, binned photometry, posterior scatter, Keplerian component), the orchid credible bands, lime binned RVs, rosy-brown GP component, the detrending cyan/pink and the red periastron and gold host-star markers are now pastel samples of `cool` (strength 0.45, `COOL_PASTEL_STRENGTH`); models, outlines and zero lines stay black. `inst_palette = :classical` remains the opt-in exception. A test rejects any other colorant, named colour or colormap in the plotting sources.
+
 - **Posterior science plots in the cool palette, both draw groups named.** `posteriors/raw`, `posteriors/parameters` and `posteriors/histograms` drew in matplotlib tab colours. Draws are now pastel samples of `cool` (cyan outside the credible region, magenta inside it) and the median and max-lp lines black, solid and dashed. The raw plot's legend names both groups: a planet's region is its joint 85% HPD ("85% HPD (joint)"), so along one parameter its draws overlap the ones outside it; shared and noise parameters use a central marginal region ("85% central region").
 
 - **Parameter axes name the parameter and its unit.** The default posterior (log P against parameter) and trace plots labelled the axis with the symbol alone; they now carry the unit as the science plots do (`K_1 (m s^-1)`, `i_1 (deg)`), angles stay in degrees, and the log P axis of the posterior figures says "log P" instead of "Posterior".
