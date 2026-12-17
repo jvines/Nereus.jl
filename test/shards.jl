@@ -354,6 +354,7 @@ const TEST_UNITS = [
     (name = "test_pm_fold_rv_only_slot.jl", seconds = 13, files = ["test_pm_fold_rv_only_slot.jl"]),
     (name = "test_pm_fold_ylims_alpha.jl", seconds = 20, files = ["test_pm_fold_ylims_alpha.jl"]),
     (name = "test_pm_timeseries_transits.jl", seconds = 60, files = ["test_pm_timeseries_transits.jl"]),
+    (name = "test_posterior_palette.jl", seconds = 60, files = ["test_posterior_palette.jl"]),
     (name = "test_activity_corr_plot.jl", seconds = 25, files = ["test_activity_corr_plot.jl"]),
     (name = "test_activity_phase.jl", seconds = 40, files = ["test_activity_phase.jl"]),
     (name = "test_plot_trace_thinning.jl", seconds = 2, files = ["test_plot_trace_thinning.jl"]),
