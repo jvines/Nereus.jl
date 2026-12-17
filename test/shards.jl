@@ -326,6 +326,7 @@ const TEST_UNITS = [
     (name = "verify_rajpaul_kernel_fd.jl", seconds = 0, files = ["verify_rajpaul_kernel_fd.jl"]),
     (name = "test_plot_corner_thinning.jl", seconds = 5, files = ["test_plot_corner_thinning.jl"]),
     (name = "test_plot_angle_window.jl", seconds = 90, files = ["test_plot_angle_window.jl"]),
+    (name = "test_param_axis_labels.jl", seconds = 40, files = ["test_param_axis_labels.jl"]),
     (name = "test_plot_colour.jl", seconds = 10, files = ["test_plot_colour.jl"]),
     (name = "test_plot_corners_split.jl", seconds = 33, files = ["test_plot_corners_split.jl"]),
     (name = "test_font_probe.jl", seconds = 0, files = ["test_font_probe.jl"]),

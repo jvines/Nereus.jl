@@ -92,7 +92,7 @@ function plot_posteriors_lp(chains, params;
             ibest = argmax(lps)
 
             fig = Figure(size = figsize)
-            ax = Axis(fig[1, 1]; xlabel = _sci_label(nm, params; show_unit = false), ylabel = "log P",
+            ax = Axis(fig[1, 1]; xlabel = _sci_label(nm, params), ylabel = "log P",
                       xtickformat = _angle_tickformat(nm, params),
                       xticks = _angle_tickvalues(nm, params))
             _lnp_density!(ax, v, lps; cbar = fig[1, 2])

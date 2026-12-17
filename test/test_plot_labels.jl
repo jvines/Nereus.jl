@@ -37,7 +37,7 @@ const _MTE = Makie.MathTeXEngine
         ax = first(c for c in figs["K_k1"].content if c isa Makie.Axis)
         label = ax.xlabel[] == "Iteration" ? ax.ylabel[] : ax.xlabel[]
         @test label isa LaTeXString
-        @test label == Nereus.latexstring("K_{1}")
+        @test label == Nereus._sci_label("K_k1", params)
     end
 end
 
