@@ -360,7 +360,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
                      label = g.label)
         end
     end
-    scatter!(ax, [S.peri[1]], [S.peri[2]]; color = :red, marker = :diamond,
+    scatter!(ax, [S.peri[1]], [S.peri[2]]; color = NEREUS_COLORS.marker, marker = :diamond,
              markersize = 15, strokewidth = 1.2, strokecolor = :black,
              label = "Periastron")
     scatter!(ax, [0.0], [0.0]; color = :black, marker = :cross, markersize = 20,

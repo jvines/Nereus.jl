@@ -576,7 +576,7 @@ function plot_orbit_skyplane(chains, params, data;
         if periastron_pos !== nothing
             Δra_p, Δdec_p = periastron_pos
             scatter!(ax, [Δra_p], [Δdec_p];
-                      color = :red, marker = :diamond,
+                      color = NEREUS_COLORS.marker, marker = :diamond,
                       markersize = 20, strokewidth = 1.5,
                       strokecolor = :black,
                       label = "Periastron")
@@ -584,7 +584,7 @@ function plot_orbit_skyplane(chains, params, data;
 
         # ---- 6. Host star (relative orbit) / barycentre (reflex) at origin
         scatter!(ax, [0.0], [0.0];
-                  color = :gold, marker = :star5,
+                  color = NEREUS_COLORS.marker, marker = :star5,
                   markersize = 22, strokewidth = 1.5,
                   strokecolor = :black,
                   label = reflex ? "Barycentre" : "Host star")

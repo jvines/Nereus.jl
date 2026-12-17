@@ -5,10 +5,10 @@
 # x-axis range, separated by visible "//" break marks. This is the standard
 # way to display TESS data with downlink gaps and sector boundaries.
 
-# Cyan for data, black for model — matches EMPEROR convention.
-const DETREND_DATA_COLOR  = colorant"#00bcd4"     # cyan
+# Pastel cool: cyan for data, magenta for the transit shading; black model.
+const DETREND_DATA_COLOR  = NEREUS_COLORS.pm_marker
 const DETREND_MODEL_COLOR = colorant"black"
-const DETREND_MASK_COLOR  = colorant"#e91e63"     # pink transit shading
+const DETREND_MASK_COLOR  = NEREUS_COLORS.pm_bin
 const DETREND_DATA_MS     = 3
 const DETREND_MODEL_LW    = 1.8
 
