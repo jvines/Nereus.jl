@@ -136,7 +136,7 @@ function plot_trace(chains, params;
             to_unit = _sci_value_transform(samp_arr, name, params)
             fig = Figure(; size=figsize)
             ax = Axis(fig[1, 1];
-                        xlabel="Iteration", ylabel=_sci_label(name, params; show_unit = false),
+                        xlabel="Iteration", ylabel=_sci_label(name, params),
                         ytickformat=_angle_tickformat(name, params),
                         yticks=_angle_tickvalues(name, params))
             # Multi-chain: separate thin lines so the eye can spot stuck
@@ -332,7 +332,7 @@ function plot_posteriors(chains, params;
 
             # Full posterior
             fig = Figure(; size=figsize)
-            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior",
+            ax = Axis(fig[1, 1]; xlabel=_sci_label(name, params), ylabel="log P",
                       xtickformat=_angle_tickformat(name, params),
                       xticks=_angle_tickvalues(name, params))
             _lnp_density!(ax, samp, lp; cbar = fig[1, 2])
@@ -347,7 +347,7 @@ function plot_posteriors(chains, params;
             cherry_mask = (lp_max .- lp) .< 2 * log(150)
             if count(cherry_mask) > 10
                 fig2 = Figure(; size=figsize)
-                ax2 = Axis(fig2[1, 1]; xlabel=_sci_label(name, params; show_unit = false), ylabel="Posterior",
+                ax2 = Axis(fig2[1, 1]; xlabel=_sci_label(name, params), ylabel="log P",
                            xtickformat=_angle_tickformat(name, params),
                            xticks=_angle_tickvalues(name, params))
                 _lnp_density!(ax2, samp[cherry_mask], lp[cherry_mask]; cbar = fig2[1, 2])
