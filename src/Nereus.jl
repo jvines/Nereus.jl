@@ -68,11 +68,14 @@ include("noise/parametric_noise.jl")  # ErrorScale / NightlyOffset / HarmonicBlo
 include("noise/noise_menu.jl")        # default_noise_menu (needs all noise structs)
 include("chain_draws.jl")    # _draws: a parameter's draws in one copy
 include("derived.jl")        # stability + derived quantities (needs constants, transit, model)
+include("stability_mardling_aarseth.jl") # true-mass hierarchical prior + per-draw margins
 include("astrometry/projection.jl")  # PlanetOrbits-backed sky projection (needs Theta + parameters.jl)
 include("astrometry/companion_light.jl")  # photocentre of a luminous single-lined companion (needs Theta)
 include("astrometry/likelihood.jl")  # rel + HGCA log-likelihoods (needs projection + Theta)
 include("astrometry/loaders.jl")     # FITS / orvara-format loaders for catalogs
 include("astrometry/fetchers.jl")    # ESA bundle + GOST scraper (cached)
+include("astrometry/hip1997.jl")     # ESA 1997 correlated-consortia merger
+include("astrometry/hip_frame.jl")   # Hipparcos-only proper-motion nuisance
 include("astrometry/gaia_parallax.jl")  # runtime Gaia DR3 parallax lookup (by id or name, cached)
 include("astrometry/votable.jl")     # dependency-free VOTable reader (TABLEDATA/BINARY/BINARY2)
 include("astrometry/gaia_epoch.jl")  # Gaia DR4 epoch-astrometry reader → IADData (needs IADData)
@@ -87,6 +90,9 @@ include("reporting.jl")
 include("science_tables.jl")  # model-conditioned, unit-tagged science tables (needs reporting.jl)
 include("transforms.jl")
 include("target.jl")
+include("transdim/posterior_birth.jl")
+include("transdim/posterior_noise.jl")
+include("transdim/moves.jl")
 include("circular.jl")    # full-circle angles: the 0/2π seam is a chart, moved to the emptiest arc (needs Params + PackedTransforms)
 include("builder.jl")     # high-level build_target convenience over Params + Data + NereusTarget
 include("loaders_external.jl")   # TESS LC + Vizier RV CSV loaders (data prep happens in Python sidecar; Julia just ingests)
@@ -96,6 +102,7 @@ include("checkpoint_signals.jl") # signal flag, scoped handlers and cooperative 
 include("checkpoint.jl")        # sampler checkpoints: write, read, resume (needs Params, Data, priors)
 include("juliacall_compat.jl") # _is_under_juliacall + @maybe_threaded — gate every Julia threading construct so production workers don't deadlock under the Python GIL
 include("samplers/burnin_check.jl")  # n_burnin against n_steps, up front
+include("samplers/initialization.jl") # init dimensions, names and prior support
 include("samplers/nuts.jl")
 include("samplers/rjmcmc.jl")
 include("samplers/scouts.jl")   # scouted starts for the local samplers (rjmcmc, moms, cold NUTS)
@@ -132,6 +139,8 @@ include("samplers/ladder_adapt.jl") # adaptive PT ladders (barrier, Vousden)
 include("samplers/pt_emcee.jl") # parallel-tempered ensemble (Vousden+ 2016)
 include("samplers/burnin_extend.jl") # burn-in that runs on while the cold rung is split (extend_burnin)
 include("samplers/burnin_trim.jl") # walkers still settling during the recorded run, and the trim (trim_burnin)
+include("transdim/informed_reference.jl")
+include("samplers/pt_history_storage.jl") # bounded RAM for exact PT diagnostic histories
 include("samplers/transdim_pt_emcee.jl") # trans-dim PT + MoMS variable selection
 include("samplers/population_annealing.jl") # sequential-MC tempered sampler (Hukushima & Iba 2003)
 include("samplers/nested_ins.jl")            # importance nested sampling (Feroz+ 2013)
@@ -235,7 +244,7 @@ export
     # Physical validation
     PHYSICAL_BOUNDS, extract_base_name, physical_bounds, validate_physical,
     # Model configuration
-    ExternalPrior,
+    ExternalPrior, JointNormalPrior,
     CompanionLight, resolve_companion_light, companion_beta, companion_dG,
     ms_abs_G, light_fraction, photocentre_mass,
     PlanetDataSources, has_rv, has_pm, has_as, has_rm, has_ttv,
@@ -332,7 +341,7 @@ export
     validate_noise_models,
     # Trans-dimensional
     TransDimState, TransDimConfig, LikelihoodCounter,
-    BirthStrategy, PriorBirth, InformedBirth, JointInformedBirth, DonorBirth, MoMSBirth,
+    BirthStrategy, PosteriorInformedBirth, transdim_bsm, save_transdim_moves, PriorBirth, InformedBirth, JointInformedBirth, DonorBirth, MoMSBirth,
     spike_slab_log_prior,
     activate_planet!, deactivate_planet!, active_planets,
     n_active_planets, first_inactive_planet,

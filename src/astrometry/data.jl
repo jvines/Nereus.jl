@@ -35,7 +35,7 @@
 # not in the HGCA tabulation; orvara ignores them too. Hipparcos IAD
 # and Gaia DR3 epoch astrometry are Phase 2.
 
-using LinearAlgebra: cholesky, Symmetric, isposdef
+using LinearAlgebra: cholesky, Symmetric, isposdef, issymmetric, logdet
 
 """
     RelAstromData
@@ -364,6 +364,24 @@ function _check_catalogue_epochs(era, ede, i0::Int, i1::Int, who::String)
     return nothing
 end
 
+"""Gaussian raw-Hipparcos minus Gaia proper motion, in mas/yr (RA*, Dec)."""
+struct HipFrameOffset
+    mu::Vector{Float64}
+    cov::Matrix{Float64}
+    precision::Matrix{Float64}
+    logdet_cov::Float64
+    function HipFrameOffset(mu, cov)
+        m = collect(Float64, mu)
+        C = cov isa AbstractMatrix ? Matrix{Float64}(cov) :
+            reduce(vcat, (permutedims(Float64.(row)) for row in cov))
+        length(m) == 2 && size(C) == (2,2) && all(isfinite,m) && all(isfinite,C) &&
+            issymmetric(C) && isposdef(Symmetric(C)) || throw(ArgumentError(
+                "hip_frame_offset needs two finite mu values and a symmetric positive-definite 2×2 cov"))
+        new(m, C, inv(C), logdet(Symmetric(C)))
+    end
+end
+export HipFrameOffset
+
 """
     IADData
 
@@ -498,7 +516,19 @@ struct IADData
     # Per-instrument provenance. Gaia epoch loaders set this; generic IAD and
     # Hipparcos default to false. Used only by the opt-in DR4 noise model.
     dr4::Vector{Bool}
+    # Explicit provenance: generic unmarked IAD is never assumed Hipparcos.
+    hip_id::Vector{Int}
+    hip_reduction::Vector{Symbol}
+    likelihood_weight::Vector{Float64}
 end
+
+# Positional form predating Hipparcos provenance.
+IADData(t, a, e, psi, pf, pmf, inst, refs, kinds, s, c, w, ld, groups, dr4) =
+    IADData(t, a, e, psi, pf, pmf, inst, refs, kinds, s, c, w, ld, groups, dr4,
+            zeros(Int, length(kinds)), fill(:unknown, length(kinds)), ones(length(kinds)))
+
+_iad_hip_metadata(d) = (; hip_id=d.hip_id, hip_reduction=d.hip_reduction,
+                          likelihood_weight=d.likelihood_weight)
 
 # Full positional form predating DR4 provenance; generic IAD remains unmarked.
 IADData(t, abscissa, abscissa_err, psi, parallax_factor, pm_factor, inst,
@@ -516,7 +546,8 @@ const _IAD_GROUP_TOL = 0.01
 """
     IADData(; t, abscissa, abscissa_err, psi, parallax_factor=nothing,
               pm_factor=nothing, inst=nothing, ref_params=nothing,
-              abscissa_kind=nothing, dr4=false)
+              abscissa_kind=nothing, dr4=false, hip_id=0,
+              hip_reduction=:unknown, likelihood_weight=1.0)
 
 Keyword constructor. `parallax_factor` and `pm_factor` default to
 zeros when not supplied (forward-modeling-only use case).
@@ -542,6 +573,9 @@ function IADData(;
     ref_params::Union{Nothing, AbstractVector} = nothing,
     abscissa_kind::Union{Nothing, Symbol, AbstractVector{Symbol}} = nothing,
     dr4::Union{Bool, AbstractVector{Bool}} = false,
+    hip_id = 0,
+    hip_reduction = :unknown,
+    likelihood_weight = 1.0,
 )
     n = length(t)
     n > 0 || throw(ArgumentError("IADData requires at least one transit"))
@@ -706,6 +740,14 @@ function IADData(;
 
     dr4_vec = dr4 isa Bool ? fill(dr4, n_inst) : Vector{Bool}(dr4)
     length(dr4_vec) == n_inst || throw(ArgumentError("dr4 must have one entry per IAD instrument"))
+    hips = hip_id isa Integer ? fill(Int(hip_id), n_inst) : Int.(hip_id)
+    reductions = hip_reduction isa Symbol ? fill(hip_reduction, n_inst) : Symbol.(hip_reduction)
+    powers = likelihood_weight isa Real ? fill(Float64(likelihood_weight), n_inst) : Float64.(likelihood_weight)
+    all(x -> length(x) == n_inst, (hips, reductions, powers)) ||
+        throw(ArgumentError("Hipparcos provenance and likelihood weights must be per instrument"))
+    all(>=(0), hips) && all(x -> isfinite(x) && 0 < x <= 1, powers) ||
+        throw(ArgumentError("invalid Hipparcos ID or likelihood weight"))
+    any(dr4_vec .& (hips .> 0)) && throw(ArgumentError("an IAD instrument cannot be both Hipparcos and DR4"))
     return IADData(
         t_vec,
         Vector{Float64}(abscissa),
@@ -722,6 +764,7 @@ function IADData(;
         log_sigma_sum,
         grp_vec,
         dr4_vec,
+        hips, reductions, powers,
     )
 end
 
@@ -788,6 +831,7 @@ function merge_iad(sources::AbstractVector{IADData})
     refs     = NTuple{5, Float64}[]
     kinds    = Symbol[]
     dr4      = Bool[]
+    hips = Int[]; reductions = Symbol[]; powers = Float64[]
 
     offset = 0
     for src in sources
@@ -801,12 +845,15 @@ function merge_iad(sources::AbstractVector{IADData})
         append!(refs,     src.ref_params)
         append!(kinds,    src.abscissa_kind)
         append!(dr4,      src.dr4)
+        append!(hips, src.hip_id); append!(reductions, src.hip_reduction)
+        append!(powers, src.likelihood_weight)
         offset += n_iad_inst(src)
     end
 
     return IADData(; t = t, abscissa = abscissa, abscissa_err = abs_err,
                    psi = psi, parallax_factor = plx_fac, pm_factor = pm_fac,
-                   inst = inst, ref_params = refs, abscissa_kind = kinds, dr4 = dr4)
+                   inst = inst, ref_params = refs, abscissa_kind = kinds, dr4 = dr4,
+                   hip_id=hips, hip_reduction=reductions, likelihood_weight=powers)
 end
 
 merge_iad(sources::IADData...) = merge_iad(collect(IADData, sources))
@@ -832,7 +879,9 @@ function iad_for_inst(d::IADData, m::Integer)
                    parallax_factor = d.parallax_factor[keep],
                    pm_factor = d.pm_factor[keep],
                    ref_params = [d.ref_params[m]],
-                   abscissa_kind = [d.abscissa_kind[m]], dr4 = [d.dr4[m]])
+                   abscissa_kind = [d.abscissa_kind[m]], dr4 = [d.dr4[m]],
+                   hip_id=d.hip_id[m], hip_reduction=d.hip_reduction[m],
+                   likelihood_weight=d.likelihood_weight[m])
 end
 
 """
@@ -992,7 +1041,7 @@ function clip_transit_outliers(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4, _iad_hip_metadata(iad)...)
     return clean, report
 end
 
@@ -1046,7 +1095,7 @@ function _iad_bin_groups(iad::IADData, groups)
     end
     return IADData(; t = t, abscissa = a, abscissa_err = e, psi = ψ,
                    parallax_factor = plx, pm_factor = pmf, inst = inst,
-                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
+                   ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4, _iad_hip_metadata(iad)...)
 end
 
 """
@@ -1198,7 +1247,7 @@ function clip_outlier_transits(iad::IADData; nsigma::Real = 5.0, psi_tol::Real =
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4, _iad_hip_metadata(iad)...)
     return clean, report
 end
 
@@ -1244,7 +1293,7 @@ function exclude_transits(iad::IADData, transit_id::AbstractVector{<:Integer},
                     abscissa_err = iad.abscissa_err[keep], psi = iad.psi[keep],
                     parallax_factor = iad.parallax_factor[keep],
                     pm_factor = iad.pm_factor[keep], inst = iad.inst[keep],
-                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4)
+                    ref_params = iad.ref_params, abscissa_kind = iad.abscissa_kind, dr4 = iad.dr4, _iad_hip_metadata(iad)...)
     return clean, report
 end
 

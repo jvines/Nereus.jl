@@ -38,6 +38,8 @@ function _transdim_k_summary!(summary::AbstractDict, chains, params, result;
                               n_walkers = nothing)
     chains isa MCMCChains.Chains || return summary
     :n_planets in names(chains, :parameters) || return summary
+    n_walkers === nothing && hasproperty(chains.info, :n_walkers) &&
+        (n_walkers = chains.info.n_walkers)
     np = round.(Int, _draws(chains, :n_planets))
     isempty(np) && return summary
     K = count(n -> startswith(String(n), "planet_active_"), names(chains, :parameters))
@@ -50,15 +52,49 @@ function _transdim_k_summary!(summary::AbstractDict, chains, params, result;
     lz = get(summary, "log_z", NaN)
     ev = get(summary, "evidence", nothing)
     method = ev isa AbstractDict ? String(get(ev, "reported", "")) : ""
+    # Use the same chain layout, noise states and effective limits as fit
+    # health, including when output.fit_health was disabled. Nested resamples
+    # have no chronological sampling interpretation.
+    limits = cfg isa AbstractDict ? _fit_health_limits(cfg) : _FIT_HEALTH_LIMITS
+    stationarity = _check_occupancy_stationarity(chains; n_walkers, max_k = K,
+        rhat_max = limits.rhat_max, check_occupancy = _occupancy_request(cfg, engine))
     rep = transdim_k_report(np, K; nchains = size(chains, 3), n_walkers,
                             inclusion_prior = st.inclusion_prior, planets = st.planets,
                             group_sizes = gs,
                             slab_fraction = c_slab,
                             log_evidence = lz isa Real ? Float64(lz) : NaN,
-                            evidence_method = method)
+                            evidence_method = method,
+                            check_stationarity = stationarity !== nothing, stationarity)
     mv = transdim_move_counts(result)
+    mv === nothing && hasproperty(chains.info,:discrete_counts) &&
+        (mv = deepcopy(chains.info.discrete_counts))
     # an engine with no move counters: the k changes seen in the chain
     mv === nothing && (mv = rep["transitions_observed"])
+    mv = _discrete_chain_counts(mv, chains; n_walkers)
+    discrete = _discrete_transition_report(mv)
+    transitions = _check_discrete_transitions(mv)
+    rep["discrete_transitions"] = discrete
+    if transitions !== nothing
+        if transitions.status === :fail
+            rep["occupancy_health"]["ok"] = false
+            rep["occupancy_health"]["status"] = "fail"
+            push!(rep["occupancy_health"]["problems"], transitions.message)
+        end
+        fh = get(summary,"fit_health",nothing)
+        if fh isa AbstractDict && haskey(fh,"checks")
+            fh["checks"]["discrete_transitions"] = merge(_occupancy_check_dict(transitions), discrete)
+            convergence = fh["checks"]["convergence"]
+            if transitions.status === :fail && !occursin(transitions.message, convergence["message"])
+                convergence["status"] = "fail"
+                convergence["message"] *= "; " * transitions.message
+                if haskey(convergence,"own_status")
+                    convergence["own_status"] = "fail"
+                    convergence["own_message"] = convergence["message"]
+                end
+                fh["overall"] = "fail"
+            end
+        end
+    end
     rep["k_transitions"] = mv
     ri = get!(() -> Dict{String, Any}(), summary, "run_info")
     ri["transdim"] = rep

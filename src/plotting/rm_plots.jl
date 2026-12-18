@@ -154,12 +154,12 @@ function plot_rm(chains, params, data;
             any(mask) || continue
             hx = hr_of.(data.t_rv[mask]); err = data.rv_err[mask]
             mc = inst_color(i, length(params.config.instruments.rv_names)); mk = inst_marker(i)
-            errorbars!(ax, hx, rm_resid[mask], err; color = mc, linewidth = ERRBAR_LW)
-            scatter!(ax, hx, rm_resid[mask]; color = mc, marker = mk, markersize = 11,
-                     strokewidth = 1.5, strokecolor = :black, label = params.config.instruments.rv_names[i])
-            errorbars!(ax_r, hx, full_resid[mask], err; color = mc, linewidth = ERRBAR_LW)
-            scatter!(ax_r, hx, full_resid[mask]; color = mc, marker = mk, markersize = 11,
-                     strokewidth = 1.5, strokecolor = :black)
+            _rv_errorbars!(ax, hx, rm_resid[mask], err; color = mc)
+            scatter!(ax, hx, rm_resid[mask]; color = mc, marker = mk, markersize = RV_MARKERSIZE,
+                     strokewidth = RV_MARKER_STROKE, strokecolor = :black, label = params.config.instruments.rv_names[i])
+            _rv_errorbars!(ax_r, hx, full_resid[mask], err; color = mc)
+            scatter!(ax_r, hx, full_resid[mask]; color = mc, marker = mk, markersize = RV_MARKERSIZE,
+                     strokewidth = RV_MARKER_STROKE, strokecolor = :black)
         end
         hlines!(ax_r, 0.0; color = NEREUS_COLORS.zero_line, linestyle = :dash, linewidth = MODEL_LW)
         xlims!(ax, -half * 24.0, half * 24.0)

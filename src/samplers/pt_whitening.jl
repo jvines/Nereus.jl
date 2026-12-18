@@ -97,9 +97,8 @@ export sample_pt_whitening, WhiteningPTResult
 # Fields
 - `chains::MCMCChains.Chains` — β=1 walkers post-burnin (walkers as chains)
 - `log_evidence::Float64` — reddemcee H+/TI+/TI stack on the β-ladder, quoted
-  only when the ladder reaches β = 0 and every adjacent pair swapped at least
-  `swap_min` of the time (`_tempered_quotable`); otherwise `NaN`, with a warning
-  saying why
+  with a hottest-rung head correction. Low adjacent swap acceptance and
+  unsettled halves are flagged; broken inputs give `NaN` with a reason
 - `evidence::EvidenceReport` — full TI / TI+ / SS+ / H+ evidence stack (raw)
 - `acceptance_within::Vector{Float64}` — within-temp stretch acceptance per temp
 - `acceptance_de::Vector{Float64}` — within-temp acceptance of the
@@ -155,7 +154,7 @@ the distinguishing feature of this sampler.
   swap acceptance than the old quadratic ladder, which over-resolved the
   hot end and starved the cold end).
 - `swap_min::Real=0.05` — the least adjacent swap acceptance for
-  `log_evidence` to be quoted (with a ladder that reaches β = 0).
+  `log_evidence` to be quoted (including the hottest-rung head).
 - `stretch_a::Float64=2.0` — Goodman-Weare stretch parameter.
 - `de_move::Real=DE_MOVE_DEFAULT` — as in `sample_pt_emcee`: per walker and
   step, the probability of a differential-evolution move in place of the
@@ -336,7 +335,8 @@ the distinguishing feature of this sampler.
         whiten_window = max(whiten_window, 1), whiten_refresh,
         node_flip = isempty(flips) ? 0.0 : node_flip, _burnin_hold_fp(hold, params)...,
         _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...)
-    ck = resume ? read_checkpoint(ck_path, "pt_whitening", ck_fp) : nothing
+    ck = resume ? read_checkpoint(ck_path, "pt_whitening", ck_fp;
+        cold_capacity = _pt_cold_capacity(n_steps, n_burnin, thin, n_walkers_eff)) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
         "the checkpoint is at step $step0; n_steps = $n_steps would end before it"))
@@ -540,15 +540,17 @@ the distinguishing feature of this sampler.
     # --- Sample storage (β=1, post-burnin, thinned; bounded space) ---
     n_keep_per_walker = max(0, cld(n_steps - n_burnin, thin))
     n_keep_total      = n_keep_per_walker * n_walkers_eff
-    samples = Matrix{Float64}(undef, max(n_keep_total, 1), n_dim)
-    lp_samples = Vector{Float64}(undef, max(n_keep_total, 1))
+    samples = _pt_cold_buffer(ck === nothing ? nothing : ck.samples,
+                              max(n_keep_total, 1), n_dim)::Matrix{Float64}
+    lp_samples = _pt_cold_buffer(ck === nothing ? nothing : ck.lp_samples,
+                                 max(n_keep_total, 1))::Vector{Float64}
     keep_idx = 0
 
     # reddemcee TI+/SS+/H+ accumulators (same evidence stack as pt_emcee).
-    evidence_acc = EvidenceAccumulator(length(βs))
+    evidence_acc = EvidenceAccumulator(length(βs); keep_blocks = false)
     # The same sums in blocks of recorded steps, for the evidence of the steps a
     # burn-in trim keeps (`trim_burnin`, src/samplers/burnin_trim.jl).
-    ev_blocks = EvidenceBlocks(thin)
+    ev_blocks = DiskEvidenceBlocks(thin; checkpoint = ck_path)
 
     accept_within  = zeros(Float64, n_temps)
     propose_within = zeros(Int, n_temps)
@@ -741,7 +743,6 @@ the distinguishing feature of this sampler.
                                           de_accepted .= ck.de_accepted)
         n_evals_atomic[] = ck.n_evals::Int
         keep_idx = ck.keep_idx::Int
-        samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -991,12 +992,12 @@ the distinguishing feature of this sampler.
                 accept_within, propose_within, accept_swap, propose_swap,
                 flip_proposed, flip_accepted, de_proposed, de_accepted,
                 n_evals = n_evals_atomic[],
-                keep_idx, samples = samples[1:keep_idx, :],
-                lp_samples = lp_samples[1:keep_idx], evidence = evidence_acc,
+                keep_idx, samples = _CheckpointSlice(view(samples, 1:keep_idx, :)),
+                lp_samples = _CheckpointSlice(view(lp_samples, 1:keep_idx)), evidence = evidence_acc,
                 windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis), recut_moved,
                 hold_on = any(is_held), hold_med = hold_med[],
-                evidence_blocks = ev_blocks,
+                evidence_blocks = _evidence_blocks_checkpoint(ev_blocks),
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...))
             signal_stop |= _checkpoint_signal_pending()
             last_ck = time()
@@ -1023,7 +1024,7 @@ the distinguishing feature of this sampler.
         cuts = _evidence_cuts(ev_blocks, n_burnin, thin), n_burnin_used, thin,
         extend = nothing, circ = circular_indices(params),
         names = layout.unfrozen_names, show_progress)
-    ev_acc = evidence_acc
+    ev_acc = _evidence_with_batches(evidence_acc, ev_blocks)
     r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
         keep_idx -= r0
@@ -1070,7 +1071,7 @@ the distinguishing feature of this sampler.
     if !(tq_ok && isfinite(log_z))
         @warn "sample_pt_whitening: no quotable log-evidence for this run: the " *
               "tempered stack is not quotable ($(tq_ok ? "it is not finite" : tq_why)). " *
-              "log_evidence is NaN; give `betas` with a β = 0 rung." tempered = log_z
+              "log_evidence is NaN; check ladder inputs and run diagnostics." tempered = log_z
         log_z = NaN
     end
     return WhiteningPTResult(

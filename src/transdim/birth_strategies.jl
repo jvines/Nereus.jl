@@ -164,7 +164,22 @@ mutable struct _InformedProposalCache
 end
 _InformedProposalCache() = _InformedProposalCache(Dict{Any,Any}(), false)
 
+# Protect both dictionary operations and the mutable peak entries through the
+# complete setup/copy operation. Stripe by owner so independent walkers can
+# still compute periodograms in parallel. Keep locks outside checkpointed
+# structs so existing checkpoints retain their serialized layout.
+const _INFORMED_SETUP_LOCKS = ntuple(_ -> ReentrantLock(), 256)
+_informed_setup_lock(owner) =
+    _INFORMED_SETUP_LOCKS[mod(hash(objectid(owner)), length(_INFORMED_SETUP_LOCKS)) + 1]
+
 function _proposal_cache_entry(ctx::_InformedProposalCache, kind, theta, P_lo, P_hi)
+    lock(_informed_setup_lock(ctx)) do
+        _proposal_cache_entry_unlocked(ctx, kind, theta, P_lo, P_hi)
+    end
+end
+
+function _proposal_cache_entry_unlocked(ctx::_InformedProposalCache, kind, theta, P_lo, P_hi)
+    _fixed_informed_context(ctx) && return ctx.entries[kind]
     key = (kind, Tuple(_active_set_key(theta)), Float64(P_lo), Float64(P_hi))
     c = get(ctx.entries, key, nothing)
     # Empty entries must also remain immutable once frozen.
@@ -217,6 +232,18 @@ function _get_window_cache(data_id::UInt64)
         # reset when oversized (entries rebuild on demand).
         length(_WINDOW_CACHES) > 512 && empty!(_WINDOW_CACHES)
         get!(() -> WindowCache(), _WINDOW_CACHES, data_id)
+    end
+end
+
+function _get_window_cache(data_id::UInt64, t, freqs)
+    lock(_PEAK_CACHE_LOCK) do
+        cache = _get_window_cache(data_id)
+        if !cache.initialized
+            cache.freqs = freqs
+            cache.power = _window_function(t, freqs)
+            cache.initialized = true
+        end
+        return cache
     end
 end
 
@@ -498,12 +525,7 @@ function _find_peaks(t::Vector{Float64}, residuals::Vector{Float64},
     # Cache keyed by (data, n_freq, f_min, f_max) to handle different
     # planet slots with different period priors.
     cache_key = hash((objectid(t), n_freq, f_min, f_max))
-    wcache = _get_window_cache(cache_key)
-    if !wcache.initialized
-        wcache.freqs = freqs
-        wcache.power = _window_function(t, freqs)
-        wcache.initialized = true
-    end
+    wcache = _get_window_cache(cache_key, t, freqs)
     W = wcache.power
     W_max = maximum(W)
     if W_max > 0
@@ -943,6 +965,16 @@ end
 function _ls_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_max,
                              P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool,
                              proposal_cache = nothing)
+    owner = proposal_cache === nothing ? rng : proposal_cache
+    lock(_informed_setup_lock(owner)) do
+        _ls_informed_setup_unlocked(theta, m, log_x_min, log_x_max, P_lo, P_hi,
+                                    data, rng; bump, proposal_cache)
+    end
+end
+
+function _ls_informed_setup_unlocked(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_max,
+                                      P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool,
+                                      proposal_cache = nothing)
     # Cached periodogram, keyed by (rng, active-set signature): the peaks are
     # refined against the active-subtracted residuals, so the cache must be
     # state-consistent.
@@ -951,8 +983,8 @@ function _ls_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_ma
             _proposal_cache_entry(proposal_cache, :ls, theta, P_lo, P_hi)
     adapt = bump && (proposal_cache === nothing || !proposal_cache.frozen)
     adapt && (cache.calls_since_update += 1)
-    if (adapt && cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
-            isempty(cache.periods)
+    if !_fixed_informed_context(proposal_cache) &&
+            ((adapt && cache.calls_since_update >= INFORMED_CACHE_INTERVAL) || isempty(cache.periods))
         residuals = _compute_rv_residuals(theta, data)
         cache.periods, cache.weights, cache.K_est, cache.Mo_est =
             _find_peaks(data.t_rv, residuals, P_lo, P_hi;
@@ -1218,6 +1250,8 @@ function reset_transdim_caches!()
     lock(_PEAK_CACHE_LOCK) do
         empty!(_PEAK_CACHES)
         empty!(_WINDOW_CACHES)
+    end
+    lock(_GAMMA_MEDIAN_LOCK) do
         empty!(_GAMMA_MEDIAN_CACHE)
     end
     lock(_BLS_CACHE_LOCK) do
@@ -1551,14 +1585,28 @@ end
 function _joint_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_max,
                                 P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool,
                              proposal_cache = nothing)
+    owner = proposal_cache === nothing ? rng : proposal_cache
+    lock(_informed_setup_lock(owner)) do
+        _joint_informed_setup_unlocked(theta, m, log_x_min, log_x_max, P_lo, P_hi,
+                                       data, rng; bump, proposal_cache)
+    end
+end
+
+function _joint_informed_setup_unlocked(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x_max,
+                                         P_lo, P_hi, data::Data, rng::AbstractRNG; bump::Bool,
+                                         proposal_cache = nothing)
+    if _fixed_informed_context(proposal_cache) && isempty(data.t_phot)
+        return _ls_informed_setup(theta,m,log_x_min,log_x_max,P_lo,P_hi,data,rng;
+            bump,proposal_cache)
+    end
     # ---- LS peaks (same caching pathway as InformedBirth) ----
     state_sig = _active_set_signature(theta, objectid(rng))
     ls_cache = proposal_cache === nothing ? (bump ? _get_cache(state_sig) : _read_peak_cache(state_sig)) :
                _proposal_cache_entry(proposal_cache, :ls, theta, P_lo, P_hi)
     adapt = bump && (proposal_cache === nothing || !proposal_cache.frozen)
     adapt && (ls_cache.calls_since_update += 1)
-    if (adapt && ls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
-                isempty(ls_cache.periods)
+    if !_fixed_informed_context(proposal_cache) &&
+            ((adapt && ls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) || isempty(ls_cache.periods))
         if data.t_rv === nothing || isempty(data.t_rv)
             # PM-only target: no RV → no Lomb-Scargle contribution. Birth
             # uses the BLS photometry peaks alone (_find_peaks would reduce
@@ -1577,7 +1625,8 @@ function _joint_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x
     end
     # Filter LS peaks against active periods too (harmonic structure
     # leaks into RV LS for high-K planets).
-    active_periods = Float64[planet_P(theta, kk) for kk in planet_indices(theta)]
+    active_periods = _fixed_informed_context(proposal_cache) ? Float64[] :
+        Float64[planet_P(theta, kk) for kk in planet_indices(theta)]
     ls_P_kept, ls_w_kept = _harmonic_dedup(ls_cache.periods, ls_cache.weights,
                                               active_periods; tol = INFORMED_DEDUP_TOL,
                                               max_order = 5)
@@ -1593,8 +1642,8 @@ function _joint_informed_setup(theta::Theta, m::_PeriodSlotMap, log_x_min, log_x
     bls_cache = proposal_cache === nothing ? (bump ? _get_bls_cache(state_sig) : _read_bls_cache(state_sig)) :
                 _proposal_cache_entry(proposal_cache, :bls, theta, P_lo, P_hi)
     adapt && (bls_cache.calls_since_update += 1)
-    if (adapt && bls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) ||
-                isempty(bls_cache.periods)
+    if !_fixed_informed_context(proposal_cache) &&
+            ((adapt && bls_cache.calls_since_update >= INFORMED_CACHE_INTERVAL) || isempty(bls_cache.periods))
         bls_cache.periods, bls_cache.weights, bls_cache.depths,
             bls_cache.t0s, bls_cache.durs =
             _bls_peaks_filtered(theta, data, P_lo, P_hi, bls_cache)

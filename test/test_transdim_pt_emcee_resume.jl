@@ -51,6 +51,7 @@ _cube(r) = r.chains.value.data
 # Every diagnostic the result carries, besides the draws.
 function _same_run(a, b)
     @test _cube(a) == _cube(b)
+    @test a.noise_swaps.discrete_counts == b.noise_swaps.discrete_counts
     for f in (:acceptance_within, :acceptance_swap, :acceptance_transdim, :betas,
               :n_evals, :td_proposed, :td_accepted, :noise_td_proposed,
               :noise_td_accepted, :planet_birth_proposed, :planet_birth_accepted,
@@ -89,6 +90,21 @@ end
     # Resuming at the checkpoint's own step runs nothing and returns the same.
     same = _tr_run(160; checkpoint = path, resume = true)
     _same_run(same, full)
+
+    # Older checkpoints have cumulative move counts but no initial masks.
+    # They must not reinterpret absent health arrays as zero historical moves.
+    saved = open(deserialize,path)
+    removed = (:health_initial,:health_left,:health_arrivals,:health_rungs)
+    legacy_state = (; (k=>v for (k,v) in pairs(saved.state) if !(k in removed))...)
+    legacy_path = joinpath(dirname(path),"legacy_state.jls")
+    open(io->serialize(io,merge(saved,(;state=legacy_state))),legacy_path,"w")
+    cp(path*".moves.csv",legacy_path*".moves.csv")
+    legacy_run = _tr_run(160;checkpoint=legacy_path,resume=true)
+    @test _cube(legacy_run)==_cube(full)
+    legacy_counts = legacy_run.noise_swaps.discrete_counts["planet_switch"]
+    @test legacy_counts["start_states"]===nothing
+    @test !legacy_counts["rung_history_complete"]
+    @test Nereus._discrete_transition_report(legacy_run.noise_swaps.discrete_counts)["verdict"]!="stuck"
 
     # Refusals: no checkpoint, a different run, a total shorter than the saved.
     @test_throws ArgumentError _tr_run(160; resume = true)

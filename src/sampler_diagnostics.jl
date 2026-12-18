@@ -162,7 +162,7 @@ const _LAPLACE_LABEL = "approximation: a Gaussian at the posterior mode; log_z o
 # `log_z` reports: the headline's own order (bridge, a nested engine's log Z,
 # the tempered stack, then mode-Laplace).
 const _EVIDENCE_REPORT_ORDER = ("bridge", "nested", "hybrid", "ti_plus", "ss_plus",
-                                "ti", "mode_laplace")
+                                "ti", "ss", "mode_laplace")
 
 # Whether a result's tempered evidence (TI, TI+, SS+, H+) can be quoted, from the
 # ladder and swap rates it records: `_tempered_quotable` (src/samplers/evidence.jl)
@@ -178,7 +178,53 @@ function _result_tempered_quotable(result)
         r = hasproperty(result, rf) ? getproperty(result, rf) : nothing
         (r !== nothing && hasproperty(r, :halves)) && (halves = r.halves; break)
     end
-    return _tempered_quotable(βs, sw; halves)
+    ok, why = _tempered_quotable(βs, sw; halves)
+    ok || return (ok,why)
+    for rf in (:evidence,:evidence_report)
+        r = hasproperty(result,rf) ? getproperty(result,rf) : nothing
+        r isa EvidenceReport || continue
+        isfinite(r.ss_plus[1]) || return (false,"SS+ is not finite")
+        return (true,join(filter(!isempty,[why,r.head.why]),"; "))
+    end
+    (ok,why)
+end
+
+# Shared by scalar-result and tuple-result writers; keep their existing error
+# key (`se` in summary.evidence, `sigma` in raw diagnostics).
+function _tempered_fields!(ev,rep; error_key="se", ok=true, why="")
+    if ok
+        for (key,fld) in (("ti",:ti),("ti_plus",:ti_plus),("ss_plus",:ss_plus),
+                          ("hybrid",:hybrid),("ss",:ss))
+            hasproperty(rep,fld) || continue
+            t = getproperty(rep,fld)
+            (t isa Tuple && length(t)==2 && isfinite(t[1])) || continue
+            ev[key] = Dict("log_z"=>Float64(t[1]),error_key=>Float64(t[2]))
+        end
+        hasproperty(rep,:hybrid_beta_star) && (ev["hybrid_beta_star"]=rep.hybrid_beta_star)
+    end
+    if hasproperty(rep,:head)
+        ev["head"] = Dict{String,Any}(String(k)=>v for (k,v) in pairs(rep.head))
+        isempty(rep.head.why) || occursin(rep.head.why,why) ||
+            (why = join(filter(!isempty,[why,rep.head.why]),"; "))
+    end
+    ev["tempered_check"] = Dict{String,Any}("quotable"=>ok,"why"=>why)
+    ev
+end
+
+function _ss_bridge_comparison!(ev)
+    ss = get(ev,"ss",nothing); bridge = get(ev,"bridge",nothing)
+    ss isa AbstractDict || return ev
+    z = bridge isa AbstractDict ? get(bridge,"log_z",NaN) : bridge
+    z isa Real && isfinite(z) || return ev
+    bse = bridge isa AbstractDict ? get(bridge,"se",NaN) : get(ev,"bridge_se",NaN)
+    bse = bse isa Real ? Float64(bse) : NaN
+    se = Float64(get(ss,"se",get(ss,"sigma",NaN)))
+    combined = hypot(se,bse)
+    delta = Float64(ss["log_z"]-z)
+    sigma = isnan(combined) ? NaN : combined > 0 ? delta/combined :
+            delta == 0 ? 0.0 : copysign(Inf,delta)
+    ev["ss_minus_bridge"] = Dict("delta_log_z"=>delta,"se"=>combined,"sigma"=>sigma)
+    ev
 end
 
 # The evidence block of summary.json, for run_job (`_populate_summary!`) and the
@@ -190,7 +236,27 @@ end
 # engine's log Z with its error, `nested`
 # = (log_z, se) (`_ns_evidence` on the fit_* path, `log_evidence_err` on
 # run_job's). `nothing` when the result carries none of them.
+# The public pt/pt_hmc APIs retain their historical tuple return shapes.
+function _tuple_tempered_result(raw::Tuple)
+    isempty(raw) && return nothing
+    chains = raw[1]
+    info = hasproperty(chains,:info) ? chains.info : NamedTuple()
+    report = length(raw)>=3 && raw[3] isa EvidenceReport ? raw[3] :
+             get(info,:evidence,nothing)
+    report isa EvidenceReport || return nothing
+    extra = length(raw)>=4 ? raw[4] : NamedTuple()
+    (;evidence=report, betas=get(extra,:betas,get(info,:betas,Float64[])),
+      acceptance_swap=get(extra,:swap_acc,get(info,:acceptance_swap,Float64[])),
+      log_evidence_bridge=get(extra,:bridge,NaN),
+      log_evidence_bridge_se=get(extra,:bridge_se,report.bridge_se),
+      log_evidence_laplace=get(extra,:laplace,NaN))
+end
+
 function _evidence_summary(result, lz; nested = nothing)
+    if result isa Tuple
+        normalized = _tuple_tempered_result(result)
+        normalized === nothing || (result = normalized)
+    end
     result === nothing && return nothing
     prop(f) = hasproperty(result, f) ? getproperty(result, f) : nothing
     ev = Dict{String, Any}()
@@ -213,19 +279,11 @@ function _evidence_summary(result, lz; nested = nothing)
     end
     if rep !== nothing
         ok, why = _result_tempered_quotable(result)
-        if ok
-            for (key, fld) in ("ti" => :ti, "ti_plus" => :ti_plus,
-                               "ss_plus" => :ss_plus, "hybrid" => :hybrid)
-                hasproperty(rep, fld) || continue
-                t = getproperty(rep, fld)
-                (t isa Tuple && length(t) == 2 && isfinite(t[1])) || continue
-                ev[key] = Dict("log_z" => Float64(t[1]), "se" => Float64(t[2]))
-            end
-            hasproperty(rep, :hybrid_beta_star) &&
-                (ev["hybrid_beta_star"] = Float64(getproperty(rep, :hybrid_beta_star)))
-        else
-            ev["tempered_check"] = Dict{String, Any}("quotable" => false, "why" => why)
-        end
+        _tempered_fields!(ev,rep; ok,why)
+        bse = prop(:log_evidence_bridge_se)
+        bse isa Real || (bse = hasproperty(rep,:bridge_se) ? rep.bridge_se : NaN)
+        ev["bridge_se"] = Float64(bse)
+        _ss_bridge_comparison!(ev)
     end
     isempty(ev) && return nothing
     # Name the headline by matching the reported value, so a reader knows which
@@ -267,14 +325,14 @@ function sampler_diagnostics(engine::AbstractString, raw, chains)
                     ok, why = info !== nothing && hasproperty(info, :tempered_ok) ?
                               (info.tempered_ok, info.tempered_why) :
                               (false, "the run does not record its ladder and swap rates")
-                    d["evidence"] = ok ? Dict{String, Any}(
-                        "ti" => Dict("log_z" => v.ti[1], "sigma" => v.ti[2]),
-                        "ti_plus" => Dict("log_z" => v.ti_plus[1], "sigma" => v.ti_plus[2]),
-                        "ss_plus" => Dict("log_z" => v.ss_plus[1], "sigma" => v.ss_plus[2]),
-                        "hybrid" => Dict("log_z" => v.hybrid[1], "sigma" => v.hybrid[2]),
-                        "hybrid_beta_star" => v.hybrid_beta_star) :
-                        Dict{String, Any}("tempered_check" => Dict{String, Any}(
-                            "quotable" => false, "why" => why))
+                    d["evidence"] = _tempered_fields!(Dict{String,Any}(),v;
+                                                        error_key="sigma",ok,why)
+                    if info !== nothing && hasproperty(info,:bridge)
+                        e = d["evidence"]
+                        e["bridge"] = info.bridge
+                        e["bridge_se"] = hasproperty(info,:bridge_se) ? info.bridge_se : v.bridge_se
+                        _ss_bridge_comparison!(e)
+                    end
                     if info !== nothing && hasproperty(info, :bridge) && isfinite(info.bridge)
                         d["log_evidence_bridge"] = info.bridge
                     end
@@ -286,6 +344,15 @@ function sampler_diagnostics(engine::AbstractString, raw, chains)
             elseif v isa Real
                 d[String(name)] = v
             end
+        end
+    end
+
+    if raw isa Tuple && !haskey(d,"evidence")
+        r = _tuple_tempered_result(raw)
+        if r !== nothing
+            ok,why = _result_tempered_quotable(r)
+            d["evidence"] = _tempered_fields!(Dict{String,Any}(),r.evidence;
+                                               error_key="sigma",ok,why)
         end
     end
 
@@ -308,19 +375,11 @@ function sampler_diagnostics(engine::AbstractString, raw, chains)
             rep = getproperty(raw, rf)
             ok, why = _result_tempered_quotable(raw)
             ev = Dict{String, Any}()
-            if ok
-                for (k, f) in (("ti", :ti), ("ti_plus", :ti_plus),
-                               ("ss_plus", :ss_plus), ("hybrid", :hybrid))
-                    if hasproperty(rep, f)
-                        t = getproperty(rep, f)
-                        ev[k] = t isa Tuple && length(t) >= 2 ?
-                            Dict("log_z" => t[1], "sigma" => t[2]) : t
-                    end
-                end
-                hasproperty(rep, :hybrid_beta_star) &&
-                    (ev["hybrid_beta_star"] = rep.hybrid_beta_star)
-            elseif hasproperty(rep, :ti_plus)
-                ev["tempered_check"] = Dict{String, Any}("quotable" => false, "why" => why)
+            hasproperty(rep,:ti_plus) && _tempered_fields!(ev,rep; error_key="sigma",ok,why)
+            if hasproperty(raw,:log_evidence_bridge)
+                ev["bridge"] = raw.log_evidence_bridge
+                ev["bridge_se"] = hasproperty(rep,:bridge_se) ? rep.bridge_se : NaN
+                _ss_bridge_comparison!(ev)
             end
             isempty(ev) || (d["evidence"] = ev)
             break

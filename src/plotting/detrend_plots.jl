@@ -5,10 +5,10 @@
 # x-axis range, separated by visible "//" break marks. This is the standard
 # way to display TESS data with downlink gaps and sector boundaries.
 
-# Cyan for data, black for model — matches EMPEROR convention.
-const DETREND_DATA_COLOR  = colorant"#00bcd4"     # cyan
+# Photometry colours of the theme: cyan-blue data, magenta transit shading; black model.
+const DETREND_DATA_COLOR  = NEREUS_COLORS.pm_marker
 const DETREND_MODEL_COLOR = colorant"black"
-const DETREND_MASK_COLOR  = colorant"#e91e63"     # pink transit shading
+const DETREND_MASK_COLOR  = NEREUS_COLORS.pm_bin
 const DETREND_DATA_MS     = 3
 const DETREND_MODEL_LW    = 1.8
 
@@ -177,7 +177,7 @@ function _plot_detrend_broken(t::Vector{Float64}, flux::Vector{Float64},
     n_seg = length(segments)
 
     t_disp = t .- time_offset
-    x_label = time_offset == 0 ? "BJD_TDB" :
+    x_label = time_offset == 0 ? rich("BJD", subscript("TDB")) :
               "Time (BJD − $(round(Int, time_offset)))"
 
     # Per-segment x-axis ranges (in display time)

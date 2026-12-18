@@ -738,6 +738,11 @@ mutable struct PTWorkspace
     rv_channel::Union{Nothing,ChannelWork}
     # --- Orbital phases of the RV epochs (likelihood.jl, RVOrbitWork) ---
     rv_orbit::Union{Nothing,RVOrbitWork}
+    # --- Intermediate-astrometry residuals (astrometry/likelihood.jl) ---
+    # The along-scan residual vector `iad_log_likelihood` fills on every call,
+    # sized on first use. Allocated per call it was 4.7 KiB of a DR4 fit's
+    # 15.6 KiB per evaluation (584 CCDs).
+    iad_r::Vector{Float64}
 end
 
 # `max_donors` sizes the donor-birth scratch buffer. It must be ≥ the number
@@ -825,6 +830,8 @@ function PTWorkspace(params::Params, max_kplanet::Int, n_noise::Int=0;
         nothing,
         # RV orbital phases, built on first use.
         nothing,
+        # IAD residuals, sized on first use.
+        Float64[],
     )
 end
 
@@ -1607,9 +1614,10 @@ end
 # `agp` holds ActivityGP solver buffers, rebuilt on first use after a resume.
 # `tomo`, `rv_channel` and `rv_orbit` are the residual-map, RV-channel and
 # orbital-phase scratch: rebuilt on first use, and `tomo` and `rv_channel` hold
-# a reference to Params that a snapshot would deep-copy.
+# a reference to Params that a snapshot would deep-copy. `iad_r` is overwritten
+# in full by every IAD likelihood call.
 const _WS_NOT_SAVED = (:scratch_theta, :population, :rv_noise, :phot_data, :agp,
-                       :tomo, :rv_channel, :rv_orbit)
+                       :tomo, :rv_channel, :rv_orbit, :iad_r)
 
 function _ws_snapshot(ws::PTWorkspace)
     fs = Tuple(f for f in fieldnames(PTWorkspace) if f ∉ _WS_NOT_SAVED)

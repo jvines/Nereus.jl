@@ -17,7 +17,59 @@
 
 using Serialization
 
+# BitVector does not initialize its unused `dims` field. Julia's generic
+# serializer still writes it, making a matrix of transdim masks vary in size
+# with allocator contents. Keep the existing struct wire layout, but write the
+# logical dimensions. Use the original objects in the cycle table so aliases
+# survive, and leave the sampler's masks untouched.
+function _serialize_td_mask(s::Serialization.AbstractSerializer, mask::BitVector)
+    Serialization.serialize_cycle(s, mask) && return
+    Serialization.serialize_type(s, BitVector, true)
+    serialize(s, mask.chunks)
+    serialize(s, length(mask))
+    serialize(s, (length(mask),))
+end
+
+function Serialization.serialize(s::Serialization.AbstractSerializer, state::TransDimState)
+    Serialization.serialize_cycle(s, state) && return
+    Serialization.serialize_type(s, TransDimState, true)
+    for f in fieldnames(TransDimState)
+        value = getfield(state, f)
+        value isa BitVector ? _serialize_td_mask(s, value) : serialize(s, value)
+    end
+end
+
 const _CHECKPOINT_FORMAT = 1
+
+# Serialize state fields individually rather than encoding their NamedTuple's
+# concrete field types. Streaming fields can then deserialize to ordinary
+# arrays without requiring the original temporary view/wrapper types.
+struct _CheckpointEnvelope
+    format::Int
+    sampler::String
+    fingerprint::NamedTuple
+    state::NamedTuple
+end
+
+function Serialization.serialize(s::Serialization.AbstractSerializer, ck::_CheckpointEnvelope)
+    Serialization.serialize_type(s, _CheckpointEnvelope)
+    serialize(s, ck.format)
+    serialize(s, ck.sampler)
+    serialize(s, ck.fingerprint)
+    serialize(s, keys(ck.state))
+    for value in values(ck.state)
+        serialize(s, value)
+    end
+end
+
+function Serialization.deserialize(s::Serialization.AbstractSerializer, ::Type{_CheckpointEnvelope})
+    format = deserialize(s)
+    sampler = deserialize(s)
+    fingerprint = deserialize(s)
+    ks = deserialize(s)
+    vs = Tuple(deserialize(s) for _ in ks)
+    return (; format, sampler, fingerprint, state = NamedTuple{ks}(vs))
+end
 
 """
     run_fingerprint(params, data; settings...) -> NamedTuple
@@ -40,11 +92,13 @@ function run_fingerprint(params::Params, data::Data; settings...)
         (; astrom_bound_orbits = 1) : (;)
     dr4_noise = params.config.dr4_transit_jitter ?
         (; dr4_transit_instruments = data.iad === nothing ? Bool[] : copy(data.iad.dr4)) : (;)
+    hip_frame = data.hip_frame_offset === nothing ? (;) :
+        (; hip_frame_instruments = data.iad === nothing ? Bool[] : data.iad.hip_id .> 0)
     return (; names = copy(params.layout.unfrozen_names),
               priors = content_hash(params.config.priors),
               model = content_hash(params.config), data = content_hash(data),
               informed_birth = (GP_INFORMED_BIRTH[], AD_INFORMED_BIRTH[]),
-              density_chart_key(params)..., astrom_domain..., dr4_noise..., settings...)
+              density_chart_key(params)..., astrom_domain..., dr4_noise..., hip_frame..., settings...)
 end
 
 """
@@ -115,6 +169,9 @@ end
 # a run checkpointed before the field existed still resumes (its model is the
 # same model). Anything else is hashed as usual.
 _hash_skip(x, f::Symbol) = false
+# Derived proposal caches carry no new fitted content. Preserve posterior noise
+# fingerprints from before these caches existed.
+_hash_skip(x::_PosteriorNoiseProposal, f::Symbol) = f in (:prepared,:active,:pairs)
 _hash_skip(x::ParamsConfig, f::Symbol) =
     (f === :dr4_transit_jitter && !x.dr4_transit_jitter) ||
     (f === :obliquity && is_default_obliquity(x.obliquity)) ||
@@ -137,11 +194,13 @@ _hash_skip(x::ParametrizationConfig, f::Symbol) =
 _hash_skip(x::Data, f::Symbol) = (f === :hip_scans && x.hip_scans === nothing) ||
                                  (f === :transit_times && isempty(x.transit_times)) ||
                                  (f === :ccf && isempty(x.ccf)) ||
+                                 (f === :hip_frame_offset && x.hip_frame_offset === nothing) ||
                                  f === :t_phot_sorted
 _hash_skip(x::RelAstromData, f::Symbol) = f === :instrument && all(isempty, x.instrument)
 # Provenance changes the likelihood only with the opt-in model. In that case
 # run_fingerprint carries it explicitly; otherwise old data hashes are retained.
-_hash_skip(x::IADData, f::Symbol) = f === :dr4
+_hash_skip(x::IADData, f::Symbol) = f in (:dr4, :hip_id, :hip_reduction) ||
+    (f === :likelihood_weight && all(==(1.0), x.likelihood_weight))
 # CCF options added after 0.9.6, at the values that reproduce its model: no γ
 # trend (and then no use for its reference time), independent widths and
 # pixels.
@@ -172,8 +231,7 @@ function write_checkpoint(path::AbstractString, sampler::AbstractString,
     # leaving a kill window in which the previous checkpoint no longer exists.
     tmp, io = mktemp(dirname(dest); cleanup = false)
     try
-        serialize(io, (format = _CHECKPOINT_FORMAT, sampler = String(sampler),
-                       fingerprint = fingerprint, state = state))
+        serialize(io, _CheckpointEnvelope(_CHECKPOINT_FORMAT, String(sampler), fingerprint, state))
         flush(io)
         close(io)
         if Sys.isunix()
@@ -199,10 +257,16 @@ it was written by another sampler or format, or if its fingerprint differs from
 `fingerprint`, listing the fields that differ.
 """
 function read_checkpoint(path::AbstractString, sampler::AbstractString,
-                         fingerprint::NamedTuple)
+                         fingerprint::NamedTuple; cold_capacity::Union{Nothing,Integer} = nothing)
     isfile(path) || throw(ArgumentError(
         "resume = true, but there is no checkpoint at $path"))
-    ck = open(deserialize, path)
+    ck = if cold_capacity === nothing
+        open(deserialize, path)
+    else
+        task_local_storage(:nereus_pt_cold_capacity, Int(cold_capacity)) do
+            open(deserialize, path)
+        end
+    end
     (ck isa NamedTuple && get(ck, :format, nothing) == _CHECKPOINT_FORMAT) ||
         throw(ArgumentError("$path is not a Nereus checkpoint of format " *
                             "$_CHECKPOINT_FORMAT"))
@@ -230,5 +294,5 @@ function read_checkpoint(path::AbstractString, sampler::AbstractString,
     end
     isempty(diffs) || throw(ArgumentError(
         "$path was written by a different run; these differ: " * join(diffs, ", ")))
-    return ck.state
+    return _pt_relocate_history(ck.state, dirname(abspath(path)))
 end

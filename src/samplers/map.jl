@@ -400,7 +400,7 @@ the move persists after return.
 """
 function sample_map(
     target::NereusTarget;
-    init::Union{Nothing, Vector{Float64}} = nothing,
+    init = nothing,
     method::Symbol = :LBFGS,
     maxiter::Int = 10000,
     g_tol::Float64 = 1e-8,
@@ -410,6 +410,9 @@ function sample_map(
     basin_rtol::Float64 = 0.02,
     dom_margin::Float64 = 50.0,
 )
+    named_density_init = init isa AbstractDict && density_active(target.params)
+    init = _prepare_init(init, target; seed,
+                         space = named_density_init ? :bounded : :unconstrained)
     # A mode is a property of the coordinates. Under the photo-eccentric
     # reparametrization (src/density.jl) the density in (ρ_circ, η) carries the
     # Jacobian of the map, which has an integrable 1/e cusp at e = 0 for a
@@ -421,6 +424,9 @@ function sample_map(
         p0 = without_density_reparam(target.params, target.data)
         t0 = NereusTarget(p0, target.data; unconstrained = target.transform !== nothing)
         init0 = init === nothing ? nothing : density_old_x(init, target.params, p0)
+        if named_density_init && t0.transform !== nothing
+            init0 = transform_forward(init0, t0.transform)
+        end
         r = sample_map(t0; init = init0, method, maxiter, g_tol, n_starts, seed,
                        bound_rtol, basin_rtol, dom_margin)
         return MAPResult(density_new_x(r.x_map, p0, target.params), r.log_posterior,

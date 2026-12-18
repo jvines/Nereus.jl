@@ -434,7 +434,7 @@ size / tree depth are attached to `chains.info` (see
     warm_walkers::Int = 40,
     warm_steps::Int = 400,
     warm_burnin::Int = 200,
-    init::Union{Nothing, Vector{Float64}} = nothing,
+    init = nothing,
     seed::Union{Nothing,Integer} = nothing,
     rng::Union{Nothing,AbstractRNG} = nothing,
     progress::Bool = true,
@@ -450,6 +450,7 @@ size / tree depth are attached to `chains.info` (see
     # Rebound once, here. No closure below captures `rng`, so it is not boxed.
     rng = seed !== nothing ? MersenneTwister(seed) :
           rng === nothing ? Random.default_rng() : rng
+    init = _prepare_init(init, target; rng)
     ad_backend === :ReverseDiff && compile_tape && throw(ArgumentError(
         "compile_tape = true is refused: a compiled ReverseDiff tape replays the " *
         "branches the log density took where it was recorded, and Nereus log " *
@@ -1033,8 +1034,7 @@ function _nuts_chain(
     # it back on a resume).
     if !_nuts_started(snap)
         init_bounded = snap.init::Vector{Float64}
-        length(init_bounded) == dim || throw(ArgumentError(
-            "init length $(length(init_bounded)) ≠ target dimension $dim"))
+        _validate_init(init_bounded, target.params)
 
         # Transform the bounded-space init to unconstrained space if needed.
         init_y = if target.transform isa PackedTransforms

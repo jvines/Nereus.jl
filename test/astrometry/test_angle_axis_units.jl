@@ -219,6 +219,10 @@ end
         @test length(ax) == 2
         @test _ylab(ax[1]) == _ylab(ax[2])
         @test occursin("abscissa residual (", _ylab(ax[1]))
+        timepoints = only(p for p in ax[2].scene.plots if p isa _UMk.Scatter)
+        @test timepoints.color[] == only(Nereus.cool_pastel(1))
+        @test only(c for c in fig.content if c isa _UMk.Colorbar).label[] ==
+              "BJD − $(round(Int, minimum(target.data.iad.t))) (d)"
     end
 
     @testset "plot_astrometry_model: O−C per mission, sky panel in the orbit's unit" begin
@@ -243,6 +247,9 @@ end
         @test length(ax) == 2
         units = [match(r"\((μas|mas)/yr\)", _ylab(a))[1] for a in ax]
         @test units[1] == units[2]
+        @test all(p -> p.color[] == only(Nereus.cool_pastel(1)),
+                  [p for a in ax for p in a.scene.plots if p isa _UMk.Scatter])
+        @test !any(c -> c isa _UMk.Colorbar, fig.content)
     end
 
     # tick labels an axis would draw: nothing while the format is Makie's default
@@ -264,6 +271,10 @@ end
         @test all(a -> occursin("(μas/yr)", _ylab(a)), ax)
         @test all(a -> _clean_ticks(a, :y), ax)
         @test all(a -> a.ytickformat[] !== _UMk.automatic, ax)
+        points = [p for a in ax for p in a.scene.plots if p isa _UMk.Scatter]
+        @test length(points) == 10
+        @test all(p -> p.color[] == only(Nereus.cool_pastel(1)), points)
+        @test !any(c -> c isa _UMk.Colorbar, fig.content)
 
         target, chains = _units_target2(4.0, 0.05; kind = :g23h, σ = 0.3, bump = 4.0)
         fig = plot_g23h_residuals(chains, target.params, target.data)

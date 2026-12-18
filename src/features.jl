@@ -274,7 +274,11 @@ end
 function act_tomo_shadow_track(p)
     t, Tc, P, a_Rs, inc, vsini = _tomo_geom(p)
     _need(p, :lambda)
-    v = shadow_track(t, Tc, P, a_Rs, inc, Float64(_pget(p, :lambda)), vsini)
+    # With `rr` the track is the velocity of the occulted part of the star,
+    # first to fourth contact; without it, the planet centre while on the disc.
+    _opt(k) = haskey(p, k) && _pget(p, k) !== nothing ? Float64(_pget(p, k)) : 0.0
+    v = shadow_track(t, Tc, P, a_Rs, inc, Float64(_pget(p, :lambda)), vsini;
+                     rr = _opt(:rr), u1 = _opt(:u1), u2 = _opt(:u2))
     return Dict{String,Any}("t" => t, "v_shadow" => v,
                             "in_transit" => .!isnan.(v),
                             "n_in_transit" => count(!isnan, v))
@@ -481,6 +485,7 @@ function _replay(p)
         "output" => outc,
         "seed" => haskey2(:seed) ? Int(_pget(p, :seed)) : 1,
         "sampler" => Dict{String,Any}("name" => ename, "kwargs" => eopts))
+    recenter_circular!(chains, target.params; transforms = (target.transform,))
     return (; chains, target, cfg, outdir, meta)
 end
 
@@ -500,6 +505,7 @@ function _replay_config(outdir::AbstractString; chains_path::AbstractString)
     data, irv, ipm, ias, iiad, _ = _build_data(_get(cfg, :data; default = Dict());
                                        star = _get(cfg, :star; default = nothing),
                                                obliquity = _obliquity_cfg(cfg),
+                                               astrometry = _get(cfg, :astrometry; default=Dict()),
                                                pm_planets = _cfg_pm_planets(cfg))
     star = _build_star(_get(cfg, :star; default = Dict()))
     gaia = _resolve_gaia_plx(cfg, star)
@@ -509,6 +515,10 @@ function _replay_config(outdir::AbstractString; chains_path::AbstractString)
         params = without_density_reparam(params, data)
         target = NereusTarget(params, data; unconstrained = false)
     end
+    # run_job saves draws after moving circular seams. Rebuilding the config
+    # restores the initial charts, which may exclude those saved representatives.
+    # Restore contiguous charts before a bridge transform can clamp the draws.
+    recenter_circular!(chains, target.params; transforms = (target.transform,))
     get!(cfg, "output", Dict{String,Any}())
     return (; chains, target, cfg, outdir = String(outdir), meta)
 end

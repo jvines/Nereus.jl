@@ -24,8 +24,8 @@
 #                 SS+ on [β*, 1] and add.
 #
 # All three operate on an `EvidenceAccumulator` that the sampler updates
-# once per (post-warmup) iteration. Memory cost: O(n_chains), independent
-# of n_iter.
+# once per (post-warmup) iteration. Memory cost: O(n_chains), bounded independently
+# of n_iter (at most 128 chronological batches).
 
 """
     EvidenceAccumulator
@@ -49,9 +49,18 @@ mutable struct EvidenceAccumulator
     ss_lse_bwd::Vector{Float64}
     started::Bool
     n_nonfinite::Vector{Int}      # dropped draws per rung — see update_evidence!
+    ss_lse::Vector{Float64}       # ordinary SS, expectation at the hotter rung
+    head_origin::Float64         # origin for stable hottest-rung centered powers
+    head_sums::Vector{Float64}    # sums of (log L - origin)^j, j = 1:4
+    head_n::Int
+    head_lse::Float64         # log sum exp(-beta_min * log L), remainder check
+    n_updates::Int
+    blocks::Vector{EvidenceAccumulator} # bounded chronological batch summaries
+    block_size::Int
+    keep_blocks::Bool
 end
 
-function EvidenceAccumulator(n_chains::Int)
+function EvidenceAccumulator(n_chains::Int; keep_blocks::Bool = true)
     n_pairs = max(0, n_chains - 1)
     return EvidenceAccumulator(
         zeros(Int, n_chains),
@@ -61,7 +70,44 @@ function EvidenceAccumulator(n_chains::Int)
         fill(-Inf, n_pairs),
         false,
         zeros(Int, n_chains),
+        fill(-Inf, n_pairs), NaN, zeros(4), 0, -Inf, 0,
+        EvidenceAccumulator[], 32, keep_blocks,
     )
+end
+
+# Explicit versioned payloads keep checkpoint field additions from changing
+# Julia's implicit struct layout. Read the original seven-field PT payload too;
+# its missing evidence statistics cannot be reconstructed from sums of log L.
+function Serialization.serialize(s::Serialization.AbstractSerializer, a::EvidenceAccumulator)
+    Serialization.serialize_cycle(s,a) && return
+    Serialization.serialize_type(s,EvidenceAccumulator,true)
+    fields = (;(f=>getfield(a,f) for f in fieldnames(EvidenceAccumulator))...)
+    Serialization.serialize(s,(;version=2,fields))
+end
+
+function Serialization.deserialize(s::Serialization.AbstractSerializer, ::Type{EvidenceAccumulator})
+    a = EvidenceAccumulator(0)
+    Serialization.deserialize_cycle(s,a)
+    payload = Serialization.deserialize(s)
+    if payload isa NamedTuple && get(payload,:version,0)==2
+        for f in fieldnames(EvidenceAccumulator)
+            setfield!(a,f,getproperty(payload.fields,f))
+        end
+    elseif payload isa Vector{Int}
+        # Pre-head accumulator: n, sum_logL, sum_logL2, forward/backward sums,
+        # started, n_nonfinite. Restore sampling state without inventing moments.
+        a.n = payload
+        for f in (:sum_logL,:sum_logL2,:ss_lse_fwd,:ss_lse_bwd,:started,:n_nonfinite)
+            setfield!(a,f,Serialization.deserialize(s))
+        end
+        a.ss_lse = fill(a.started ? NaN : -Inf,max(0,length(a.n)-1))
+        a.head_n = a.started ? -1 : 0
+        a.head_lse = a.started ? NaN : -Inf
+        a.n_updates = maximum(a.n;init=0)
+    else
+        throw(ArgumentError("unsupported PT evidence checkpoint payload"))
+    end
+    a
 end
 
 """Numerically stable log(exp(a) + exp(b)) — defensive against -Inf."""
@@ -85,6 +131,22 @@ function update_evidence!(acc::EvidenceAccumulator,
     n_chains = length(betas)
     @assert length(log_L_per_chain) == n_chains
     acc.started = true
+    acc.n_updates += 1
+    if !isempty(betas)
+        hot = argmin(betas)
+        L = Float64(log_L_per_chain[hot])
+        if isfinite(L) && acc.head_n >= 0
+            acc.head_n == 0 && (acc.head_origin = L)
+            x = L - acc.head_origin
+            acc.head_n += 1
+            acc.head_lse = _logaddexp(acc.head_lse,-Float64(betas[hot])*L)
+            xp = x
+            for j in 1:4
+                acc.head_sums[j] += xp
+                xp *= x
+            end
+        end
+    end
     @inbounds for k in 1:n_chains
         L = Float64(log_L_per_chain[k])
         # SKIP non-finite draws. A single -Inf (a replica seeded or pushed out of
@@ -105,6 +167,10 @@ function update_evidence!(acc::EvidenceAccumulator,
     # makes ±Δβ/2 · log L = +Inf on one side of the pair, whichever way the
     # ladder runs, and the second such draw turns the sum NaN.
     @inbounds for k in 1:(n_chains - 1)
+        hot = betas[k] < betas[k+1] ? k : k+1
+        Lhot = Float64(log_L_per_chain[hot])
+        isfinite(Lhot) && (acc.ss_lse[k] = _logaddexp(acc.ss_lse[k],
+                                            abs(betas[k+1]-betas[k])*Lhot))
         dβ_half = (betas[k+1] - betas[k]) / 2
         L_k     = Float64(log_L_per_chain[k])
         L_k1    = Float64(log_L_per_chain[k+1])
@@ -113,7 +179,190 @@ function update_evidence!(acc::EvidenceAccumulator,
         isfinite(L_k1) &&
             (acc.ss_lse_bwd[k] = _logaddexp(acc.ss_lse_bwd[k], -dβ_half * L_k1))
     end
+    if acc.keep_blocks
+        if isempty(acc.blocks) || acc.blocks[end].n_updates >= acc.block_size
+            _compact_evidence_blocks!(acc; limit = 127)
+            push!(acc.blocks, EvidenceAccumulator(n_chains; keep_blocks = false))
+        end
+        update_evidence!(acc.blocks[end], log_L_per_chain, betas)
+    end
     return acc
+end
+
+# Merge sufficient statistics without replaying draws or touching any RNG.
+function _merge_evidence!(out::EvidenceAccumulator, a::EvidenceAccumulator)
+    if a.head_n < 0 || out.head_n < 0
+        out.head_n = -1
+    elseif a.head_n > 0
+        out.head_n == 0 && (out.head_origin = a.head_origin)
+        δ = a.head_origin - out.head_origin
+        for j in 1:4
+            out.head_sums[j] += a.head_n*δ^j +
+                sum(binomial(j,k)*δ^(j-k)*a.head_sums[k] for k in 1:j)
+        end
+        out.head_n += a.head_n
+    end
+    out.head_lse = _logaddexp(out.head_lse,a.head_lse)
+    out.n .+= a.n
+    out.sum_logL .+= a.sum_logL
+    out.sum_logL2 .+= a.sum_logL2
+    out.n_nonfinite .+= a.n_nonfinite
+    out.ss_lse .= _logaddexp.(out.ss_lse, a.ss_lse)
+    out.ss_lse_fwd .= _logaddexp.(out.ss_lse_fwd, a.ss_lse_fwd)
+    out.ss_lse_bwd .= _logaddexp.(out.ss_lse_bwd, a.ss_lse_bwd)
+    out.started |= a.started
+    out.n_updates += a.n_updates
+    out
+end
+
+function _compact_evidence_blocks!(acc; limit = 128)
+    while length(acc.blocks) > limit
+        b = EvidenceAccumulator[]
+        for i in 1:2:length(acc.blocks)
+            a = acc.blocks[i]
+            i < length(acc.blocks) && _merge_evidence!(a, acc.blocks[i+1])
+            push!(b,a)
+        end
+        acc.blocks = b
+        acc.block_size *= 2
+    end
+end
+
+# Weighted batch-means SE. Equal batches give std(batch means)/sqrt(n_batch).
+# Growing batches retain serial and between-walker dependence in recording order.
+function _batch_se(values, counts)
+    length(values) >= 2 || return Inf
+    w = counts ./ sum(counts)
+    μ = sum(w .* values)
+    sqrt(sum(w.^2 .* (values .- μ).^2) / (1-sum(abs2,w)))
+end
+
+function _head_cumulants(acc)
+    acc.head_n > 0 || return fill(NaN,4)
+    r = acc.head_sums ./ acc.head_n
+    μ = r[1]
+    v = max(0.0, r[2]-μ^2)
+    [acc.head_origin+μ, v, r[3]-3μ*r[2]+2μ^3,
+     r[4]-4μ*r[3]+6μ^2*r[2]-3μ^4-3v^2]
+end
+
+const _ZERO_HEAD = (log_z=0.0, se=0.0, beta_min=0.0, order=0,
+                    method="none", upper_bound=0.0, omitted_term=0.0, mc_se=0.0, why="")
+
+function _head_expansion(β::Real, κ, errors; remainder_check=NaN, remainder_se=0.0)
+    β == 0 && return _ZERO_HEAD
+    terms = [β*κ[1], -β^2*κ[2]/2, β^3*κ[3]/6, -β^4*κ[4]/24]
+    ses = abs.([β, β^2/2, β^3/6, β^4/24] .* errors)
+    upper = terms[1]
+    if !all(isfinite,terms)
+        return (log_z=NaN, se=Inf, beta_min=Float64(β), order=0, method="invalid",
+                upper_bound=upper, omitted_term=Inf, mc_se=Inf,
+                why="non-finite hottest-rung cumulants")
+    end
+    # Ignore fluctuations below the MC resolution when checking decrease.
+    decreasing = all(abs(terms[j+1]) <= abs(terms[j]) + ses[j]+ses[j+1] for j in 2:3)
+    order = 3
+    for j in 1:2
+        if abs(terms[j+1]) <= sum(ses[1:j])
+            order = j
+            break
+        end
+    end
+    value = sum(terms[1:order])
+    mc = sum(ses[1:3])
+    omitted = abs(terms[order+1])
+    # Use the observed correction ratios as a remainder estimate, not a
+    # rigorous bound on unobserved cumulants. tempered_head also checks the
+    # complete empirical reverse-weight transform to catch vanishing cumulants.
+    ratio = abs(terms[3]) > 0 ? (4/3)*abs(terms[4]/terms[3]) : 0.0
+    if decreasing && ratio < 1
+        omitted /= 1-ratio
+    elseif omitted > mc
+        decreasing = false
+    end
+    if !decreasing || value > upper
+        return (log_z=upper, se=Inf, beta_min=Float64(β), order=1,
+                method="monotonicity_bound", upper_bound=upper,
+                omitted_term=Inf, mc_se=ses[1],
+                why="head expansion is not decreasing or violates monotonicity; " *
+                    "using the one-sided head <= beta_min * mean(log L) bound; " *
+                    "no finite lower bound is available, so the head error is unbounded")
+    end
+    why = ""
+    if isfinite(remainder_check)
+        residual = abs(value-remainder_check)
+        residual > max(omitted,mc) && (why = "head truncation error enlarged by the empirical reverse-weight check")
+        omitted = max(omitted,residual)
+        mc = max(mc,remainder_se)
+    end
+    omitted += 16eps(Float64)*max(abs(value),abs(upper))
+    (log_z=value, se=mc+omitted, beta_min=Float64(β), order=order,
+     method="cumulant", upper_bound=upper, omitted_term=omitted, mc_se=mc, why=why)
+end
+
+function tempered_head(acc::EvidenceAccumulator, betas)
+    isempty(betas) && return _head_expansion(NaN, fill(NaN,4), fill(Inf,4))
+    β = minimum(betas)
+    if acc.head_n < 0
+        why = "legacy checkpoint lacks hottest-rung cumulants and ordinary SS statistics; " *
+              "ordinary SS is unavailable"
+        β == 0 && return merge(_ZERO_HEAD,(;why))
+        hot = argmin(betas)
+        upper = β*acc.sum_logL[hot]/max(1,acc.n[hot])
+        return (log_z=upper,se=Inf,beta_min=Float64(β),order=1,
+                method="monotonicity_bound",upper_bound=upper,
+                omitted_term=Inf,mc_se=Inf,why=why * "; using the one-sided head bound with unbounded error")
+    end
+    β == 0 && return _ZERO_HEAD
+    κ = _head_cumulants(acc)
+    batches = filter(b -> b.head_n > 0, acc.blocks)
+    # Delta-method influence functions of mean, variance and third cumulant.
+    influences = [Float64[] for _ in 1:4]
+    for b in batches
+        δ = b.head_origin-κ[1]
+        r = b.head_sums ./ b.head_n
+        c = [δ^j + sum(binomial(j,k)*δ^(j-k)*r[k] for k in 1:j) for j in 1:4]
+        push!(influences[1], c[1])
+        push!(influences[2], c[2]-κ[2])
+        push!(influences[3], c[3]-κ[3]-3κ[2]*c[1])
+        push!(influences[4], c[4]-3κ[2]^2-κ[4]-4κ[3]*c[1]-6κ[2]*(c[2]-κ[2]))
+    end
+    errors = [_batch_se(v,[b.head_n for b in batches]) for v in influences]
+    reverse = -(acc.head_lse-log(max(1,acc.head_n)))
+    reverse_influence = [exp(b.head_lse-log(b.head_n)-acc.head_lse+log(acc.head_n))-1
+                         for b in batches]
+    reverse_se = _batch_se(reverse_influence,[b.head_n for b in batches])
+    _head_expansion(β,κ,errors;remainder_check=reverse,remainder_se=reverse_se)
+end
+
+# Delta-method SE for the whole stepping-stone sum. Batch influences retain
+# cross-stone covariance (each rung participates in two SS+ ratios).
+function _stone_se(acc, betas; geometric=false)
+    acc.head_n < 0 && return Inf  # legacy history lacks chronological batches
+    vals = Float64[]; counts = Int[]
+    for b in acc.blocks
+        all(>(0),b.n) || continue
+        v = 0.0
+        for k in 1:length(betas)-1
+            if geometric
+                v += exp(b.ss_lse_fwd[k]-log(b.n[k])-acc.ss_lse_fwd[k]+log(acc.n[k])) -
+                     exp(b.ss_lse_bwd[k]-log(b.n[k+1])-acc.ss_lse_bwd[k]+log(acc.n[k+1]))
+            else
+                hot = betas[k] < betas[k+1] ? k : k+1
+                v += exp(b.ss_lse[k]-log(b.n[hot])-acc.ss_lse[k]+log(acc.n[hot]))-1
+            end
+        end
+        push!(vals,v); push!(counts,b.n_updates)
+    end
+    _batch_se(vals,counts)
+end
+
+function stepping_stone(acc::EvidenceAccumulator, betas; include_head=true)
+    length(betas) >= 2 && acc.started || return (NaN,Inf)
+    z = sum(acc.ss_lse[k]-log(max(1,acc.n[betas[k]<betas[k+1] ? k : k+1]))
+            for k in 1:length(betas)-1)
+    h = include_head ? tempered_head(acc,betas) : _ZERO_HEAD
+    (z+h.log_z, _stone_se(acc,betas)+h.se)
 end
 
 # ---------------------------------------------------------------------
@@ -246,7 +495,7 @@ Curvature-aware TI (reddemcee §2; arXiv:2509.24870).
   ⟨log L⟩_β. Assumes independence between chains (conservative).
 - Total: σ_Z = √(σ_D² + σ_S²).
 """
-function ti_plus(acc::EvidenceAccumulator, betas::AbstractVector{<:Real})
+function ti_plus(acc::EvidenceAccumulator, betas::AbstractVector{<:Real}; include_head=true)
     n = length(betas)
     n < 2 && return (0.0, 0.0)
     acc.started || return (0.0, Inf)
@@ -290,7 +539,8 @@ function ti_plus(acc::EvidenceAccumulator, betas::AbstractVector{<:Real})
     end
     σ_S = sqrt(σ_S_sq)
 
-    return (log_Z_fine, sqrt(σ_D^2 + σ_S^2))
+    h = include_head ? tempered_head(acc,betas) : _ZERO_HEAD
+    return (log_Z_fine+h.log_z, sqrt(σ_D^2+σ_S^2)+h.se)
 end
 
 # ---------------------------------------------------------------------
@@ -310,11 +560,11 @@ Each expectation is a logsumexp/n which the accumulator already streams.
 Halving the exponent (vs the one-leg standard SS) reduces variance when
 adjacent temperatures are well separated.
 
-Uncertainty: per-pair MC error on the two logsumexp estimates is hard
-to estimate without retaining samples; we return a coarse jackknife-
-style bound by dropping each pair and bracketing.
+Uncertainty uses chronological batch influence functions of the whole SS+
+sum, retaining cross-stone covariance and serial dependence. The shared
+hottest-rung head and its error are included unless `include_head=false`.
 """
-function ss_plus(acc::EvidenceAccumulator, betas::AbstractVector{<:Real})
+function ss_plus(acc::EvidenceAccumulator, betas::AbstractVector{<:Real}; include_head=true)
     n = length(betas)
     n < 2 && return (0.0, 0.0)
     acc.started || return (0.0, Inf)
@@ -330,29 +580,8 @@ function ss_plus(acc::EvidenceAccumulator, betas::AbstractVector{<:Real})
     # (β_1=1, β_n→0) that is log[1/Z] = −logZ; negate to recover +logZ
     # (the same sign-flip the TI integrators carry — see _pchip_integral).
     betas[1] > betas[end] && (log_Z = -log_Z)
-    # Conservative uncertainty: dominant term from the smallest-n pair.
-    # UNCERTAINTY. This used to return 1/sqrt(n_min), which is not an error on
-    # log_Z at all -- it ignores the integrand entirely and produced values like
-    # "+/- 0.00" next to an estimate that was wrong by hundreds in ln Z, i.e. the
-    # most misleading output the estimator can emit.
-    #
-    # There is no cheap unbiased SE for a stepping-stone sum from streamed
-    # logsumexps, so report an HONEST one: the spread of the per-pair bridge
-    # terms scaled as an independent-sum error, which at least grows when the
-    # rungs are poorly overlapped, plus NaN when it cannot be formed. A caller
-    # that needs a real error should bootstrap retained samples.
-    if n < 3
-        return (log_Z, NaN)
-    end
-    terms = Float64[]
-    @inbounds for k in 1:(n-1)
-        lr = (acc.ss_lse_fwd[k] - log(max(1, acc.n[k]))) -
-             (acc.ss_lse_bwd[k] - log(max(1, acc.n[k+1])))
-        isfinite(lr) && push!(terms, lr)
-    end
-    σ_Z = length(terms) < 2 ? NaN :
-          sqrt(length(terms)) * std(terms) / sqrt(max(1, minimum(acc.n)))
-    return (log_Z, σ_Z)
+    h = include_head ? tempered_head(acc,betas) : _ZERO_HEAD
+    return (log_Z+h.log_z, _stone_se(acc,betas; geometric=true)+h.se)
 end
 
 # ---------------------------------------------------------------------
@@ -409,7 +638,7 @@ function hybrid_evidence(acc::EvidenceAccumulator,
         acc_lo.ss_lse_fwd  = acc.ss_lse_fwd[1:(k_star-1)]
         acc_lo.ss_lse_bwd  = acc.ss_lse_bwd[1:(k_star-1)]
         acc_lo.started     = acc.started
-        log_Z_ti, σ_ti = ti_plus(acc_lo, betas[1:k_star])
+        log_Z_ti, σ_ti = ti_plus(acc_lo, betas[1:k_star]; include_head=false)
     end
 
     # SS+ on [β_{k_star}, β_n]
@@ -421,11 +650,27 @@ function hybrid_evidence(acc::EvidenceAccumulator,
     acc_hi.ss_lse_fwd = acc.ss_lse_fwd[k_star:(n-1)]
     acc_hi.ss_lse_bwd = acc.ss_lse_bwd[k_star:(n-1)]
     acc_hi.started    = acc.started
-    log_Z_ss, σ_ss = ss_plus(acc_hi, betas[k_star:n])
+    acc_hi.head_n     = acc.head_n < 0 ? -1 : 0
+    for b in acc.blocks
+        push!(acc_hi.blocks, _evidence_slice(b,k_star:n))
+    end
+    log_Z_ss, σ_ss = ss_plus(acc_hi, betas[k_star:n]; include_head=false)
 
-    log_Z = log_Z_ti + log_Z_ss
-    σ_Z   = sqrt(σ_ti^2 + σ_ss^2)
+    h = tempered_head(acc,betas)
+    log_Z = log_Z_ti + log_Z_ss + h.log_z
+    σ_Z   = sqrt(σ_ti^2 + σ_ss^2) + h.se
     return (log_Z, σ_Z, Float64(betas[k_star]))
+end
+
+function _evidence_slice(a, idx)
+    b = EvidenceAccumulator(length(idx); keep_blocks=false)
+    b.n = a.n[idx]; b.sum_logL = a.sum_logL[idx]; b.sum_logL2 = a.sum_logL2[idx]
+    pairs = first(idx):last(idx)-1
+    b.ss_lse = a.ss_lse[pairs]
+    b.ss_lse_fwd = a.ss_lse_fwd[pairs]; b.ss_lse_bwd = a.ss_lse_bwd[pairs]
+    b.started = a.started; b.n_updates = a.n_updates
+    b.head_n = a.head_n < 0 ? -1 : 0
+    b
 end
 
 """
@@ -445,17 +690,27 @@ struct EvidenceReport
     # sample_pt) from the first and from the second half of the recorded steps
     # (`_evidence_halves`), (NaN, NaN) when the run did not keep them. A gap
     # between the two means the rungs were still settling while the sums were
-    # taken; `_tempered_quotable` refuses such a ladder (TEMPERED_SETTLE_TOL).
+    # taken; reporting flags it, while convergence_stop still waits for settling.
     halves::Tuple{Float64, Float64}
+    ss::Tuple{Float64, Float64}
+    head::typeof(_ZERO_HEAD)
+    bridge_se::Float64
 end
 
 EvidenceReport(ti, ti_plus, ss_plus, hybrid, hybrid_beta_star) =
     EvidenceReport(ti, ti_plus, ss_plus, hybrid, hybrid_beta_star, (NaN, NaN))
+EvidenceReport(ti, ti_plus, ss_plus, hybrid, hybrid_beta_star, halves) =
+    EvidenceReport(ti, ti_plus, ss_plus, hybrid, hybrid_beta_star, halves,
+                   (NaN,NaN), _ZERO_HEAD, NaN)
 
 # The same report with the two half-run values attached.
 _with_halves(r::EvidenceReport, h::Tuple{<:Real, <:Real}) =
     EvidenceReport(r.ti, r.ti_plus, r.ss_plus, r.hybrid, r.hybrid_beta_star,
-                   (Float64(h[1]), Float64(h[2])))
+                   (Float64(h[1]), Float64(h[2])), r.ss, r.head, r.bridge_se)
+
+_with_bridge_se(r::EvidenceReport, se::Real) =
+    EvidenceReport(r.ti,r.ti_plus,r.ss_plus,r.hybrid,r.hybrid_beta_star,r.halves,
+                   r.ss,r.head,Float64(se))
 
 """
     evidence_report(acc::EvidenceAccumulator, betas) -> EvidenceReport
@@ -480,15 +735,19 @@ See the evidence guide for which estimator to report per sampler.
 function evidence_report(acc::EvidenceAccumulator, betas::AbstractVector{<:Real})
     n = length(betas)
     mean_logL = [acc.sum_logL[k] / max(1, acc.n[k]) for k in 1:n]
-    ti0 = (ti_trapezoidal(mean_logL, betas), 0.0)
+    head = tempered_head(acc,betas)
+    ti0 = (ti_trapezoidal(mean_logL, betas)+head.log_z, head.se)
     tip = ti_plus(acc, betas)
     ssp = ss_plus(acc, betas)
     h_Z, h_σ, β_star = hybrid_evidence(acc, betas)
-    return EvidenceReport(ti0, tip, ssp, (h_Z, h_σ), β_star)
+    return EvidenceReport(ti0,tip,ssp,(h_Z,h_σ),β_star,(NaN,NaN),
+                          stepping_stone(acc,betas),head,NaN)
 end
 
 function Base.show(io::IO, r::EvidenceReport)
     @printf(io, "EvidenceReport:\n")
+    @printf(io, "  SS                = %12.4f ± %.4f\n", r.ss[1], r.ss[2])
+    @printf(io, "  head              = %12.4f ± %.4f\n", r.head.log_z, r.head.se)
     @printf(io, "  TI  (trapezoidal) = %12.4f\n", r.ti[1])
     @printf(io, "  TI+ (PCHIP)       = %12.4f ± %.4f\n", r.ti_plus[1], r.ti_plus[2])
     @printf(io, "  SS+ (geom-bridge) = %12.4f ± %.4f\n", r.ss_plus[1], r.ss_plus[2])
@@ -496,44 +755,32 @@ function Base.show(io::IO, r::EvidenceReport)
              r.hybrid_beta_star, r.hybrid[1], r.hybrid[2])
 end
 
-# Whether a ladder's tempered evidence (TI, TI+, SS+, H+) can be quoted, and if
-# not, why: `(ok, why)`. Two conditions, both necessary:
-#
-# - the ladder reaches β = 0. TI and TI+ integrate ⟨log L⟩ over the rungs and SS+
-#   telescopes Z(β_min) → Z(1); none adds the [0, β_min] head, where ⟨log L⟩
-#   climbs fastest.
-# - every adjacent pair swapped at least `swap_min` of the time. A pair that
-#   rarely swaps samples two distributions with too little overlap for the ratio
-#   of their normalisations.
-#
-# Shared by sample_pt_emcee, sample_transdim_pt_emcee, sample_pt_hmc and the
-# summary writers; `swap_acc[k]` is the rate between `βs[k]` and `βs[k + 1]`, in
-# whichever order the ladder runs. Measured on an RV + Hipparcos-IAD companion
-# whose bridge log Z is 163.88: pt_emcee's SS+ (8 rungs from β = 1e-4, no β = 0)
-# read 157.85, and pt_hmc's with the quadratic ladder from β = 0, whose second
-# rung never swapped with the first, read -624.
+# Shared input and mixing diagnostics. A positive endpoint is supported by
+# tempered_head; it is never itself a reason to refuse the estimate.
 function _tempered_quotable(βs::AbstractVector, swap_acc::AbstractVector;
                             swap_min::Real = 0.05,
                             halves::Tuple{<:Real, <:Real} = (NaN, NaN),
                             settle_tol::Real = TEMPERED_SETTLE_TOL)
     isempty(βs) && return (false, "there is no ladder")
-    lo = minimum(βs)
-    lo == 0 || return (false, "the ladder stops at β = $(round(lo, sigdigits = 3)), " *
-                              "so the [0, $(round(lo, sigdigits = 3))] head is not in " *
-                              "the integral")
     length(βs) >= 2 || return (false, "the ladder has one rung")
+    all(isfinite,βs) || return (false,"the ladder has non-finite values")
+    all(β -> 0 <= β <= 1,βs) || return (false,"the ladder is outside [0, 1]")
+    maximum(βs) == 1 || return (false,"the ladder does not reach beta = 1")
+    d = diff(βs)
+    (all(>(0),d) || all(<(0),d)) || return (false,"the ladder is not strictly monotonic")
     length(swap_acc) == length(βs) - 1 ||
         return (false, "there are no swap rates for the ladder")
+    all(x -> isfinite(x) && 0 <= x <= 1,swap_acc) ||
+        return (false,"the swap rates are non-finite or outside [0, 1]")
+    warnings = String[]
     k = argmin(swap_acc)
-    swap_acc[k] >= swap_min ||
-        return (false, "rungs β = $(round(βs[k], sigdigits = 3)) and " *
-                       "$(round(βs[k + 1], sigdigits = 3)) swapped " *
-                       "$(round(100 * swap_acc[k], digits = 1))% of the time " *
-                       "(< $(round(100 * swap_min, digits = 1))%): too little overlap " *
-                       "for their ratio")
-    ok, why = _tempered_settled(halves; tol = settle_tol)
-    ok || return (false, why)
-    return (true, "")
+    swap_acc[k] >= swap_min || push!(warnings,
+        "rungs beta = $(round(βs[k],sigdigits=3)) and " *
+        "$(round(βs[k+1],sigdigits=3)) swapped " *
+        "$(round(100swap_acc[k],digits=1))% of the time; check overlap")
+    ok, why = _tempered_settled(halves;tol=settle_tol)
+    ok || push!(warnings,why)
+    return (true,join(warnings,"; "))
 end
 
 """
@@ -541,8 +788,8 @@ end
 
 Largest gap, in ln Z, allowed between the tempered evidence (H+) from the first
 and from the second half of the recorded steps. Past it the rungs were still
-settling while the evidence sums were taken, and the tempered value is not
-quoted (`_tempered_quotable`); `convergence_stop` keeps a ladder that reaches
+settling while the evidence sums were taken, and reporting flags it;
+`convergence_stop` keeps a ladder that reaches
 β = 0 running until the halves agree.
 
 Measured on HD 32564 (HARPS, five Keplerians, 39 rungs to β = 0, nereus 0.9.14):

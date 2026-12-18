@@ -152,10 +152,14 @@ function _bridge_guard(chains::MCMCChains.Chains, params::Params;
             if mix !== nothing
                 K = length(mix.logq.weights)
                 need = K * single_need + K - 1
-                for (k, ess) in enumerate(_bridge_component_ess(D, mix))
-                    (isfinite(ess) && ess >= single_need) ||
-                        push!(why, "component $k ESS $(isfinite(ess) ? round(Int, ess) : "?") " *
-                                   "< $single_need parameters in its covariance reference")
+                for (k, diag) in enumerate(_bridge_component_diagnostics(D, mix))
+                    if !isfinite(diag.ess)
+                        push!(why, "component $k ESS unavailable: $(diag.why)")
+                    elseif diag.ess < single_need
+                        push!(why, "component $k ESS $(round(Int, diag.ess)) " *
+                                   "< $single_need parameters in its covariance reference; " *
+                                   "run longer")
+                    end
                 end
             end
         catch err

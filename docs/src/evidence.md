@@ -21,7 +21,7 @@ i.e. they would never disagree on which model is preferred.
 
 ## What Nereus provides
 
-For **parallel tempering**, Nereus runs a four-estimator stack —
+For **parallel tempering**, Nereus runs ordinary SS and a four-estimator stack —
 classical trapezoidal thermodynamic integration (TI) plus three
 modern variants (TI+, SS+, H+) from [Peña & Jenkins 2026](https://ui.adsabs.harvard.edu/abs/2025arXiv250924870P/abstract)
 (arXiv:2509.24870, A&A 706 A323, "Closing the evidence gap:
@@ -68,19 +68,15 @@ Notes for a production reader:
   returns the full `EvidenceReport` as a third element, and as a fourth
   the bridge and mode-Laplace values, whether SS+ is quotable and why not,
   which one it reported, the ladder and the swap acceptance per rung pair.
-- **Quotable** means what `_tempered_quotable` (`src/samplers/evidence.jl`)
-  checks: the ladder reaches β = 0, or the `[0, β_min]` head is not in the
-  integral, and every adjacent pair of rungs swapped at least `swap_min` (5%)
-  of the time, or their ratio rests on too little overlap. Otherwise the
-  tempered value is not quoted: `sample_pt_emcee` and `sample_pt_hmc` fall
-  back on mode-Laplace (Jose's rule, below) and the samplers without one
-  return `NaN`, each with a warning saying why; the raw stack stays in the report, and summary.json
-  carries it only when
-  it is quotable (`"tempered_check": {"quotable": false, "why": ...}` otherwise).
-  The default ladders of `pt_emcee`, `transdim_pt_emcee` and `pt_whitening`
-  stop at `beta_min`, so their tempered values are quoted only from `betas`
-  given with a 0 rung. On an RV + Hipparcos-IAD companion whose bridge log Z
-  is 163.88, pt_emcee's SS+ read 157.85 from 8 rungs.
+- **Positive `beta_min` is supported.** The existing hottest-rung draws
+  estimate the missing `[0, beta_min]` head using the thermodynamic cumulant
+  expansion described below. No extra rung or prior simulation is needed.
+  The shared diagnostics report malformed ladders and unusable estimates in
+  `tempered_check`; the head itself is never refused merely because beta_min
+  is positive. The SS estimate is included beside bridge by default. Low swap acceptance
+  and unsettled halves are warnings in `tempered_check.why`; they do not
+  suppress a finite SS estimate. Convergence stopping retains its existing
+  settling requirement.
 - **Headline estimator differs.** `sample_pt_emcee` reports bridge sampling
   on its cold chain when it is usable. Otherwise Jose's rule: H+ when it is
   quotable and agrees with mode-Laplace within `laplace_switch_tol` (the
@@ -94,14 +90,12 @@ Notes for a production reader:
   is further from bridge than bridge's standard error + 1 in ln Z (1.1 to 1.2
   in ln Z above bridge on the companion before the Laplace fix below, within
   0.25 after it). `transdim_pt_emcee` and `pt_whitening`
-  report **H+** and `sample_pt` **TI+**, each only when quotable: they have
-  no mode-Laplace to fall back on, so otherwise `NaN` with a warning, written
+  report **H+** and `sample_pt` **TI+**; they have
+  no mode-Laplace to fall back on, so broken inputs give `NaN` with a warning, written
   as `null` in summary.json. `sample_pt_hmc` applies the same rule with SS+
   as its tempered value: bridge sampling on its cold chain when the chain has
   converged and the reference has the effective samples it needs
-  (`_bridge_guard`), else SS+ when its ladder starts at
-  β = 0, every adjacent pair of rungs swaps at least `swap_min` (5%) of the
-  time and it is within `laplace_switch_tol` of mode-Laplace, else
+  (`_bridge_guard`), else SS+ when its inputs are valid and it is within `laplace_switch_tol` of mode-Laplace, else
   mode-Laplace with a warning, else `NaN` with a warning saying why. Its
   ladder is β = 0 and a geometric run
   from `beta_min`: from β = 0 the integrand climbs through four decades in
@@ -112,12 +106,76 @@ Notes for a production reader:
   [Practical guidance](#practical-guidance)).
 - **`sample_pt` return shape is history-dependent.** Fixed-dim returns
   `(chains, log_evidence)`; a user-supplied `td::TransDimConfig`
-  returns `(chains, log_evidence, n_evals)` (`pt.jl:223`).
+  returns `(chains, log_evidence, n_evals)` (`pt.jl:223`). Its returned
+  chains keep the report in `chains.info.evidence`, with the ladder and swap
+  rates in `chains.info.betas` and `chains.info.acceptance_swap`.
 - **`init_strategy` does not change the evidence path.** `sample_pt`
   takes `init_strategy = :prior` (default) or `:pathfinder`, which only
   decides where the replicas *start*; the ladder, the accumulator and
   the TI+ headline are identical either way. (`:pathfinder` is what the
   old `pt_warm` engine did for a living, and it is now a keyword.)
+
+## The positive-temperature head
+
+For a normalized prior, every estimator includes
+
+```math
+H = \ln Z(\beta_{\min})-\ln Z(0)
+  = \beta_{\min}m - \frac{\beta_{\min}^2}{2}\operatorname{Var}(\ln L)
+    + \frac{\beta_{\min}^3}{6}\kappa_3 - \cdots .
+```
+
+The cumulants come from the hottest recorded rung. The fourth cumulant
+estimates the next omitted term. Truncation stops when the next correction
+is below the Monte Carlo error, with at most the third cumulant retained.
+The head error adds the estimated remainder and the batch-means errors of
+its moment terms conservatively. The exact empirical identity
+`head = -log(mean(exp(-beta_min * log L)))`, evaluated in log space from the
+same draws, checks the full remainder: the quoted truncation error is at least
+its discrepancy from the expansion, and the head MC error also covers its
+batch-means error. This catches small low-order cumulants that hide a larger
+higher-order term. It remains an empirical diagnostic of the sampled tail.
+Chronological batches grow with the run;
+no random numbers, likelihood evaluations, new prior draws or extra rung are
+used. All interval estimators add this head exactly once; hybrid subintervals
+remain interval integrals.
+
+The check `head <= beta_min * mean(log L)` follows from monotonicity of
+`m(beta)`. When the correction terms fail to decrease, or violate this check,
+the reported head uses that upper bound and `method = "monotonicity_bound"`.
+This is a **one-sided** bound: without additional information about the
+unobserved tail it cannot give a finite lower bound. In this case `se = Inf`
+(`null` in JSON), SS remains reported, and `tempered_check.why` explains the
+unbounded uncertainty. Even decreasing empirical cumulants provide a local
+expansion, not a proof that an unsampled likelihood tail is absent.
+
+`summary.json` retains existing evidence keys and adds:
+
+| Field | Meaning |
+|---|---|
+| `evidence.ss.log_z`, `.se` | Ordinary stepping-stone ln Z and total error, including the head |
+| `evidence.head.log_z`, `.se` | The head alone and its uncertainty |
+| `evidence.head.beta_min`, `.order`, `.method` | Endpoint, retained order and head method |
+| `evidence.head.upper_bound` | Monotonicity upper bound |
+| `evidence.head.omitted_term`, `.mc_se` | Remainder estimate and moment Monte Carlo error |
+| `evidence.tempered_check.quotable`, `.why` | Evidence validity and any head fallback explanation |
+| `evidence.bridge_se` | Bridge standard error when the sampler records one |
+| `evidence.ss_minus_bridge.delta_log_z` | SS minus bridge, in Δln Z |
+| `evidence.ss_minus_bridge.se` | `hypot(SS se, bridge se)` |
+| `evidence.ss_minus_bridge.sigma` | Signed difference divided by the combined error |
+
+The combined comparison uses quadrature as a diagnostic; the estimates share
+cold-chain draws, so it is not an independence test. Missing bridge errors
+leave the combined error and sigma unknown (`null`), rather than assuming zero.
+Existing `ti`, `ti_plus`, `ss_plus` and `hybrid` keep their names and include
+the same head and head uncertainty. Raw sampler diagnostics retain `sigma`
+where that was the existing error field; `summary.evidence` uses `se`.
+
+PT evidence checkpoint payloads are versioned. Older seven-field accumulators
+can still resume the same sampling state, but they did not retain ordinary SS
+or the hottest-rung higher moments. Such histories explicitly mark ordinary
+SS unavailable and use the one-sided head bound with unbounded error for the
+remaining estimators; new draws cannot reconstruct the missing old statistics.
 
 ## The `EvidenceAccumulator`
 
@@ -474,8 +532,7 @@ when it works). If they **disagree** by more than the tolerance, the tempered
 estimator has hit a phase transition — `log_evidence` switches to
 `log_evidence_laplace` and a warning fires (reporting the minimum swap
 acceptance as the corroborating signature). A tempered value from a ladder
-that cannot carry it (no β = 0 rung, or a pair of rungs swapping less than
-`swap_min`) is broken in the same way, and Laplace takes over. A tiny
+with broken inputs is broken in the same way, and Laplace takes over. A tiny
 `minimum(res.acceptance_swap)` that will not rise with more temperatures is
 the independent tell-tale of the phase transition. When bridge is the
 headline, a warning fires if Laplace is further from it than bridge's
@@ -822,8 +879,7 @@ quickstart's 8 rungs, 93 to 112 in ln Z (TI+, H+) and 55 to 66 (SS+) below.
 - **Trans-dim PT**: the TI+ Richardson term blows up (PCHIP can't
   track the ⟨log L⟩(β) curvature when the integrand averages over
   multiple configs). SS+ (`res.evidence_report.ss_plus[1]`) is the
-  calibrated one, and only from a quotable ladder (β = 0 reached, every
-  pair swapping); `res.log_evidence` is `NaN` otherwise. A spread of
+  stepping-stone cross-check, with the same hottest-rung head correction; `res.log_evidence` is `NaN` otherwise. A spread of
   ~1 000 log units across estimators is normal on hard trans-dim targets.
 - **NS log Z cross-check**: compare PT's evidence to `sample_nested`'s
   log Z, an independent estimate. NS under-decorrelated by too few slices

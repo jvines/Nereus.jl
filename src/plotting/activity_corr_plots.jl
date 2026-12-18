@@ -122,7 +122,8 @@ function plot_rv_activity_corr(chains, params, data;
                                figsize = nothing,
                                bf_cutoff::Real = 10.0,
                                subtract_gp::Bool = true,
-                               n_samples::Int = 4000)
+                               n_samples::Int = 4000,
+                               point_alpha = nothing)
     figs = Figure[]
     (n_rv(data) > 0 && !isempty(data.indicators)) || return figs
 
@@ -146,20 +147,10 @@ function plot_rv_activity_corr(chains, params, data;
         let cut = _sorted_intersect(active_idx, top_idx)
             isempty(cut) || (active_idx = cut)
         end
-        set_theta_best_lp!(theta_med, chains, params, active_idx)
-
-        preds, _ = rv_predictions(theta_med, data)
-        residuals = data.rv .- preds
-        if subtract_gp
-            gp_at_data = try
-                channel_gp_mean_at(theta_med, residuals, data.rv_err .^ 2,
-                                   data.t_rv, data.t_rv, data.rv_inst, :rv; data = data)
-            catch err
-                @warn "GP mean failed in the activity-correlation plot; residuals keep it" exception = err
-                nothing
-            end
-            gp_at_data === nothing || (residuals = residuals .- gp_at_data)
-        end
+        theta_med = _theta_median(chains, params; active_idx=active_idx)
+        ps = _rv_posterior_data(chains, params, data,
+                    _fold_draws(active_idx, n_samples, MersenneTwister(1)); subtract_gp)
+        residuals = ps.bands.residuals.median
 
         inst_names = params.config.instruments.rv_names
         ind_names = _ind_sorted(keys(data.indicators))
@@ -168,12 +159,7 @@ function plot_rv_activity_corr(chains, params, data;
             _is_sb2_data(data) && (inst_mask = inst_mask .& (data.rv_comp .== 1))
             count(inst_mask) >= 3 || continue
 
-            gamma = try
-                Float64(rv_gamma(theta_med, ii))
-            catch
-                0.0
-            end
-            rv = data.rv[inst_mask] .- gamma
+            rv = data.rv[inst_mask] .- ps.bands.gamma.median[inst_mask]
             res = residuals[inst_mask]
             err = data.rv_err[inst_mask]
             # line weights: RV errors with the instrument's fitted jitter in quadrature
@@ -199,8 +185,7 @@ function plot_rv_activity_corr(chains, params, data;
 
             tmin = minimum(tt); tmax = maximum(tt)
             span_t = tmax > tmin ? tmax - tmin : 1.0
-            n_total = length(tt)
-            data_alpha = n_total > 1000 ? 0.4 : n_total > 500 ? 0.6 : 0.9
+            data_alpha = _pt_alpha(point_alpha)   # opaque unless the user sets one
             fsize = figsize === nothing ? (380 * ncol + 220, 700) : Tuple(Int.(round.(collect(figsize))))   # also takes the JSON array of plot_kwargs
 
             # best-lag combination x(t) per column with a phase term in the model
@@ -282,11 +267,11 @@ function plot_rv_activity_corr(chains, params, data;
                     lines!(ax, xs, q[4, :]; color = :black, linewidth = 3)
                     r == 2 && hlines!(ax, 0; color = NEREUS_COLORS.zero_line,
                                       linestyle = :dash, linewidth = MODEL_LW)
-                    errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
-                               colorrange = (0, span_t), linewidth = ERRBAR_LW)
+                    _rv_errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
+                               colorrange = (0, span_t), alpha = data_alpha)
                     scatter!(ax, xo, yo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
-                             colorrange = (0, span_t), marker = :circle, markersize = 13,
-                             strokewidth = 1.5, strokecolor = :black, alpha = data_alpha)
+                             colorrange = (0, span_t), marker = :circle, markersize = RV_MARKERSIZE,
+                             strokewidth = RV_MARKER_STROKE, strokecolor = :black, alpha = data_alpha)
                     rho = length(xo) >= 3 ? cor(xo, yo) : NaN
                     rtxt = isfinite(rho) ? replace("r = " * @sprintf("%.2f", rho), "-" => "−") : "r = n/a"
                     isfinite(bsl / sdb) &&
@@ -309,7 +294,7 @@ function plot_rv_activity_corr(chains, params, data;
             end
 
             Colorbar(ga[1:nrow, ncol + 1]; colormap = NEREUS_CMAP, limits = (0, span_t),
-                     label = "BJD - $(round(Int, tmin))", labelsize = 20, ticklabelsize = 16)
+                     label = "BJD - $(round(Int, tmin)) (d)", labelsize = 20, ticklabelsize = 16)
 
             if output !== nothing
                 mkpath(joinpath(output, "models"))

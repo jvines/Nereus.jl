@@ -110,6 +110,22 @@ using Random, Statistics
         end
     end
 
+    # A walker stranded in a distant basin cannot reach the bulk by stretch
+    # moves; burn-in moves it onto a walker above the median, and only it.
+    @testset "burn-in moves stranded walkers onto the bulk" begin
+        x = [fill(1.0, 1, 9) 5.0; fill(2.0, 1, 9) 6.0]
+        x[1, 1:9] .+= 0.01 .* (1:9)
+        ll = [fill(100.0, 9); 100.0 - 10 * 2 - 1]
+        y = copy(x)
+        Nereus._reset_stranded_walkers!(y, ll, MersenneTwister(1))
+        @test y[:, 1:9] == x[:, 1:9]
+        @test any(w -> y[:, 10] == x[:, w], 1:9)
+        ll[10] = 100.0 - 10 * 2 + 1          # within the cut: kept
+        z = copy(x)
+        Nereus._reset_stranded_walkers!(z, ll, MersenneTwister(1))
+        @test z == x
+    end
+
     # ---- lambda on the starting chart's seam -------------------------------
     # λ = 180° sits on the seam of the [-π, π] chart the walkers start in. The
     # sampler moves the seam to the emptiest arc during burn-in, so the chain

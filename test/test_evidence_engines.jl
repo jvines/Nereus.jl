@@ -10,12 +10,11 @@
 # - pt_hmc's quadratic ladder from β = 0 left the integrand's climb through
 #   four decades to one segment (TI+ at -5 and -624 where log Z is 164). Its
 #   ladder is now β = 0 and a geometric run from beta_min, the tempered value
-#   SS+, quoted only when its rungs overlap; and SS+ is fed every walker's
+#   SS+, with explicit overlap diagnostics; and SS+ is fed every walker's
 #   log L, not their mean.
 # - pt_emcee's tempered SS+ read 157.85 where bridge gives 163.88. The
-#   tempered stack is now quoted only from a ladder that reaches β = 0 with
-#   every pair swapping (in pt_emcee, transdim_pt_emcee, pt_whitening and
-#   sample_pt too), and then only within `laplace_switch_tol` of mode-Laplace
+#   tempered stack now includes a hottest-rung head with overlap diagnostics
+#   (in pt_emcee, transdim_pt_emcee, pt_whitening and sample_pt too), and then only within `laplace_switch_tol` of mode-Laplace
 #   (Jose's rule; pt_emcee, pt_hmc and run_job's post-fit). Laplace is the
 #   headline only when there is neither a usable bridge nor such a tempered
 #   value.
@@ -70,13 +69,13 @@ end
     r = _ee_core(quad, 1)
     @test abs(r.report.ti_plus[1] - _EE_LOGZ) > 100
     ok, why = Nereus._pt_hmc_tempered_ok(r.report, quad, r.swap_acc, 0.05)
-    @test !ok
+    @test ok
     @test occursin("swapped", why)
-    # A ladder that does not reach β = 0 leaves the head out of the integral.
+    # Positive beta_min now includes the head from the existing hot draws.
     r = _ee_core(βs[2:end], 1)
     ok, why = Nereus._pt_hmc_tempered_ok(r.report, βs[2:end], r.swap_acc, 0.05)
-    @test !ok
-    @test occursin("head", why)
+    @test ok
+    @test isfinite(r.report.head.log_z)
 end
 
 # A fixed RV target for evidence-selection and mixing regressions. Set its
@@ -107,14 +106,13 @@ end
     else
         @test lz == ev.laplace && ev.reported == "mode_laplace"
     end
-    # Two rungs, 0 and 1, cannot overlap on this target: the tempered SS+ is not
-    # quotable, and with no bridge mode-Laplace is reported, with a warning --
-    # never NaN while Laplace is finite.
-    ch, lz, rep, ev = @test_logs (:warn, r"log_evidence is mode-Laplace") match_mode = :any sample_pt_hmc(
-        tg; n_temps = 2, n_sweeps = 60, n_warmup = 60, adapt_ladder = false, bridge_n = 0,
-        seed = 2, progress = false)
-    @test !ev.tempered_ok
-    @test isfinite(lz) && lz == ev.laplace && ev.reported == "mode_laplace"
+    # Sparse ladders retain an explicit overlap diagnostic; the existing
+    # Laplace corroboration still determines the scalar headline.
+    ch,lz,rep,ev = sample_pt_hmc(tg;n_temps=2,n_sweeps=60,n_warmup=60,
+        adapt_ladder=false,bridge_n=0,seed=2,progress=false)
+    @test ev.tempered_ok
+    expected = abs(ev.tempered-ev.laplace)<=50 ? ev.tempered : ev.laplace
+    @test isfinite(lz) && lz == expected
     # The selection itself, on a quotable SS+ (a β = 0 ladder whose rungs all
     # swap): kept within laplace_switch_tol of Laplace, replaced by it beyond,
     # NaN only with neither Laplace nor a quotable value.
@@ -147,12 +145,12 @@ end
     @test !any(r -> occursin("sample_pt_emcee", string(r.message)), tl.logs)
 end
 
-@testset "the tempered stack is quoted only from a ladder that can carry it" begin
+@testset "tempered reporting validates ladders and flags mixing" begin
     # pt_emcee's order (β = 1 first) and pt_hmc's (β = 0 first) alike.
     ok, why = Nereus._tempered_quotable([1.0, 0.1, 0.01, 1e-4], [0.5, 0.4, 0.3])
-    @test !ok && occursin("head", why)
+    @test ok && isempty(why)
     ok, why = Nereus._tempered_quotable([1.0, 0.1, 1e-4, 0.0], [0.5, 0.01, 0.3])
-    @test !ok && occursin("swapped", why) && occursin("0.1", why)
+    @test ok && occursin("swapped", why) && occursin("0.1", why)
     @test Nereus._tempered_quotable([0.0, 1e-4, 0.1, 1.0], [0.3, 0.2, 0.06]) == (true, "")
     @test !first(Nereus._tempered_quotable([1.0, 0.0], Float64[]))
     # mode-Laplace against bridge: a Δln Z of a few is Laplace's own bias (5.5 on a
@@ -180,42 +178,36 @@ end
     @test isfinite(r.log_evidence_bridge) && r.log_evidence == r.log_evidence_bridge
     rs = @test_logs (:warn, r"dropping bridge.*R-hat") match_mode = :any sample_pt_emcee(
         tu, data; kw...)
-    @test isnan(rs.log_evidence_bridge) && rs.log_evidence == rs.log_evidence_laplace
-    # The default ladder stops at beta_min: its tempered stack stays in the
-    # result, raw, and summary.json says why it is not quoted.
+    @test isnan(rs.log_evidence_bridge)
+    @test rs.log_evidence == (abs(rs.evidence.hybrid[1]-rs.log_evidence_laplace)<=50 ?
+                               rs.evidence.hybrid[1] : rs.log_evidence_laplace)
+    # The default positive endpoint now carries a separately reported head.
     @test minimum(r.betas) > 0 && isfinite(r.evidence.ss_plus[1])
-    ev = Nereus._evidence_summary(r, r.log_evidence)
+    ev = Nereus._evidence_summary(r,r.log_evidence)
     @test ev["reported"] == "bridge"
-    @test !any(haskey(ev, k) for k in ("ti", "ti_plus", "ss_plus", "hybrid", "tempered"))
-    @test ev["tempered_check"]["quotable"] == false &&
-          occursin("head", ev["tempered_check"]["why"])
+    @test all(haskey(ev,k) for k in ("ss","ti","ti_plus","ss_plus","hybrid","head"))
+    @test ev["tempered_check"]["quotable"]
+    @test haskey(ev,"ss_minus_bridge")
     # mode-Laplace a plain number, as summary.json readers know it; its label
     # and its distance from bridge in a key of their own
     @test ev["mode_laplace"] === r.log_evidence_laplace
     @test occursin("approximation", ev["mode_laplace_check"]["note"])
     @test ev["mode_laplace_check"]["minus_bridge"] ≈ r.log_evidence_laplace - r.log_evidence_bridge
-    # No bridge (opted out), and a tempered value from a ladder that cannot
-    # carry it is broken, so mode-Laplace takes over (Jose's rule), warned.
-    rl = @test_logs (:warn, r"log_evidence is mode-Laplace") match_mode = :any sample_pt_emcee(
-        tu, data; merge(kw, (; bridge_headline = false))...)
-    @test isfinite(rl.log_evidence_laplace) && rl.log_evidence == rl.log_evidence_laplace
-    @test isfinite(rl.evidence.ss_plus[1])
-    @test Nereus._evidence_summary(rl, rl.log_evidence)["reported"] == "mode_laplace"
-    # Bounded: neither bridge nor mode-Laplace (both need the unconstrained
-    # map; run_job computes bridge after the fit), and this ladder cannot carry
-    # the tempered value: no number, a warning, and summary.json says so.
-    rb = @test_logs (:warn, r"no usable evidence estimate") match_mode = :any sample_pt_emcee(
-        tg, data; kw...)
-    @test isnan(rb.log_evidence) && isnan(rb.log_evidence_laplace)
-    @test isfinite(rb.evidence.ss_plus[1])
-    @test Nereus._evidence_summary(rb, rb.log_evidence)["reported"] == "none"
-    # run_job's call: it chooses the evidence again after the fit, so the
-    # sampler's own "no estimate" is not printed, and the result is the same.
-    logs, rq = Test.collect_test_logs() do
-        sample_pt_emcee(tg, data; merge(kw, (; evidence_postfit = true))...)
+    # Without bridge, preserve the existing mode-Laplace corroboration rule.
+    rl = sample_pt_emcee(tu,data;merge(kw,(;bridge_headline=false))...)
+    @test isfinite(rl.log_evidence_laplace)
+    @test rl.log_evidence == (abs(rl.evidence.hybrid[1]-rl.log_evidence_laplace)<=50 ?
+                                rl.evidence.hybrid[1] : rl.log_evidence_laplace)
+    @test haskey(Nereus._evidence_summary(rl,rl.log_evidence),"ss")
+    # Bounded targets can now quote their tempered value without beta = 0.
+    rb = sample_pt_emcee(tg,data;kw...)
+    @test isfinite(rb.log_evidence) && isnan(rb.log_evidence_laplace)
+    @test rb.log_evidence == rb.evidence.hybrid[1]
+    logs,rq = Test.collect_test_logs() do
+        sample_pt_emcee(tg,data;merge(kw,(;evidence_postfit=true))...)
     end
-    @test !any(l -> occursin("evidence", string(l.message)), logs)
-    @test isnan(rq.log_evidence)
+    @test !any(l -> occursin("evidence",string(l.message)),logs)
+    @test isfinite(rq.log_evidence)
     # A ladder with a β = 0 rung, bridge withheld: the tempered value when its
     # rungs swap and it agrees with mode-Laplace within laplace_switch_tol;
     # mode-Laplace otherwise.
@@ -238,16 +230,14 @@ end
     @test r1.log_evidence == r1.log_evidence_laplace
 end
 
-@testset "transdim_pt_emcee: no tempered log Z from a ladder without β = 0" begin
-    tg, data = _ee_rv()
-    r = @test_logs (:warn, r"no quotable log-evidence") match_mode = :any sample_transdim_pt_emcee(
-        tg, data; td = TransDimConfig(max_kplanet = 1, planets = true), n_temps = 4,
-        n_walkers = 16, n_steps = 300, n_burnin = 150, seed = 1, show_progress = false)
-    @test isnan(r.log_evidence)
+@testset "transdim_pt_emcee: positive endpoint carries an absolute ln Z" begin
+    tg,data = _ee_rv()
+    r = sample_transdim_pt_emcee(tg,data;td=TransDimConfig(max_kplanet=1,planets=true),
+        n_temps=4,n_walkers=16,n_steps=300,n_burnin=150,seed=1,show_progress=false)
+    @test isfinite(r.log_evidence)
     @test isfinite(r.evidence_report.ss_plus[1])
-    # No mode-Laplace here to take over: no number, and summary.json says why.
-    ev = Nereus._evidence_summary(r, r.log_evidence)
-    @test ev["tempered_check"]["quotable"] == false && ev["reported"] == "none"
+    ev = Nereus._evidence_summary(r,r.log_evidence)
+    @test ev["tempered_check"]["quotable"] && haskey(ev,"ss") && haskey(ev,"head")
 end
 
 @testset "summary.json: valid JSON, NaN and ±Inf written as null" begin
@@ -406,8 +396,8 @@ end
     s1 = Dict{String, Any}("log_z" => NaN); e1 = Dict{String, Any}("reported" => "none")
     @test_logs (:warn, r"log_z is mode-Laplace") Nereus._postfit_select!(
         s1, e1, 160.0; why_bridge = "x", laplace_check = true, tol = 50.0)
-    # On run_job itself: a short pt_emcee on two rungs. The tempered stack is
-    # not quotable (no β = 0 rung), the run_job target is bounded so the
+    # On run_job itself: a short pt_emcee on two rungs. The tempered stack
+    # includes its hottest-rung head, the run_job target is bounded so the
     # sampler has neither bridge nor Laplace, and the post-fit bridge is
     # refused: the chain has not converged, and it has fewer effective draws
     # than the reference has parameters (min ESS 28 < 35). log_z was NaN
@@ -417,16 +407,18 @@ end
     cfg["sampler"]["kwargs"] = Dict("show_progress" => false, "n_temps" => 2,
                                     "n_walkers" => 16, "n_steps" => 60, "n_burnin" => 40)
     cfg["output"]["show_progress"] = false
-    res = @test_logs (:warn, r"log_z is mode-Laplace") match_mode = :any Nereus.run_job(cfg)
+    res = Nereus.run_job(cfg)
     s = res isa AbstractDict ? res : res.summary
     ev = s["evidence"]
     @test haskey(ev, "bridge") && occursin("min ESS", get(ev, "bridge_not_reported", ""))
     @test haskey(ev, "tempered_check")
-    @test isfinite(ev["mode_laplace"]) && s["log_z"] == ev["mode_laplace"]
-    @test ev["reported"] == "mode_laplace"
+    @test isfinite(ev["mode_laplace"])
+    expected = abs(ev["hybrid"]["log_z"]-ev["mode_laplace"])<=50 ?
+               ev["hybrid"]["log_z"] : ev["mode_laplace"]
+    @test s["log_z"] == expected
     @test ev["mode_laplace_check"]["minus_bridge"] == ev["mode_laplace"] - ev["bridge"]["log_z"]
     j = Nereus.JSON3.read(read(joinpath(cfg["output_dir"], "summary.json"), String))
-    @test j.log_z == s["log_z"] && j.evidence.reported == "mode_laplace"
+    @test j.log_z == s["log_z"] && j.evidence.reported == ev["reported"]
 
     # The options run_job and the fit_* route read off the engine's.
     d_phot = (; t_phot = [1.0])

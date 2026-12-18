@@ -89,6 +89,7 @@ function run_job(cfg::AbstractDict)
             iad_outliers, gaia_dr4_prov = _build_data(_get(cfg, :data; default = Dict());
                                        star = _get(cfg, :star; default = nothing),
                                        obliquity = _obliquity_cfg(cfg),
+                                       astrometry = _get(cfg, :astrometry; default=Dict()),
                                        pm_planets = _cfg_pm_planets(cfg))
         gaia_dr4_prov === nothing || (summary["gaia_dr4"] = gaia_dr4_prov)
         isempty(iad_outliers) ||
@@ -108,6 +109,10 @@ function run_job(cfg::AbstractDict)
             target = NereusTarget(params, data; unconstrained = false)
         end
 
+        # Validate against the actual loaded model, including frozen slots and
+        # data-dependent nuisance parameters, before starting a sampler task.
+        _validate_job_init(cfg, target)
+
         # --- Run sampler (with optional wall-clock watchdog) ----------
         # `timeout_sec` (top-level config) bounds the sampler call so a
         # pathological fit can't tie up a worker forever. Default = no
@@ -117,8 +122,6 @@ function run_job(cfg::AbstractDict)
 
         # --- Save outputs ----------------------------------------------
         chains = result.chains
-        star = _resolve_photometry_star(star, params, data;
-            specs=(_get(cfg, :data; default=Dict()),))
         # Re-chart every full-circle angle (Mo, Ω, λ; ω under :ew) before
         # anything reads a draw: seam into the emptiest arc of its posterior,
         # median inside the user's window. Without it a posterior centred on
@@ -140,7 +143,18 @@ function run_job(cfg::AbstractDict)
         chains isa MCMCChains.Chains &&
             recenter_circular!(chains, params; transforms = (target.transform,))
         save_chains(joinpath(out_dir, "chains.nc"), chains, params; data = data)
+        if hasproperty(result,:transdim_moves)
+            result.transdim_moves isa TransDimMoveLog &&
+                save_transdim_moves(joinpath(out_dir,"transdim_moves.csv"),result.transdim_moves)
+            if hasproperty(result,:informed_context) && result.informed_context !== nothing
+                open(joinpath(out_dir,"informed_context.json"),"w") do io
+                    JSON3.write(io,result.informed_context)
+                end
+            end
+        end
 
+        star = _resolve_photometry_star(star, params, data;
+            specs=(_get(cfg, :data; default=Dict()),))
         _plots_before = _png_mtimes(joinpath(out_dir, "plots"))
         plot_paths = _make_plots(cfg, chains, params, data, out_dir; result = result)
         summary["plots"] = plot_paths
@@ -379,7 +393,7 @@ const _KNOWN_PARAMETRIZATIONS = (
     ew   = ("sesinw", "ew"),
     geom = ("b_rr", "b_r"),
 )
-const _KNOWN_STABILITY      = ("none", "amd", "gladman")
+const _KNOWN_STABILITY      = ("none", "amd", "gladman", "mardling_aarseth", "ma01")
 # Prior `type` names are checked with `is_prior_name`, against PRIOR_ALIASES
 # (src/priors.jl): "NormalPrior", "normal", "gaussian", "norm" are one prior.
 _unknown_prior_hint() =
@@ -405,7 +419,7 @@ const _KNOWN_SAMPLERS       = Tuple(sort!(collect(setdiff(keys(ENGINES), _RUNNER
 const _SAMPLERS_REQUIRE_TD  = Set(("transdim_pt_emcee", "rjmcmc", "moms",
                                     "daedalus"))
 const _KNOWN_BIRTH_STRATEGIES = ("PriorBirth", "InformedBirth",
-                                  "JointInformedBirth", "DonorBirth",
+                                  "JointInformedBirth", "PosteriorInformedBirth", "DonorBirth",
                                   "MoMSBirth")
 # Plot names that no longer exist, with what replaces them: a config asking for
 # one fails validation with this message rather than as an unknown name.
@@ -434,6 +448,12 @@ const _KNOWN_PLOTS          = ("rv_timeseries", "rv_components", "rv_phasefold",
 # message with everything wrong instead of fix-one-rerun-cycle hell.
 function _validate_config(cfg::AbstractDict)
     errs = String[]
+    try
+        _hip_reduction(_get(_get(cfg, :astrometry; default=Dict()), :hip_reduction; default="2007"))
+        _validate_hip_frame_spec(_get(_get(cfg,:astrometry;default=Dict()),:hip_frame_offset;default=false))
+    catch err
+        push!(errs, sprint(showerror, err))
+    end
     _has(cfg, :output_dir) || push!(errs, "missing `output_dir`")
     _has(cfg, :sampler)    || push!(errs, "missing `sampler` block")
     _has(cfg, :model)      || push!(errs, "missing `model` block")
@@ -590,8 +610,26 @@ function _validate_config(cfg::AbstractDict)
                 push!(errs, "model.external_priors[$i] missing `quantity`"); continue
             end
             q = String(_get(e, :quantity))
-            q in ("ecc", "rho_s") || push!(errs,
-                "model.external_priors[$i].quantity=`$q` unknown (known: ecc, rho_s)")
+            q in ("ecc", "rho_s", "joint_normal") || push!(errs,
+                "model.external_priors[$i].quantity=`$q` unknown " *
+                "(known: ecc, rho_s, joint_normal)")
+            if q == "joint_normal"
+                miss = [k for k in ("names", "mean", "cov") if !_has(e, Symbol(k))]
+                if !isempty(miss)
+                    push!(errs, "model.external_priors[$i] (joint_normal) missing " *
+                                join(("`$k`" for k in miss), ", "))
+                else
+                    try
+                        _joint_normal_from_cfg(e)
+                    catch err
+                        err isa Union{ArgumentError, DimensionMismatch, MethodError,
+                                      InexactError} || rethrow()
+                        push!(errs, "model.external_priors[$i] (joint_normal): " *
+                                    sprint(showerror, err))
+                    end
+                end
+                continue
+            end
             if !_has(e, :prior)
                 push!(errs, "model.external_priors[$i] missing `prior`"); continue
             end
@@ -648,6 +686,13 @@ function _validate_config(cfg::AbstractDict)
         end
         if _has(cfg, :transdim) && _get(cfg, :transdim) !== false
             td = _get(cfg, :transdim)
+            _has(nm,:init_state) && _has(td,:noise_init_state) && push!(errs,
+                "set noise_menu.init_state or transdim.noise_init_state, not both")
+            for key in (:state_posterior, :state_posterior_weight)
+                tdkey=Symbol("noise_",key)
+                _has(nm,key) && _has(td,tdkey) && push!(errs,
+                    "set noise_menu.$key or transdim.$tdkey, not both")
+            end
             (isempty(_get(td, :toggleable; default = [])) &&
              isempty(_get(td, :noise_exclusion_groups; default = []))) || push!(errs,
                 "transdim.toggleable/noise_exclusion_groups cannot be set with `noise_menu` (the menu defines both)")
@@ -837,7 +882,8 @@ end
 # Data builder
 # =====================================================================
 
-function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing)
+function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star = nothing,
+                     astrometry = Dict())
     # Every time read here goes to full BJD_TDB (src/timebase.jl): a block's
     # `time_format` (mjd, rjd, btjd, bkjd, hjd_utc, hjd_tdb, ...) or `source`
     # (TESS, Kepler, K2) says what it is in; undeclared it must be full BJD.
@@ -925,13 +971,13 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
         iad_block = _get(data_cfg, :iad)
         blocks = iad_block isa AbstractVector ? iad_block : [iad_block]
         for (i, b) in enumerate(blocks)
-            d = _parse_iad_block(b)
+            d = _parse_iad_block(b; hip_reduction=_get(astrometry, :hip_reduction; default="2007"))
             name = _iad_block_name(b, i)
             push!(iad_names, name)
             d, reps = _iad_block_prepare(d, b, name)
             append!(iad_outliers, reps)
             jit = _iad_jitter_flag(_get(b, :jitter; default = true))
-            append!(inst_names_iad, fill(jit ? name : "", n_iad_inst(d)))
+            append!(inst_names_iad, _hip_iad_names(d,name,jit))
             push!(parsed, d)
         end
     end
@@ -953,6 +999,11 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
     end
     if !isempty(parsed)
         kw[:iad] = merge_iad(parsed)
+        kw[:hip_frame_offset] = _get(astrometry, :hip_frame_offset; default=false)
+        if star !== nothing
+            kw[:ra_deg] = _get(star,:ra_deg;default=_get(star,:ra))
+            kw[:dec_deg] = _get(star,:dec_deg;default=_get(star,:dec))
+        end
         any(!isempty, inst_names_iad) || empty!(inst_names_iad)
     end
 
@@ -998,6 +1049,13 @@ function _build_data(data_cfg; obliquity = nothing, pm_planets = nothing, star =
     obliquity === nothing ||
         (inst_names_rv = _add_obliquity_data!(kw, inst_names_rv, data_cfg, obliquity; conv = conv))
 
+    # The epoch the Mo / Tp anchors and the RV trend are measured from. Omitted,
+    # `Data` takes the median data time, which moves with the data set; set it
+    # to carry phase priors from one data set's posterior to another's. Full
+    # BJD_TDB unless the data block declares `time_format`.
+    if _has(data_cfg, :t_ref)
+        kw[:t_ref] = only(conv([_get(data_cfg, :t_ref)], data_cfg, "data.t_ref"))
+    end
     data = Data(; kw...)
     return data, inst_names_rv, inst_names_pm, inst_names_as, inst_names_iad,
            iad_outliers, gaia_dr4 === nothing ? nothing : gaia_dr4.provenance
@@ -1368,10 +1426,10 @@ function _iad_block_name(block, i::Int)
     return "AS$i"
 end
 
-function _parse_iad_block(block)
+function _parse_iad_block(block; hip_reduction="2007")
     if _has(block, :hip_id)
         hip = Int(_get(block, :hip_id))
-        return fetch_hip_iad(hip; verbose = false)
+        return fetch_hip_iad(hip; reduction=_hip_reduction(hip_reduction), iad_1997_path=_get(block,:iad_1997_path;default=nothing), verbose = false)
     elseif _has(block, :source_id)
         # Gaia DR4 epoch astrometry. Same container, same likelihood — the
         # DR4 per-CCD abscissa model IS the Hipparcos IAD model.
@@ -1396,6 +1454,8 @@ function _parse_iad_block(block)
                              [Tuple(Float64.(_get(vals, :ref_params)))] : nothing,
             abscissa_kind  = Symbol(_get(vals, :abscissa_kind; default = "absolute")),
             dr4            = _get(vals, :dr4; default = false),
+            hip_id         = _get(vals, :hip_id; default = 0),
+            hip_reduction  = Symbol(_get(vals, :hip_reduction; default = "unknown")),
         )
     else
         error("iad block needs `hip_id` (Hipparcos auto-fetch), " *
@@ -1813,7 +1873,9 @@ const _MASS_MODE = Dict(
 const _TIME_ANCHOR = Dict("Tp" => :Tp, "Tc" => :Tc, "Mo" => :Mo, "phic" => :phic)
 const _EW_PARAM   = Dict("sesinw" => :sesinw, "ew" => :ew)
 const _GEOM_PARAM = Dict("b_rr" => :b_rr, "b_r" => :b_r)
-const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman)
+const _STAB       = Dict("none" => :none, "amd" => :amd, "gladman" => :gladman,
+                         "mardling_aarseth" => :mardling_aarseth,
+                         "ma01" => :mardling_aarseth)
 const _PLANET_MODES = Dict(
     "RV_ONLY" => RV_ONLY, "PM_ONLY" => PM_ONLY,
     "RVPM" => RVPM, "RVAS" => RVAS, "AS_ONLY" => AS_ONLY, "RVPMAS" => RVPMAS,
@@ -2043,8 +2105,19 @@ function _prior_args_to_bjd(name, spec, args, star)
     return out
 end
 
+# `cov` is a list of rows, as JSON writes a matrix.
+function _joint_normal_from_cfg(spec)
+    rows = collect(_get(spec, :cov))
+    d = length(rows)
+    all(r -> length(r) == d, rows) || throw(ArgumentError(
+        "`cov` must be a square list of $d rows of $d numbers"))
+    Σ = [Float64(rows[i][j]) for i in 1:d, j in 1:d]
+    return JointNormalPrior(collect(_get(spec, :names)), collect(_get(spec, :mean)), Σ)
+end
+
 function _build_external_prior(spec)
     q = Symbol(_get(spec, :quantity; required = true))
+    q === :joint_normal && return ExternalPrior(_joint_normal_from_cfg(spec))
     pr = _get(spec, :prior; required = true)
     T = _prior_constructor(_get(pr, :type; required = true))
     args = collect(_get(pr, :args; default = Any[]))
@@ -2269,7 +2342,21 @@ function _job_sampler_name(cfg)
     return String(_get(smp, :name; default = td ? "transdim_pt_emcee" : "pt_emcee"))
 end
 
+function _validate_job_init(cfg, target)
+    smp = _get(cfg, :sampler; default = Dict())
+    kw = _get(smp, :kwargs; default = Dict())
+    name = _job_sampler_name(cfg)
+    _has(kw, :init) && _validate_init(_get(kw, :init), target.params;
+                                   param_axis = name == "pt" ? 1 : 2)
+    if _has(kw, :init) && haskey(_SAMPLER_FNS, name) &&
+       !any(m -> :init in Base.kwarg_decl(m), methods(_SAMPLER_FNS[name]))
+        throw(ArgumentError("sampler \"$name\" does not accept init"))
+    end
+    return nothing
+end
+
 function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
+    _validate_job_init(cfg, target)
     # Default by shape: transdim_pt_emcee when a `transdim` block is present,
     # pt_emcee otherwise. Both for the same reason -- the affine-invariant
     # stretch move follows curved ridges, which `pt`'s coordinate-wise slice
@@ -2338,13 +2425,26 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
 
     td_block = _get(cfg, :transdim; default = nothing)
     td_off = td_block === false
+    if td_block !== nothing && !td_off && _has(td_block,:move_log) && name != "transdim_pt_emcee"
+        throw(ArgumentError("transdim.move_log requires transdim_pt_emcee"))
+    end
+    if td_block !== nothing && !td_off && _has(td_block,:informed_context) && name != "transdim_pt_emcee"
+        throw(ArgumentError("transdim.informed_context requires transdim_pt_emcee"))
+    end
+    menu_options = _get(cfg,:noise_menu;default=nothing)
+    requested_noise_state = (menu_options !== nothing &&
+        (_has(menu_options,:init_state) || _has(menu_options,:state_posterior))) ||
+        (td_block !== nothing && td_block !== false && _has(td_block,:noise_init_state))
+    requested_noise_state && name != "transdim_pt_emcee" && throw(ArgumentError(
+        "noise initial states and state_posterior require transdim_pt_emcee"))
     # Toggleable models named by reference resolve against the target's own
     # noise models: the objects the sampler matches by identity.
     nm_run = target.params.config.noise_models
     nm_cfg = _get(cfg, :noise_models; default = nothing)
     td = (td_block === nothing || td_off) ? nothing :
          _build_transdim(td_block; menu = menu, noise_models = nm_run,
-                         noise_models_cfg = nm_cfg)
+                         noise_models_cfg = nm_cfg, menu_cfg = _get(cfg,:noise_menu;default=nothing),
+                         params = name == "transdim_pt_emcee" ? without_density_reparam(target).params : target.params)
     # Naming the trans-dim sampler is trans-dim mode: max_kplanet is the model's,
     # unless `"transdim": false` contradicts it.
     if name in _SAMPLERS_REQUIRE_TD && td === nothing
@@ -2352,7 +2452,8 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
                         "`transdim` is false; drop it or choose pt_emcee")
         td = _build_transdim(Dict{Symbol,Any}(:max_kplanet => Int(_get(
                  _get(cfg, :model; default = Dict()), :max_kplanet; default = 1)));
-             menu = menu, noise_models = nm_run)
+             menu = menu, noise_models = nm_run,
+             menu_cfg = _get(cfg,:noise_menu;default=nothing), params = target.params)
     end
 
     if name == "pt_emcee"
@@ -2362,9 +2463,19 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         return sample_pt_emcee(target, data; kw...)
     elseif name == "transdim_pt_emcee"
         td === nothing && error("transdim_pt_emcee requires `transdim` block")
+        if td_block !== nothing && td_block !== false && _has(td_block,:move_log)
+            haskey(kw,:move_log) && throw(ArgumentError(
+                "set move_log in transdim or sampler.kwargs, not both"))
+            kw[:move_log] = _get(td_block,:move_log)
+        end
         kw[:offset_shift] = (td_block !== nothing && td_block !== false &&
                             _has(td_block, :offset_shift)) ?
             _transdim_offset_shift(td_block) : get(kw, :offset_shift, true)
+        if td_block !== nothing && td_block !== false && _has(td_block, :informed_context)
+            haskey(kw,:informed_context) && throw(ArgumentError(
+                "set informed_context in transdim or sampler.kwargs, not both"))
+            kw[:informed_context] = _get(td_block,:informed_context)
+        end
         return sample_transdim_pt_emcee(target, data; td = td, kw...)
     elseif name == "pt"
         # `pt_warm` used to be a second engine here; it is now
@@ -2378,7 +2489,10 @@ function _dispatch_sampler(cfg, target, data, seed::Int; menu = nothing)
         chains, log_z = res[1], res[2]
         n_ev = length(res) >= 3 ? res[3] : 0
         return (chains = chains, log_evidence = log_z,
-                 acceptance_within = Float64[], acceptance_swap = Float64[],
+                 evidence = get(chains.info,:evidence,nothing),
+                 betas = get(chains.info,:betas,Float64[]),
+                 acceptance_within = Float64[],
+                 acceptance_swap = get(chains.info,:acceptance_swap,Float64[]),
                  n_evals = n_ev)
     elseif name == "pt_hmc"
         # Hamiltonian parallel tempering (fixed-dim, differentiable). Returns
@@ -2673,7 +2787,7 @@ The sampler's `informed_birth_fraction` kwarg overrides the informed share.
 to preserve the weighted RV means during planet births and deaths.
 """
 function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
-                         noise_models_cfg = nothing)
+                         noise_models_cfg = nothing, params = nothing, menu_cfg = nothing)
     _transdim_offset_shift(td_cfg)
     informed_weight = _has(td_cfg, :informed_weight) ?
         _get(td_cfg, :informed_weight) : 0.5
@@ -2682,7 +2796,23 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
     explicit_births = _has(td_cfg, :birth_strategies)
     bstr = String.(_get(td_cfg, :birth_strategies;
                        default = ["PriorBirth", "InformedBirth"]))
-    strategies = [_BIRTH_TYPES[s]() for s in bstr]
+    strategies = BirthStrategy[]
+    for s in bstr
+        if s == "PosteriorInformedBirth"
+            params === nothing && throw(ArgumentError("birth posterior fitting requires params"))
+            sources = _get(td_cfg,:birth_posterior;default=nothing)
+            sources === nothing && throw(ArgumentError("PosteriorInformedBirth requires transdim.birth_posterior"))
+            mapping = Dict(String(k)=>String(v) for (k,v) in pairs(
+                _get(td_cfg,:birth_posterior_mapping;default=Dict())))
+            draws=Dict(k=>v for (k,v) in pairs(sources)
+                if string(k) ∉ ("nuisance","death_posterior"))
+            nuisance=_get(sources,:nuisance;default=nothing)
+            death_posterior=_get(sources,:death_posterior;default=nothing)
+            push!(strategies,PosteriorInformedBirth(params,draws;mapping,nuisance,death_posterior))
+        else
+            push!(strategies,_BIRTH_TYPES[s]())
+        end
+    end
     weights = explicit_births ?
         Float64.(_get(td_cfg, :birth_weights; default = ones(length(strategies)))) :
         Float64[1 - informed_weight, informed_weight]
@@ -2722,7 +2852,22 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
                                         for g in grp_idx]
         end
     end
+    mi = menu_cfg === nothing ? nothing : _get(menu_cfg,:init_state;default=nothing)
+    ti = _get(td_cfg,:noise_init_state;default=nothing)
+    mi !== nothing && ti !== nothing && throw(ArgumentError(
+        "set noise_menu.init_state or transdim.noise_init_state, not both"))
+    posterior_settings=map((:state_posterior,:state_posterior_weight),(nothing,0.5)) do key,default
+        tdkey=Symbol("noise_",key)
+        mv=menu_cfg === nothing ? nothing : _get(menu_cfg,key;default=nothing)
+        tv=_get(td_cfg,tdkey;default=nothing)
+        mv !== nothing && tv !== nothing && throw(ArgumentError(
+            "set noise_menu.$key or transdim.$tdkey, not both"))
+        mv === nothing ? (tv === nothing ? default : tv) : mv
+    end
     td = TransDimConfig(
+        noise_init_state = mi === nothing ? ti : mi,
+        noise_state_posterior = posterior_settings[1],
+        noise_state_posterior_weight = posterior_settings[2],
         max_kplanet       = Int(_get(td_cfg, :max_kplanet; required = true)),
         birth_strategies  = strategies,
         birth_weights     = weights,
@@ -2733,7 +2878,7 @@ function _build_transdim(td_cfg; menu = nothing, noise_models = nothing,
         toggleable        = toggleable,
         noise_exclusion_groups = groups,
     )
-    noise_models === nothing || _check_td_coactivity(td, noise_models)
+    noise_models === nothing || (_check_td_coactivity(td, noise_models); _noise_initial_members(td,noise_models))
     return td
 end
 
@@ -3997,6 +4142,10 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # independent.
         is_ensemble = _is_coupled_population(cfg)
 
+        # Evaluate physical pairs before reporting canonicalizes exchangeable
+        # trans-dimensional slots; their active masks refer to the raw slots.
+        ma_health = params.config.stability === :mardling_aarseth ?
+                    _ma_fit_health(chains, params) : nothing
         chains, pnames, active = _fit_health_inputs(chains, params)
         limits = _fit_health_limits(cfg)
 
@@ -4005,6 +4154,10 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # a rail (`jitter_names`).
         report = assess_fit(chains; limits..., prior_bounds = prior_bounds,
                              ensemble = is_ensemble,
+                             n_walkers = hasproperty(chains.info, :n_walkers) ?
+                                 chains.info.n_walkers : _ensemble_n_walkers(cfg, params),
+                             max_k = params.config.max_kplanet,
+                             check_occupancy = _occupancy_request(cfg, _job_sampler_name(cfg)),
                              param_names = pnames,
                              circular = circular_names(params),
                              log_scale = log_scale,
@@ -4020,12 +4173,30 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
                                      [c.message for c in checks])
         end
 
+        if ma_health !== nothing
+            checks = vcat(report.checks, ma_health[1])
+            report = FitHealthReport(_worst(c.status for c in checks), checks,
+                                     [c.message for c in checks])
+        end
         summary["fit_health"] = Dict{String, Any}(
             "overall"  => String(report.overall),
-            "checks"   => Dict(String(c.name) => Dict(
+            "checks"   => Dict{String, Any}(String(c.name) => Dict(
                               "status"  => String(c.status),
                               "message" => c.message) for c in report.checks),
         )
+        if ma_health !== nothing
+            check = Dict{String, Any}(summary["fit_health"]["checks"]["mardling_aarseth"])
+            check["ratios"] = ma_health[2]
+            summary["fit_health"]["checks"]["mardling_aarseth"] = check
+        end
+        for c in report.checks
+            c.name in (:occupancy_stationarity, :discrete_transitions) || continue
+            summary["fit_health"]["checks"][String(c.name)] = _occupancy_check_dict(c)
+            if c.name === :discrete_transitions
+                merge!(summary["fit_health"]["checks"][String(c.name)],
+                    _discrete_transition_report(_discrete_chain_counts(nothing,chains)))
+            end
+        end
 
         if report.overall === :fail
             @warn "Nereus.run_job: FIT HEALTH = FAIL — posterior may be " *
@@ -4125,6 +4296,7 @@ function _augment_evidence!(summary, params, data, chains;
                                 "overlap" => Float64(b.overlap),
                                 "n_proposal" => bridge_n,
                                 "proposal" => String(b.proposal))
+            _ss_bridge_comparison!(ev)
             # mode-Laplace beside the bridge that comes before it: its distance
             # (in `mode_laplace_check`), and a warning past the multimodal gap.
             # The sampler already compared its own bridge with Laplace and
@@ -4163,7 +4335,7 @@ function _postfit_select!(summary, ev, lap::Float64; why_bridge::AbstractString,
     laplace_check || return                           # untemper_transit + photometry
     lz = get(summary, "log_z", NaN)
     lz = lz isa Real ? Float64(lz) : NaN
-    tempered = rep in ("hybrid", "ti_plus", "ss_plus", "ti") && isfinite(lz)
+    tempered = rep in ("ss", "hybrid", "ti_plus", "ss_plus", "ti") && isfinite(lz)
     if tempered && isfinite(lap) && abs(lz - lap) <= tol
         # quotable and corroborated: kept
     elseif isfinite(lap)
@@ -4362,8 +4534,7 @@ function _populate_summary!(summary, result, params, chains)
     # low on a signal-locked posterior while doing so. Recording the spread is
     # what makes a Bayes factor between two runs defensible.
     #
-    # The tempered stack goes in only when its ladder can carry it (the ladder
-    # reaches β = 0 and every adjacent pair swapped at least 5% of the time),
+    # The tempered stack includes the hottest-rung head for positive endpoints,
     # and mode-Laplace is labelled as the approximation it is
     # (`_evidence_summary`, src/sampler_diagnostics.jl). A nested engine's
     # log Z goes in with its error (src/samplers/ns_error.jl).

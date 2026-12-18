@@ -194,9 +194,13 @@ _k0_ll(th, data) = Nereus.rv_log_likelihood(th, data)   # RV + astrometry + the 
         # All planets RV-only: the astrometry is exactly the K = 0 model.
         p0 = _k0_params(data, PlanetDataSources[])
         pr = _k0_params(data, [RV_ONLY])
-        @test "plx" in pr.layout.names && !("M_pri" in pr.layout.names)
+        # M_pri is sampled under its prior: under mass = :a_driven the RV-only
+        # planet's period comes from a and M★ (`needs_mpri_slot`). It scales no
+        # reflex, so the astrometry is still the single star's.
+        @test "plx" in pr.layout.names && "M_pri" in pr.layout.unfrozen_names
         th0 = _k0_set_system!(Theta(p0))
         thr = _k0_set_planet!(_k0_set_system!(Theta(pr)), 1; M_sec = 0.1)
+        set_param!(thr, "M_pri", _K0.M_pri)
         set_param!(thr, "n_p", 1)
         @test astrom_log_likelihood(thr, data) == astrom_log_likelihood(th0, data)
         # An RV-only planet beside an astrometric one: the astrometry sees the

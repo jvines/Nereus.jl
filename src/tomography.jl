@@ -185,17 +185,21 @@ function _interp1(x, y, xq)
 end
 
 """
-    shadow_track(t, Tc, P, a_Rs, inc, λ, vsini) -> Vector
+    shadow_track(t, Tc, P, a_Rs, inc, λ, vsini; rr = 0, u1 = 0, u2 = 0) -> Vector
 
 Sub-planet velocity as a function of time: where the shadow sits in the line
 profile. NaN outside transit. Uses the same geometry as `planet_sky_position`.
+With `rr > 0` it is the velocity of the occulted part of the limb-darkened star
+([`occulted_moments`](@ref)), defined from first to fourth contact; with the
+default `rr = 0`, of the planet centre while it is on the disc.
 
 λ ≈ 0 sweeps the profile from −vsini to +vsini; λ ≈ ±90° sits at ∓b·vsini and
 barely moves, which is why near-polar geometries are the hardest to detect and
 why pooling multiple transits matters.
 """
 function shadow_track(t::AbstractVector, Tc::Real, P::Real, a_Rs::Real,
-                      inc::Real, λ::Real, vsini::Real)
+                      inc::Real, λ::Real, vsini::Real;
+                      rr::Real = 0.0, u1::Real = 0.0, u2::Real = 0.0)
     out = fill(NaN, length(t))
     sλ, cλ = sincos(λ)
     @inbounds for i in eachindex(t)
@@ -203,7 +207,13 @@ function shadow_track(t::AbstractVector, Tc::Real, P::Real, a_Rs::Real,
         x  = a_Rs * sin(ph)
         y  = a_Rs * cos(ph) * cos(inc)
         z  = a_Rs * cos(ph) * sin(inc)
-        (hypot(x, y) < 1 && z > 0) || continue
+        z > 0 || continue
+        if rr > 0
+            f, x, y = occulted_moments(x, y, rr, u1, u2)
+            f > 0 || continue
+        else
+            hypot(x, y) < 1 || continue
+        end
         out[i] = vsini * (x * cλ - y * sλ)
     end
     return out
@@ -328,7 +338,7 @@ function tomogram_injection_test(profiles::AbstractMatrix, vgrid::AbstractVector
                                  λ_true::Real = 0.0, u1::Real = 0.3, u2::Real = 0.3,
                                  vsys::Real = 0.0, bervs = nothing, kwargs...)
     σ_line = vsini / 2.5
-    tr = shadow_track(t, Tc, P, a_Rs, inc, λ_true, vsini)
+    tr = shadow_track(t, Tc, P, a_Rs, inc, λ_true, vsini; rr, u1, u2)
     inj = copy(profiles)
     g0, R0 = tomogram_residuals(profiles, vgrid, in_transit; vsys, bervs)
     ew = sum(vec(mean(view(R0, .!in_transit, :); dims = 1)))    # scale reference
@@ -336,9 +346,7 @@ function tomogram_injection_test(profiles::AbstractMatrix, vgrid::AbstractVector
         isfinite(tr[i]) || continue
         ph = 2π * (t[i] - Tc) / P
         x  = a_Rs * sin(ph); y = a_Rs * cos(ph) * cos(inc)
-        μ  = sqrt(max(1 - (x^2 + y^2), 0.0))
-        I  = (1 - u1 * (1 - μ) - u2 * (1 - μ)^2) / (1 - u1/3 - u2/6)
-        A  = rr^2 * I
+        A  = first(occulted_moments(x, y, rr, u1, u2))
         for j in eachindex(vgrid)
             inj[i, j] -= A * exp(-0.5 * ((vgrid[j] - vsys - tr[i]) / σ_line)^2)
         end
@@ -622,7 +630,10 @@ end
 
 The planet's shadow as it appears in a residual tomogram: a Gaussian of width
 `σ_line` centred on the sub-planet velocity, scaled by the fraction of the
-stellar flux the planet covers at that moment. Zero outside transit.
+stellar flux the planet covers at that moment: the overlap of its disc with
+the limb-darkened star, centred on the velocity of that overlap
+([`occulted_moments`](@ref)), so ingress and egress cast a shadow. Zero outside
+transit.
 
 The overall scale is left to a free amplitude in the fit rather than predicted.
 A depth-normalised residual map is in units of the disc-integrated line depth,
@@ -637,18 +648,19 @@ function shadow_map(t::AbstractVector, Tc::Real, P::Real, a_Rs::Real,
                     σ_line::Real; rr::Real = 0.116, u1::Real = 0.23,
                     u2::Real = 0.15)
     M  = zeros(Float64, length(t), length(grid))
-    tr = shadow_track(t, Tc, P, a_Rs, inc, λ, vsini)
-    norm = 1 - u1 / 3 - u2 / 6
+    sλ, cλ = sincos(λ)
     @inbounds for i in eachindex(t)
-        isfinite(tr[i]) || continue
         ph = 2π * (t[i] - Tc) / P
         x  = a_Rs * sin(ph)
         y  = a_Rs * cos(ph) * cos(inc)
-        r  = hypot(x, y)
-        μ  = sqrt(max(1 - r^2, 0.0))
-        A  = rr^2 * (1 - u1 * (1 - μ) - u2 * (1 - μ)^2) / norm
+        z  = a_Rs * cos(ph) * sin(inc)
+        z > 0 || continue
+        # The planet's disc on the star: ingress and egress cast a shadow.
+        A, xc, yc = occulted_moments(x, y, rr, u1, u2)
+        A > 0 || continue
+        tr = vsini * (xc * cλ - yc * sλ)
         for k in eachindex(grid)
-            M[i, k] = -A * exp(-0.5 * ((grid[k] - tr[i]) / σ_line)^2)
+            M[i, k] = -A * exp(-0.5 * ((grid[k] - tr) / σ_line)^2)
         end
     end
     return M
@@ -700,7 +712,7 @@ function tomogram_logpost(θ::AbstractVector, nights::Vector{TomoNight},
                           rr::Real, u1::Real, u2::Real,
                           α_max::Real = 20.0, shared_α::Bool = false,
                           σline_lo::Real = 2.0, σline_hi::Real = 25.0,
-                          use_gp::Bool = true)
+                          use_gp::Bool = true, work = nothing)
     # λ is PERIODIC, so it is wrapped and never rejected here. A fixed bound at ±π
     # is a wall on a circle: a walker that steps across it is rejected and parks at
     # the edge, which on real data produced a spurious population near ±180° and a
@@ -733,15 +745,63 @@ function tomogram_logpost(θ::AbstractVector, nights::Vector{TomoNight},
         (log10(0.05) <= lt <= log10(12.0)) || return -Inf
         (-6 <= ls <= 0) || return -Inf
 
-        M = shadow_map(nt.t, nt.Tc, P, a_Rs, inc, λ, vsini, nt.grid, σl;
-                       rr = rr, u1 = u1, u2 = u2)
-        r = nt.R .- α .* M
-        lp += use_gp ? kron_gp_loglike(r, hours[j], nt.grid, 10.0^lt, 10.0^lv,
-                                       10.0^la, 10.0^ls) :
-                       white_map_loglike(r, 10.0^ls)
+        if work !== nothing && θ isa AbstractVector{Float64}
+            # The same arithmetic in the fit's scratch (`_tomo_logpost_work`):
+            # no allocation per call, so fits run side by side on threads do
+            # not contend for the garbage collector.
+            w = work[j]
+            _shadow_map_circular!(w.M, nt.t, nt.Tc, P, a_Rs, inc, λ, vsini, nt.grid,
+                                  σl, rr, u1, u2)
+            w.r .= nt.R .- α .* w.M
+            if use_gp
+                _matern_upper!(w.Kt, w.tdist, 10.0^lt, 1.0, false)
+                _matern_upper!(w.Kv, w.vdist, 10.0^lv, (10.0^la)^2, true)
+                lp += _kron_gp_loglike!(w, w.r, 10.0^ls)
+            else
+                lp += white_map_loglike(w.r, 10.0^ls)
+            end
+        else
+            M = shadow_map(nt.t, nt.Tc, P, a_Rs, inc, λ, vsini, nt.grid, σl;
+                           rr = rr, u1 = u1, u2 = u2)
+            r = nt.R .- α .* M
+            lp += use_gp ? kron_gp_loglike(r, hours[j], nt.grid, 10.0^lt, 10.0^lv,
+                                           10.0^la, 10.0^ls) :
+                           white_map_loglike(r, 10.0^ls)
+        end
         isfinite(lp) || return -Inf
     end
     return lp
+end
+
+"""
+    _tomo_logpost_work(nights, hours) -> Vector{TomoNightWork}
+
+Scratch for `tomogram_logpost(...; work)`, one entry per night: the shadow,
+residuals, kernel factors (time in hours, as `hours`), eigensystems and
+products. One per fit, never shared between fits running at once: the ensemble
+calls the log-posterior one walker at a time.
+"""
+_tomo_logpost_work(nights::Vector{TomoNight}, hours::Vector{Vector{Float64}}) =
+    [let (nt_, nv) = size(nt.R)
+         TomoNightWork(zeros(nt_, nv), zeros(nt_, nv), zeros(nt_, nt_), zeros(nv, nv),
+                       SymEigenWork(nt_), SymEigenWork(nv), zeros(nt_, nv),
+                       zeros(nt_, nv), zeros(nt_), zeros(nv),
+                       KernelDistances(hours[j]), KernelDistances(nt.grid))
+     end for (j, nt) in enumerate(nights)]
+
+# Burn-in only: move walkers stranded far below the ensemble onto walkers above
+# its median (see `_ensemble_on_circle`).
+function _reset_stranded_walkers!(x::AbstractMatrix, ll::AbstractVector, rng::AbstractRNG)
+    ok = filter(isfinite, ll)
+    isempty(ok) && return x
+    m = median(ok)
+    good = findall(v -> isfinite(v) && v >= m, ll)
+    cut = m - 10 * size(x, 1)
+    for w in eachindex(ll)
+        isfinite(ll[w]) && ll[w] >= cut && continue
+        x[:, w] .= view(x, :, rand(rng, good))
+    end
+    return x
 end
 
 """
@@ -758,6 +818,12 @@ the new chart -- the same treatment the framework samplers give an angle. A
 relabel by a whole period leaves `lp` unchanged, so no density is recomputed.
 Returns the post-burn-in chain (`thin`ned) and its log-densities; the chart
 starts at `[-π, π]`, where `x0` must lie.
+
+Also during burn-in, a walker stranded in a basin far below the ensemble (log-density
+more than `10 × ndim` under the median) is moved onto a walker above the median: a
+stretch move proposes along the line to another walker, at no less than half the
+distance, so a lone walker in a distant local basin never reaches the bulk and
+ends up in the chain as a spurious second mode.
 """
 function _ensemble_on_circle(lp, x0::AbstractMatrix, n_steps::Int, n_burn::Int,
                              thin::Int, rng::AbstractRNG; ic::Int = 1)
@@ -771,8 +837,9 @@ function _ensemble_on_circle(lp, x0::AbstractMatrix, n_steps::Int, n_burn::Int,
     for c in 1:nchunk
         L = (nb - done) ÷ (nchunk - c + 1)
         L >= 2 || continue
-        ch, _ = AffineInvariantMCMC.sample(lpw, nw, x, L, L; rng = rng)
+        ch, ll = AffineInvariantMCMC.sample(lpw, nw, x, L, L; rng = rng)
         x = ch[:, :, end]
+        _reset_stranded_walkers!(x, view(ll, :, size(ll, 2)), rng)
         done += L
         lo[] = circular_cut(view(x, ic, :), lo[])
         for w in 1:nw
@@ -807,12 +874,13 @@ function tomogram_bayes(nights::Vector{TomoNight};
                         use_gp::Bool = true)
     hours = [(nt.t .- nt.Tc) .* 24 for nt in nights]
     ndim  = _tomo_npar(length(nights); shared_α = shared_α)
+    work  = _tomo_logpost_work(nights, hours)     # this fit's scratch
     lp(θ) = tomogram_logpost(θ, nights, hours, P;
                              vsini_mu = vsini[1], vsini_sd = vsini[2],
                              b_mu = b[1], b_sd = b[2],
                              a_mu = a_Rs[1], a_sd = a_Rs[2],
                              rr = rr, u1 = u1, u2 = u2, α_max = α_max,
-                             shared_α = shared_α, use_gp = use_gp)
+                             shared_α = shared_α, use_gp = use_gp, work = work)
 
     rng = MersenneTwister(seed)
     x0  = Matrix{Float64}(undef, ndim, n_walkers)
@@ -1369,17 +1437,15 @@ end
 function _shadow_map_circular!(M, t, Tc, P, a_Rs, inc, λ, vsini, grid, σ_line, rr, u1, u2)
     fill!(M, zero(eltype(M)))
     sλ, cλ = sincos(λ)
-    norm = 1 - u1 / 3 - u2 / 6
     @inbounds for i in eachindex(t)
         ph = 2π * (t[i] - Tc) / P
         x  = a_Rs * sin(ph)
         y  = a_Rs * cos(ph) * cos(inc)
         z  = a_Rs * cos(ph) * sin(inc)
-        (hypot(x, y) < 1 && z > 0) || continue
-        tr = vsini * (x * cλ - y * sλ)
-        r  = hypot(x, y)
-        μ  = sqrt(max(1 - r^2, zero(r)))
-        A  = rr^2 * (1 - u1 * (1 - μ) - u2 * (1 - μ)^2) / norm
+        z > 0 || continue
+        A, xc, yc = occulted_moments(x, y, rr, u1, u2)   # ingress/egress included
+        A > 0 || continue
+        tr = vsini * (xc * cλ - yc * sλ)
         for q in eachindex(grid)
             M[i, q] = -A * exp(-0.5 * ((grid[q] - tr) / σ_line)^2)
         end
@@ -1400,14 +1466,12 @@ end
 function _shadow_map_orbit!(M, t, Tp, P, e, ω, b, a_Rs, λ, vsini, grid, σ_line, rr, u1, u2)
     fill!(M, zero(eltype(M)))
     sλ, cλ = sincos(λ)
-    norm = 1 - u1 / 3 - u2 / 6
     @inbounds for i in eachindex(t)
         x, y, z = planet_sky_position(t[i], P, e, ω, Tp, b, a_Rs)
-        r = hypot(x, y)
-        (r < 1 && z > 0) || continue
-        tr = vsini * (x * cλ - y * sλ)
-        μ  = sqrt(max(1 - r^2, zero(r)))
-        A  = rr^2 * (1 - u1 * (1 - μ) - u2 * (1 - μ)^2) / norm
+        z > 0 || continue
+        A, xc, yc = occulted_moments(x, y, rr, u1, u2)   # ingress/egress included
+        A > 0 || continue
+        tr = vsini * (xc * cλ - yc * sλ)
         for q in eachindex(grid)
             M[i, q] = -A * exp(-0.5 * ((grid[q] - tr) / σ_line)^2)
         end

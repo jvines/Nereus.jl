@@ -77,9 +77,7 @@ Container for a `sample_pt_emcee` run.
   (circular angles in the window re-charted at the end of burn-in, so contiguous).
 - `log_evidence::Float64` — evidence to USE: `log_evidence_bridge` when it is
   usable; otherwise the tempered value (H+) when its ladder can carry it (the
-  ladder reaches β = 0 and every adjacent pair swapped at least `swap_min`,
-  0.05, of the time, which the default ladder, geometric down to `beta_min`,
-  never does) and it agrees with the mode-Laplace cross-check within
+  positive-temperature head is included and the inputs are usable) and it agrees with the mode-Laplace cross-check within
   `laplace_switch_tol`; otherwise `log_evidence_laplace`, with a warning (the
   tempered estimators fail catastrophically on phase-transition / signal-locked
   posteriors; mode-Laplace does not). `NaN`, with a warning, only when none of
@@ -586,16 +584,16 @@ function _pt_log_start!(path::String, resume::Bool, step0::Int,
                         warned::Base.RefValue{Bool})
     try
         mkpath(dirname(abspath(path)))
-        kept = String[]
-        if resume && isfile(path)
-            for ln in eachline(path)
-                rec = try JSON3.read(ln) catch; nothing end
-                rec isa JSON3.Object && get(rec, :step, typemax(Int)) <= step0 &&
-                    push!(kept, ln)
+        tmp = path * ".tmp"
+        open(tmp, "w") do io
+            if resume && isfile(path)
+                for ln in eachline(path)
+                    rec = try JSON3.read(ln) catch; nothing end
+                    rec isa JSON3.Object && get(rec, :step, typemax(Int)) <= step0 &&
+                        println(io, ln)
+                end
             end
         end
-        tmp = path * ".tmp"
-        open(io -> foreach(ln -> println(io, ln), kept), tmp, "w")
         mv(tmp, path; force = true)
     catch err
         _pt_log_warn(path, err, warned)
@@ -1556,9 +1554,9 @@ in place.
   read `Rhat(burn)=` / `ESS(burn)=`: whether the walkers agree with each other
   now, not a statement about the posterior, and never used by
   `convergence_stop`.
-- `swap_min::Real=0.05` — the least swap acceptance between adjacent rungs for
-  the tempered evidence to be quotable (with a ladder that reaches β = 0); one
-  that is not counts as broken, and mode-Laplace takes over. See
+- `swap_min::Real=0.05` — the adjacent-rung swap acceptance warning threshold
+  for the tempered evidence diagnostics (including the hottest-rung head).
+  Low overlap is flagged without suppressing SS. See
   `log_evidence` under [`PTemceeResult`](@ref).
 - `laplace_switch_tol::Real=50.0` — the Laplace non-Gaussian bias, in ln Z: a
   quotable tempered value further than this from mode-Laplace is broken, and
@@ -1786,7 +1784,7 @@ in place.
     beta_min::Real = 1e-4,
     stretch_a::Real = 2.0,
     de_move::Real = DE_MOVE_DEFAULT,
-    init::Union{Nothing,Vector{Float64}} = nothing,
+    init = nothing,
     init_strategy::Symbol = :prior,
     map_init = nothing,
     map_fixed = nothing,
@@ -1837,6 +1835,7 @@ in place.
     resume::Bool = false,
     progress_log::Union{Nothing,AbstractString,Symbol} = nothing,
 )
+    init = _prepare_init(init, target; seed, matrix = true)
     _check_burnin("pt_emcee", n_steps, n_burnin; thin, checkpoint)
     isfinite(stray_dlnp) && stray_dlnp > 0 || throw(ArgumentError(
         "stray_dlnp must be finite and positive"))
@@ -1982,6 +1981,8 @@ in place.
     n_walkers_eff = let nw = max(n_walkers, 2 * n_dim + 2)
         nw + isodd(nw)
     end
+    init isa AbstractMatrix && size(init, 1) != n_walkers_eff && throw(ArgumentError(
+        "init matrix has $(size(init, 1)) walkers; expected $n_walkers_eff walkers"))
     # The pruning's record of its last pass (`_pt_prune_stranded!`).
     prune_mem = PruneMemory(n_temps, n_walkers_eff, n_dim)
 
@@ -1990,7 +1991,7 @@ in place.
     # This used to be hardcoded (1/sqrt(5))^i with no beta_min, which puts the
     # hottest rung at 5^(-(n_temps-1)/2) — 0.04 at the default 5 temps. TI and
     # TI+ integrate <logL> only over [beta_min, 1] and ss_plus telescopes
-    # Z(beta_min)->Z(1); neither adds the [0, beta_min] head, so that head was
+    # Z(beta_min)->Z(1); before the cumulant correction the [0, beta_min] head was
     # silently dropped. Measured on the HD 18599 joint fit it is worth ~715 in ln Z
     # between 5 and 10 rungs — an evidence error far larger than any model
     # comparison it would be used for.
@@ -2017,7 +2018,8 @@ in place.
         (stray_reset ? (; stray_reset = true, stray_dlnp = Float64(stray_dlnp), stray_every) : (;))...,
         _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...,
         _circular_wrap_fp(cw_dims, circular_wrap, circular_wrap_sigma)...)
-    ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp) : nothing
+    ck = resume ? read_checkpoint(ck_path, "pt_emcee", ck_fp;
+        cold_capacity = _pt_cold_capacity(n_steps, n_burnin, thin, n_walkers_eff)) : nothing
     step0 = ck === nothing ? 0 : ck.step::Int
     step0 <= n_steps || throw(ArgumentError(
         "the checkpoint is at step $step0; n_steps = $n_steps would end before it"))
@@ -2141,7 +2143,15 @@ in place.
     # A caller's `init` is written in the user's window; a target reused after
     # a fit carries moved circular windows, where Mo = 6.2 can sit outside
     # [-3.05, 3.23) and fail every retry below. Relabel a copy into them.
-    x_init = init === nothing ? nothing : circular_relabel_point!(copy(init), params)
+    x_init = if init isa AbstractMatrix
+        points = copy(init)
+        for w in axes(points, 1)
+            circular_relabel_point!(view(points, w, :), params)
+        end
+        points
+    else
+        init === nothing ? nothing : circular_relabel_point!(copy(init), params)
+    end
     init_seeds = rand(rng_master, UInt64, n_temps * n_walkers_eff)
     # Informed starts (`informed_init`, src/samplers/period_jump.jl): the
     # setups each walker's planets are drawn from, built once from the data.
@@ -2192,7 +2202,8 @@ in place.
                     end
                 elseif x_init !== nothing
                     @inbounds for d in 1:n_dim
-                        state[t, w, d] = x_init[d] + 1e-3 * randn(rng)
+                        center = x_init isa AbstractMatrix ? x_init[w, d] : x_init[d]
+                        state[t, w, d] = center + 1e-3 * randn(rng)
                     end
                 else
                     x_b = _draw_from_prior(target, rng; transit_jitter_start = true)
@@ -2234,6 +2245,11 @@ in place.
         end
     end
     end   # _sigint_deferred
+    if ck === nothing && params.config.stability === :mardling_aarseth &&
+       !(all(isfinite, logπ_arr) && all(isfinite, logL_arr))
+        throw(ArgumentError("mardling_aarseth: could not initialize finite stable PT walkers; " *
+                            "check the prior support or provide a stable init."))
+    end
     # Started walkers that sit on a circular seam (transit_init puts every walker
     # at one transit phase, and a phase at ±π is where a reference epoch half a
     # period from a transit puts it) are re-charted before the first step: the
@@ -2249,20 +2265,22 @@ in place.
     # --- Sample storage (β=1, post-burnin, thinned; bounded space) ---
     n_keep_per_walker = max(0, cld(n_steps - n_burnin, thin))
     n_keep_total      = n_keep_per_walker * n_walkers_eff
-    samples = Matrix{Float64}(undef, max(n_keep_total, 1), n_dim)
-    lp_samples = Vector{Float64}(undef, max(n_keep_total, 1))
+    samples = _pt_cold_buffer(ck === nothing ? nothing : ck.samples,
+                              max(n_keep_total, 1), n_dim)::Matrix{Float64}
+    lp_samples = _pt_cold_buffer(ck === nothing ? nothing : ck.lp_samples,
+                                 max(n_keep_total, 1))::Vector{Float64}
     keep_idx = 0
 
     # reddemcee TI+/SS+/H+ accumulators (one per pair of adjacent
     # temperatures; cf evidence.jl). We feed the FULL ensemble of
     # walkers at each (β_k, β_{k+1}) pair every post-burnin step.
-    evidence_acc = EvidenceAccumulator(length(βs))
+    evidence_acc = EvidenceAccumulator(length(βs); keep_blocks = false)
     # Threshold round for evidence accumulation matches reddemcee:
     # start streaming once burn-in is past so the leading transient
     # doesn't bias <logL>_β.
     # The same sums in blocks of recorded steps, for the evidence of the steps a
     # burn-in trim keeps (`trim_burnin`, src/samplers/burnin_trim.jl).
-    ev_blocks = EvidenceBlocks(thin)
+    ev_blocks = DiskEvidenceBlocks(thin; checkpoint = ck_path)
 
     accept_within  = zeros(Float64, n_temps)
     propose_within = zeros(Int, n_temps)
@@ -2283,9 +2301,9 @@ in place.
     # Ladder history (src/samplers/ladder_history.jl): the ladder, the swap
     # acceptance and the swap mean distance at every step, where the two
     # counters above only keep the run totals.
-    β_hist    = Matrix{Float64}(undef, n_steps, n_temps)
-    swap_hist = zeros(Float64, n_steps, n_temps - 1)
-    smd_hist  = zeros(Float64, n_steps, n_temps - 1)
+    β_hist    = DiskHistoryMatrix(n_steps, n_temps; checkpoint = ck_path)
+    swap_hist = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
+    smd_hist  = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
     smd_scale = _swap_distance_scale(layout.unfrozen_priors, flat_shift)
     n_done    = 0
     n_evals_atomic = Threads.Atomic{Int}(n_temps * n_walkers_eff)
@@ -2545,10 +2563,10 @@ in place.
         pruned .= ck.pruned
         _prune_restore!(prune_mem, ck)
         n_evals_atomic[] = ck.n_evals::Int
-        β_hist[1:step0, :] .= ck.β_hist; swap_hist[1:step0, :] .= ck.swap_hist
-        smd_hist[1:step0, :] .= ck.smd_hist
+        _history_restore!(β_hist, ck.β_hist, step0)
+        _history_restore!(swap_hist, ck.swap_hist, step0)
+        _history_restore!(smd_hist, ck.smd_hist, step0)
         keep_idx = ck.keep_idx::Int
-        samples[1:keep_idx, :] .= ck.samples; lp_samples[1:keep_idx] .= ck.lp_samples
         for f in fieldnames(EvidenceAccumulator)
             setfield!(evidence_acc, f, getfield(ck.evidence, f))
         end
@@ -2592,6 +2610,8 @@ in place.
     # or with nothing recorded, it propagates and the run aborts.
     try
     for step in (step0 + 1):n_steps
+        held = _sigint_hold()   # an interrupt is thrown when the step ends
+        try
         cur_step = step; step_keep0 = keep_idx
         # The period jump's setups: refreshed from the cold rung's best walker
         # through burn-in, then fixed for the recorded steps.
@@ -2649,6 +2669,7 @@ in place.
         window_accs   = zeros(Int, n_temps - 1)
         window_props  = zeros(Int, n_temps - 1)
         @inbounds for t in 1:(n_temps - 1)
+            smd_hist[step, t] = 0.0
             Δβ = βs[t] - βs[t + 1]
             for w in 1:n_walkers_eff
                 w2 = rand(rng_master, 1:n_walkers_eff)
@@ -2972,17 +2993,19 @@ in place.
                 rngs_h1, rngs_h2, rngs_flip, accept_within, propose_within,
                 accept_swap, propose_swap, flip_proposed, flip_accepted, pruned, stray_resets,
                 prune_mem = _prune_saved(prune_mem), de_proposed, de_accepted,
-                n_evals = n_evals_atomic[], β_hist = β_hist[1:step, :],
-                swap_hist = swap_hist[1:step, :], smd_hist = smd_hist[1:step, :],
-                keep_idx, samples = samples[1:keep_idx, :],
-                lp_samples = lp_samples[1:keep_idx], evidence = evidence_acc,
+                n_evals = n_evals_atomic[], β_hist = _history_checkpoint(β_hist, step),
+                swap_hist = _history_checkpoint(swap_hist, step),
+                smd_hist = _history_checkpoint(smd_hist, step),
+                keep_idx, samples = _CheckpointSlice(view(samples, 1:keep_idx, :)),
+                lp_samples = _CheckpointSlice(view(lp_samples, 1:keep_idx)), evidence = evidence_acc,
                 conv_run, rhat_str, ess_str, burn_rhat_str, burn_ess_str,
                 _stop_fit_checkpoint(convergence_stop, conv_run,
                                      rhat_threshold, tail_ess_threshold)...,
                 windows = circular_windows(params),
                 spin_axis = copy(params.layout.spin_axis),
                 recut_moved, hold_on = !isempty(held_x), hold_med = hold_med[],
-                burnin_ext = (b_end, b_last, b_passes), evidence_blocks = ev_blocks,
+                burnin_ext = (b_end, b_last, b_passes),
+                evidence_blocks = _evidence_blocks_checkpoint(ev_blocks),
                 _period_jump_ck(pj_plan, rngs_pj, pj_proposed, pj_accepted)...,
                 _circular_wrap_ck(cw_dims, rngs_cw, cw_proposed, cw_accepted)...))
             signal_stop |= _checkpoint_signal_pending()
@@ -3017,6 +3040,9 @@ in place.
         if stop_now !== nothing
             stop_reason = stop_now; stop_step = step
             break
+        end
+        finally
+            _sigint_release(held)
         end
     end
     catch err
@@ -3088,7 +3114,7 @@ in place.
         trim = trim_burnin, cuts = _evidence_cuts(ev_blocks, n_burnin_used, thin),
         n_burnin_used, thin, extend = ext_on, circ, names = layout.unfrozen_names,
         show_progress)
-    ev_acc = evidence_acc
+    ev_acc = _evidence_with_batches(evidence_acc, ev_blocks)
     r0 = n_trimmed * n_walkers_eff
     if n_trimmed > 0
         keep_idx -= r0
@@ -3245,9 +3271,7 @@ in place.
     # bridge, Daedalus and population annealing) SS+ read 157.85 from 8 rungs.
     #
     # So, in order: bridge when it is usable. Else the tempered value when its
-    # ladder can carry it (`_tempered_quotable`: the ladder reaches β = 0 and
-    # every adjacent pair swapped at least `swap_min` of the time, which the
-    # default ladder, geometric down to beta_min, never does) and it agrees with
+    # ladder inputs are usable, including the hottest-rung head, and it agrees with
     # mode-Laplace within `laplace_switch_tol`. Else mode-Laplace, with a
     # warning (Jose's rule above). No number only when none of them exists.
     # Under untemper_transit + photometry there is no switch (above).
@@ -3315,6 +3339,8 @@ in place.
               "stack is not quotable: $tempered_why. log_evidence is NaN."
         log_z = NaN
     end
+
+    ev_report = _with_bridge_se(ev_report,bridge_se)
 
     # Independent of which was chosen: a large tempered/headline gap is the
     # phase-transition signature and worth surfacing, because the tempered

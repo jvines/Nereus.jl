@@ -71,6 +71,44 @@ the summary and never abort the job.
 
 ## Job kinds
 
+For joint Hipparcos IAD / Gaia DR4 data, the top-level `astrometry` block
+controls reduction and the optional proper-motion frame nuisance:
+
+```json
+"astrometry": {
+  "hip_reduction": "2007",
+  "hip_frame_offset": true
+}
+```
+
+`hip_frame_offset` is **false/absent by default** (bitwise legacy chains).
+`true` uses a zero-mean Gaussian with 0.25 mas/yr per-axis sigma. A per-star
+prior is `{"mean_pmra":0.1,"mean_pmdec":-0.2,"cov":[[0.04,0.01],[0.01,0.09]]}`;
+these numbers are illustrative inputs, not a calibration. The mean is raw
+Hipparcos minus DR4 in `(μα*, μδ)`, mas/yr, covariance in (mas/yr)². The
+nuisance is added only to Hipparcos rows, analytically integrated with its
+normalization, and adds no chain coordinates.
+
+A global input can instead be
+`{"model":{"epsilon0":[0,0,0],"omega":[0.1,0.2,-0.1],"sigma":[0.25,0.25]}}`.
+Set `star.ra_deg` and `star.dec_deg` (ICRS degrees; `ra`/`dec` aliases also
+work). `omega` defines the active field `ω×r` in mas/yr; constant `epsilon0`
+is absorbed by position origins and does not affect PM. Replace `sigma`
+with `cov` for a coefficient covariance (3×3 for spin alone). Optional
+`model.vsh.terms` uses ordered `{kind,l,m,re,im}` entries, degrees 1–10.
+See the [data guide](src/data.md#hipparcosgaia-proper-motion-frame-offset)
+for equations, signs, VSH normalization and covariance ordering. No HGCA or
+EDR3 frame calibration is automatically used.
+
+`hip_reduction` is `"2007"` (default), `"1997"`, or `"composite"` and applies
+to Hipparcos `data.iad` blocks. ESA 1997 records are fetched and cached;
+`"iad_1997_path":"/path/H107122.html"` in that data block provides a local
+record. Only 5/X solutions are supported. Composite uses
+`L_1997^0.6 L_2007^0.4` before marginalization, with separate position origins
+and `_1997`/`_2007` jitter names, shared PM/parallax and one frame nuisance.
+It approximates combining the reductions; it does not reproduce HGCA's
+catalogue covariance combination or inter-reduction correlations.
+
 By default a config describes a **fit**: `run_job` builds the model from
 `data`/`model`/`priors` and runs the sampler in `sampler`. That is everything
 documented below.
@@ -198,6 +236,12 @@ rather than a single number trusted.
   // reduced values as that mission's time. Undeclared reduced times are refused.
   // ---- Data (at least ONE of these; src/runner.jl:574-663) ----------
   "data": {
+    "t_ref": 2459000.0,                    // optional, full BJD_TDB: the epoch the Mo / Tp anchors and
+                                           //   the RV trend are measured from. Omit it for the median
+                                           //   data time (RV, else photometry, else astrometry). Set it
+                                           //   to carry Mo priors from one data set's posterior to
+                                           //   another's, where the median epoch differs. phic has its
+                                           //   own epoch, model.parametrization.t_ref_c.
     "rv": {                                // omit for transit-only / astrometry-only
       // EITHER a CSV file …
       "csv": "/work/in/rvs.csv",
@@ -335,7 +379,7 @@ rather than a single number trusted.
                                            //   instrument, or {"PEST": 1, "TESS": 0} per instrument
                                            //   (unlisted: none) → params phot_c<p>_<inst>; x is
                                            //   each offset group's own time, scaled to [-1, 1]
-    "stability": "none",                   // none | amd | gladman (src/runner.jl:293,1169)
+    "stability": "none",                   // none | amd | gladman | mardling_aarseth | ma01
     // companion_light: light of a single-lined astrometric companion in the photocentre
     //   (absolute astrometry only; see "Luminous single-lined companions" below).
     //   "ms" (default) | "dark" | one entry per planet | {"k1": entry}; entry =
@@ -373,10 +417,25 @@ rather than a single number trusted.
     //   per_planet defaults from the quantity (true for ecc, false for rho_s).
     // The ecc prior is not cosmetic on a sparse, activity-contaminated RV:
     // uniform sesinw/secosw implies p(e) ∝ e, which rails e → 1.
+    //             "joint_normal" — a correlated Gaussian over SAMPLED parameters,
+    //               e.g. a previous posterior's mean and covariance. `cov` is a list
+    //               of rows. It REPLACES the listed parameters' own priors (their
+    //               marginal log-priors are subtracted), so keep their prior bounds
+    //               wide enough to hold it. A full-circle angle (Mo, phic, Omega) enters
+    //               through its residual wrapped into (−π, π]. The names must be
+    //               sampled parameters of the model, each in at most one joint prior.
     "external_priors": [
       { "quantity": "ecc",
         "prior": { "type": "NormalPrior", "args": [0.0, 0.3] },
-        "per_planet": true }
+        "per_planet": true },
+      { "quantity": "joint_normal",
+        "names": ["P_k1", "K_k1", "sesinw_k1", "secosw_k1", "phic_k1"],
+        "mean":  [360.2, 41.3, 0.12, -0.31, 1.05],
+        "cov":   [[0.25, 0.01, 0.0,    0.0,     0.0  ],
+                  [0.01, 0.64, 0.0,    0.0,     0.0  ],
+                  [0.0,  0.0,  0.0025, 0.0,     0.0  ],
+                  [0.0,  0.0,  0.0,    0.0016, -0.0019],
+                  [0.0,  0.0,  0.0,   -0.0019,  0.0036]] }
     ]
   },
 
@@ -387,6 +446,11 @@ rather than a single number trusted.
   //   RM:          v_sin_i_star (m/s; default LogUniformPrior(500,100000)),
   //                lambda_k1 (rad; default UniformPrior(-π, π))   — src/default_priors.jl:447,487
   //   Systemic:    plx, M_pri, trend_1, trend_2
+  //                M_pri exists with an astrometric planet, and in an RV-only model under
+  //                mass = a_driven or M_sec_driven when a prior on it is given (the
+  //                likelihood reads M★ there). Under K_driven an RV-only model does not
+  //                read it: the prior is dropped with a warning, and derived masses use
+  //                star.M_s ± star.sigma_M_s.
   //   Per-instrument: gamma_<inst>, jitter_<inst>, offset_<inst>, … (suffix = instrument name)
   // VALID prior types (src/priors.jl:458-474, src/runner.jl:1230-1240): the constructor
   //   names UniformPrior, LogUniformPrior, ModJeffreysPrior, HalfCauchyPrior, NormalPrior, FixedPrior,
@@ -503,10 +567,16 @@ rather than a single number trusted.
     // Without birth_strategies: PriorBirth + RV-only InformedBirth.
     "informed_weight": 0.5,                // number in [0,1]; only used without birth_strategies
     "offset_shift": true,                  // bool; preserve weighted RV means on planet birth/death (transdim_pt_emcee)
+    "move_log": "cold",                   // cold (beta=1, default) | all | none; transdim_pt_emcee only
     // Explicit birth_strategies override that default mixture:
     //   PriorBirth | InformedBirth | JointInformedBirth | DonorBirth | MoMSBirth
     "birth_strategies": ["PriorBirth", "InformedBirth"],
     "birth_weights":    [0.5, 0.5],        // must match birth_strategies length; sum to 1
+    // Optional fixed-k posterior strategy (explicitly include it in birth_strategies):
+    // "birth_strategies": ["PriorBirth", "PosteriorInformedBirth"],
+    // "birth_weights": [0.1, 0.9],
+    // "birth_posterior": {"2": "fixed_k2/chains.nc"},
+    // "birth_posterior_mapping": {"P_k2": "P_k2", "K_k2": "K_k2", "Tp_k2": "Tp_k2"},
     "transdim_fraction": 0.3,              // fraction of steps that jump dimension (default 0.3)
     "planets": true,                       // toggle planet-count dimension (default true)
     "noise":   false,                      // toggle noise-model dimension (default false)
@@ -586,9 +656,12 @@ rather than a single number trusted.
     "plot_kwargs": {                       // shared; each plotter gets the keys it accepts
       "bf_cutoff": 10.0,                   // best-fit cluster filter: lp within ln(bf_cutoff) of max
       "subtract_gp": true,
-      "inst_palette": "cool"               // RV fold + time series instrument colors: "cool" (pastel
+      "inst_palette": "cool",              // RV fold + time series instrument colors: "cool" (pastel
                                            // cool samples) or "classical" (categorical:
                                            // Okabe-Ito, then 8 more; wraps past 16)
+      "instrument_labels": {               // panel text of the transit time series and phase
+        "TESS_Sector_5_S5_QLP": "TESS S5"  // folds, by photometric instrument key; a key not
+      }                                    // listed shows as given
     },
 
     // Posterior predictive checks — default ON; emits ppc.png + ppc.json. RV/phot only.
@@ -1118,7 +1191,51 @@ jitter. An unknown series, or one in two groups of the same category, is an
 error.
 
 ### `model.stability`
-`none | amd | gladman` (`src/runner.jl:293,1169`). AMD/Gladman both need `M_s`.
+`none | amd | gladman | mardling_aarseth | ma01`. The default remains `none`.
+`ma01` is an alias for `mardling_aarseth`, with identical prior and reporting.
+AMD/Gladman use minimum RV masses and need `M_s`.
+
+`mardling_aarseth` is a per-draw hard hierarchical-triple prior for multiple
+companions, including stellar-mass RV + astrometric companions. Bodies are
+sorted by period; every adjacent active pair is checked using the sampled
+true `M_sec_kN` and `M_pri` (fixed `M_s` when there is no primary-mass slot).
+The model derives the same true masses in `M_sec_driven`, `a_driven`, and
+`K_driven` with inclination; it never substitutes `msini`. Without an
+inclination constraint, the existing RV mass-function convention is edge-on.
+The criterion applies equally to dark and luminous companions: companion light
+affects photocentre astrometry, while stability uses the sampled true masses.
+
+For inner body k, `M_in = M_pri + Σ(j≤k) M_j`. Kepler III gives `a_in` from
+`P_k, M_in` and the Jacobi `a_out` from `P_(k+1), M_in + M_(k+1)`, using the
+repository's Kepler year and nominal solar GM. With `q_out = M_(k+1)/M_in`, require
+
+```text
+a_out/a_in > 2.8 (1+q_out)^(2/5) (1+e_out)^(2/5)
+                (1-e_out)^(-6/5) (1 - 0.3 i_mut/180°)
+a_in (1+e_in) < a_out (1-e_out)
+```
+
+The first inequality is [Mardling & Aarseth (2001), MNRAS 321, 398,
+eq. 90](https://doi.org/10.1046/j.1365-8711.2001.03974.x), rewritten from
+outer pericentre to semi-major axis. The second is an additional non-crossing
+requirement. There is no near-resonance exemption. Violations return `−Inf`.
+The mutual inclination uses both inclinations and the astrometric nodes Ω:
+`cos i_mut = cos i_in cos i_out + sin i_in sin i_out cos(Ω_in−Ω_out)`.
+If either node is unavailable (e.g. RV-only), use the prescribed coplanar
+fallback `i_mut = 0`; construction emits one warning for that model.
+
+Derived tables and the summary report unitless `stab_ma_ratio_k1k2` margins
+for each adjacent pair, `(a_out/a_in)/critical`; a margin above one is
+necessary, together with non-crossing. Inactive/non-adjacent pairs have NaN
+per-draw margins and are excluded from their summaries. Fit health reports
+the pair minima and violation counts. Walker initialization rejects invalid
+draws and fails clearly if it cannot find finite starts.
+Use `ForwardDiff` for gradient samplers: the Enzyme RV-only target refuses
+this prior. The RV-observable-only `check_stability` API also refuses this
+mode because its arguments cannot supply the true masses and geometry.
+As at the existing stability gates, transit-only and SB2 binary blocks are
+excluded; the stellar-companion use case here uses the single-lined `RVAS`
+mass slots.
 
 ### Activity indicators — scaling
 
@@ -1159,6 +1276,43 @@ prior when that degeneracy is present.
   `status="failed"` (`src/runner.jl:1349`).
 
 ### `sampler`
+
+`sampler.kwargs.init` is accepted by `pt_emcee`, `ensemble`, `ess`, `nuts`,
+`map`, and `pt`. A positional vector must contain exactly one value per free
+(unfrozen) parameter, in `target.params.layout.unfrozen_names` order. A size
+mismatch is rejected when the job's model is loaded, before the sampler starts;
+the error gives the supplied and expected counts and the ordered names. Removing
+a data channel or freezing a parameter can change this order and count.
+
+Prefer a JSON object to avoid positional shifts:
+
+```json
+"sampler": {
+  "name": "pt_emcee",
+  "kwargs": {"init": {"P_k1": 12.3, "K_k1": 20.0, "gamma_HARPS": 0.0}}
+}
+```
+
+Keys must name unfrozen parameters of the loaded model. Unknown names (including
+frozen parameters) are errors, with the valid names listed. Each supplied value
+must be a finite number inside that parameter's prior support; an invalid value
+is an error naming the parameter. Missing names are filled using a seeded normal
+prior initialization, and the filled names and values are logged. ESS uses its
+normal prior midpoint center instead. Named values are always in physical,
+bounded coordinates; MAP converts them to its sampling coordinates internally.
+Circular angles are relabelled into the model's current equivalent window before
+support validation, including when reusing a target from an earlier fit.
+Existing positional inputs retain their sampler's coordinate convention (MAP's
+vector is unconstrained when the target is transformed).
+
+`pt_emcee` and `ensemble` also accept a matrix with one walker per row and one
+free parameter per column (JSON arrays of rows). The number of rows must match
+the sampler's effective walker count. PT retains its existing **parameters ×
+chains** matrix convention, including a Pathfinder result's `.draws` matrix in
+Julia. Each matrix's parameter axis is checked against the same ordered free
+names. Samplers without an `init` keyword, including `transdim_pt_emcee` and the
+nested samplers, reject it rather than ignore it.
+
 - Trans-dim model-selection samplers (`transdim_pt_emcee`, `rjmcmc`, `moms`,
   `daedalus`) require a top-level `transdim` block. `pt` does not require one: if
   a `transdim` block is present it is built and forwarded as `td` (a trans-dim run),
@@ -1196,14 +1350,24 @@ prior when that degeneracy is present.
      (`_bridge_guard`). A chain that fails the guard records why in
      `summary.evidence.bridge_not_reported`.
   2. Otherwise the **tempered** estimate (H+ for `pt_emcee`), when it is
-     quotable (the ladder reaches β = 0 and every adjacent pair swapped at least
-     `swap_min` = 5 % of the time) and lies within `laplace_switch_tol`
+     quotable (positive `beta_min` is supported with a hottest-rung cumulant
+     head correction) and lies within `laplace_switch_tol`
      (default 50 in ln Z) of the mode-Laplace value.
   3. Otherwise **mode-Laplace**, with a warning. `log_z` is `NaN` (`null` on
      disk) only when none of the three is available.
   `summary.evidence.reported` names the one used (`"bridge"`, `"hybrid"`,
   `"ti_plus"`, `"ss_plus"`, `"mode_laplace"`, `"nested"`, `"none"`). The nested
   family reports its own evidence and is not re-selected.
+- **Tempered evidence fields:** `summary.evidence.ss` holds ordinary SS
+  (`log_z`, `se`) beside bridge. `head` records its `[0, beta_min]` correction
+  (`log_z`, `se`, `beta_min`, `order`, `method`, `upper_bound`, `omitted_term`,
+  `mc_se`). TI, TI+, SS+ and hybrid include this same head once.
+  `ss_minus_bridge` records `delta_log_z`, combined `se` and signed `sigma`.
+  `bridge_se` preserves the sampler's bridge error. `tempered_check` explains
+  invalid inputs or a nondecreasing head expansion. In the latter case SS is
+  still quoted with a one-sided monotonicity bound and unbounded head error
+  (`Inf` in memory, `null` on disk). No β = 0 rung or additional prior draws
+  are required. See the [evidence guide](src/evidence.md).
 - **`burnin_hold`** (`pt_emcee`, `transdim_pt_emcee`, `pt_whitening`) —
   parameters held at one value, shared by every walker of every rung, for at
   least the first `burnin_hold_frac` (default 0.5) of burn-in, then until the
@@ -1749,3 +1913,200 @@ block:
 - **Auto-fetch** — HIP IAD bundles and GOST scan plans are fetched on demand
   from `hip_id` / `ra_deg,dec_deg`.
 ```
+
+### Posterior-informed trans-dimensional births
+
+For `transdim_pt_emcee`, select `PosteriorInformedBirth` in
+`transdim.birth_strategies` with matching `birth_weights`, and supply
+`transdim.birth_posterior = {"<slot>": "<path>"}`. Paths are resolved from the
+job's working directory, like other file paths. Each file must contain actual
+fixed-k posterior draws: Nereus `chains.nc`, headered CSV draw columns, or
+JSON columns (optionally under `draws`). Summary quantiles are insufficient.
+`transdim.birth_posterior_mapping` maps destination parameter names to source
+draw column names; names not mapped are used unchanged. Every unfrozen parameter
+in each supplied slot is required, in the sampler's internal parameterization.
+Identical-prior slots share pooled fits; unconfigured groups use prior draws.
+The deterministic fit uses BIC with at most four fitted Gaussian components plus their broad tail
+components, covariance
+inflation 1.15 and a 5% broad tail mixture. Julia constructors expose fit tuning.
+
+To replace jitters jointly with a planet birth/death, add the lower-k posterior:
+
+```json
+"birth_posterior": {
+  "2": "fixed_k2/chains.nc",
+  "nuisance": "jitter",
+  "death_posterior": "fixed_k1/chains.nc"
+}
+```
+
+`"nuisance"` may instead be an explicit list such as
+`["sigma_ELODIE", "sigma_APF", "gamma_ELODIE", "dvdt"]` to include offsets
+and trend. With `"death_posterior"` present, omitting `"nuisance"` selects all
+unfrozen jitters, just like `"jitter"`. An explicit block requires a
+`"death_posterior"`; frozen, unknown, duplicate and planet-coordinate names are
+rejected. Higher-k files need all slot and selected nuisance columns jointly;
+the lower-k file needs the selected nuisance columns. The same
+`birth_posterior_mapping` applies to both. Paths follow the job working directory.
+
+Birth draws the slot and block jointly from the higher-k mixture; death draws
+the block from the lower-k mixture. The Hastings ratio uses both normalized
+proposal densities, their exact support-transform Jacobians, and the full
+nuisance likelihood/prior change. Mixture weights apply within each declared
+changed block; other strategies retain their own unchanged nuisance values.
+Declared offsets bypass the usual deterministic offset compensation. Existing
+configurations without a nuisance/death posterior keep bitwise-identical chains.
+Python forwards the `transdim` dictionary unchanged, so the same nested fields
+are available without an additional Python configuration type.
+
+`transdim_pt_emcee` jobs default to `transdim.move_log = "cold"`: write beta=1
+birth/death attempts to `transdim_moves.csv` alongside `chains.nc`, including
+acceptance probabilities and rejected attempts. `"all"` opts into the previous
+full log across temperatures; `"none"` disables move logging and CSV export.
+Julia and Python `TransdimPTEmcee` accept the equivalent `move_log` keyword.
+Use
+`transdim_bsm(path, k; prior_odds=P_kplus1/P_k)` for a retained cold-chain
+acceptance-probability ln Bayes factor and temporal-batch standard error. See
+[trans-dimensional sampling](src/transdim.md) for the prior convention,
+complete log schema and limitations for rare counts/tails.
+
+Rows stream during sampling in complete-step blocks to
+`<checkpoint>.moves.csv` (by default `transdim_pt_emcee_state.jls.moves.csv`).
+Keep this raw CSV with the checkpoint: new checkpoints store only its byte/row
+boundary, never the move history. Resume truncates any later or torn rows to
+that boundary before appending, so attempts are not duplicated. Resume uses
+the original logging mode; `"none"` also permits recovering chains when the
+raw log is missing. Legacy checkpoints migrate their stored move rows to CSV.
+The final `transdim_moves.csv` export applies extended/trimmed burn-in flags
+without loading the whole history. Its memory use is independent of run length.
+
+`chains.nc` is written first, to a sibling temporary file and then atomically
+renamed. Move-log export and other side outputs run afterward, so their failure
+leaves a complete chain file. To repeat output generation after a final-step
+failure, set `sampler.kwargs.resume = true` and keep `n_steps` at the checkpoint's
+saved step; no new sampling occurs. Increasing `n_steps` extends the run instead.
+
+### Fixed informed-birth context
+
+For `transdim_pt_emcee`, set `transdim.informed_context` to one of:
+
+```json
+"reference"
+```
+
+```json
+{"periods": [66.0, 132.0]}
+```
+
+```json
+{"reference": "/absolute/path/base_map.json"}
+```
+
+`"reference"` fits the first `max_kplanet-1` planet slots at fixed k before
+initializing walkers and uses that MAP's residual peaks. A period list uses
+fixed equal-weight centres in days, with RV amplitude/phase estimates from the
+median-centred data, and performs no MAP fit. A reference file must contain
+`{"k": 1, "map": {"P_k1": 132.0, ...}}`, with all free parameters of that
+fixed-k model, in physical sampling units (angles in radians), and no inactive
+planet parameters. Fixed values may be omitted. It is a MAP-point schema,
+not the posterior-median science-table format.
+
+The context is built once, is fixed throughout burn-in and production, is
+checkpointed, and is written to `informed_context.json` for inspection. Forward
+and reverse moves use the same exact mixture density. Omit the setting (or use
+`"burnin"`) for the bitwise-unchanged default. The equivalent Julia keyword is
+`informed_context=:reference`, `(periods=[...],)`, or `(reference=path,)`.
+`sampler.kwargs.informed_context` also works; do not set it in both locations.
+See [the trans-dimensional guide](src/transdim.md#fixed-informed-birth-context-opt-in)
+for residual definitions and checkpoint validation.
+
+### Noise-menu posterior switches and requested initial state
+
+For `transdim_pt_emcee`, the server-built `noise_menu` accepts:
+
+```json
+{
+  "noise_menu": {
+    "indicators": ["bis"],
+    "init_state": "GP-Rot",
+    "state_posterior": {
+      "GP-Rot": "fixed_gp/chains.nc",
+      "AD": "fixed_ad/chains.nc"
+    },
+    "state_posterior_weight": 0.5
+  }
+}
+```
+
+`state_posterior` maps the summary's member labels to fixed-fit posterior chain
+paths (NetCDF, JSON draw columns, or CSV). It enables joint incoming-noise,
+shared jitter/offset/trend and planet proposals using the posterior-birth mixture
+machinery. Each member's own/shared noise block must have internal-coordinate
+draw columns. A planet slot is included in that member's fit only when all of
+its unfrozen coordinates have draw columns; fixed chains may have fewer planets
+than the menu's `max_kplanet` and may cover different numbers of planets.
+For a selected pair A ↔ B, the switch moves only planet slots that are active
+in the current state **and covered by both fixed chains**, plus the own/shared
+noise, jitter, offset and trend block. Inactive or uncovered planets keep their
+values. Each fit is marginalised onto this set by taking the corresponding
+mean and covariance submatrix of every Gaussian mixture component, retaining
+the component weights. Both directions therefore move the same planet
+coordinates, with exact marginal densities, normalization, wrapped angles,
+support transforms and Jacobians. The reverse density is the outgoing marginal.
+`state_posterior_weight` is the fixed share versus
+existing switches, in [0, 1], default 0.5. Untrained pairs reject this component.
+Julia/sampler keywords: `noise_state_posterior`, `noise_state_posterior_weight`.
+Omitting the posterior preserves existing chain random streams bit for bit.
+
+The explicit `noise_models` + `transdim.toggleable` route accepts the equivalent
+**`transdim.noise_state_posterior`** and
+**`transdim.noise_state_posterior_weight`** settings. The member keys use the
+same summary labels as `init_state`, including instrument scopes and duplicate
+suffixes. For example:
+
+```json
+{
+  "transdim": {
+    "max_kplanet": 2,
+    "toggleable": [1, 2],
+    "noise_exclusion_groups": [[1, 2]],
+    "noise_state_posterior": {
+      "GP-Rot": "fixed_gp/chains.nc",
+      "AD": "fixed_ad/chains.nc"
+    },
+    "noise_state_posterior_weight": 0.5
+  }
+}
+```
+
+Setting the same posterior or weight through both `noise_menu` and `transdim`
+is an error, as with the initial-state setting.
+
+For the explicit `noise_models` + `transdim.toggleable` route, the initial-state
+key is **`transdim.noise_init_state`**. It has the same meaning as
+**`noise_menu.init_state`**; setting both is an error. The value is either a string
+member label, exactly as `summary.json` model-selection noise models report it
+(`"GP-Rot"`, `"AD"`, etc.), or an object mapping 1-based exclusion-group indices
+to member labels or `"none"`: `{"1": "GP-Rot", "2": "none"}`. A string selects
+the single exclusion group, or the unique group containing that member.
+`"none"` means all members of that group off (white noise plus always-on terms);
+it requires an explicit group index when several groups exist. Every walker at
+every temperature starts with the requested member active and its group mates
+off. Parameters use the usual initialization draws. Other groups are unchanged.
+Unknown labels, labels outside a selected group, and invalid group indices fail
+validation with valid labels listed. Omission preserves initialization bitwise.
+
+The fit-health convergence gate reports noise/planet exploration as `mixing`,
+`decisive`, `stuck`, or `unverified`. Zero production cold acceptance alone does
+not fail. A changed cold winner reached through hot swaps can be decisive;
+retaining the start with only hot switches requires another seed started in a
+different state and a `cross_seed_agreement` occupancy comparison.
+Per-walker occupancy must agree within the documented batch-means/binomial
+screen; within-state R-hat alone cannot establish convergence. These checks also
+apply to `convergence_stop`; see the fit-health documentation for verdicts and
+the comparison script.
+The Python client's menu/transdim dictionaries pass these keys through unchanged;
+`TransdimPTEmcee` also declares the two posterior sampler keywords.
+
+The stricter health gate can extend `convergence_stop` runs; the proposal random
+streams remain unchanged when the posterior switch and initial state are unset.

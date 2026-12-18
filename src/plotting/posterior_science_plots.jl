@@ -1,7 +1,9 @@
 # Posterior distribution plots for the science-output package (Jose's spec):
-#   posteriors/raw         — lp-vs-param skyline; discarded=cyan, HPD=pink,
-#                            median=purple vline, max=red vline. Full sample.
-#   posteriors/parameters  — HPD-only points, all cyan; median/max vlines.
+#   posteriors/raw         — lp-vs-param skyline; draws outside the credible
+#                            region in pastel cyan, inside it in pastel magenta,
+#                            median (solid) and max-lp (dashed) black vlines,
+#                            both groups named in the legend. Full sample.
+#   posteriors/parameters  — credible-region points only; median/max vlines.
 #   posteriors/histograms  — HPD histogram + fitted normal + annotated moments
 #                            (astroEMPEROR emperors_canvas style).
 #
@@ -10,8 +12,20 @@
 
 using LaTeXStrings: latexstring   # CairoMakie re-exports the type, not this fn
 
-# matplotlib tab colors
-const _TAB = (cyan = "#17becf", pink = "#e377c2", purple = "#9467bd", red = "#d62728")
+# Discrete colours of the posterior plots: pastel samples of `cool` (both ends),
+# `out` for draws outside the credible region, `hpd` for those inside it. The
+# median and max-lp lines are black, solid and dashed, over either.
+const _POST_COLORS = let c = cool_pastel(2)
+    (out = c[1], hpd = c[2])
+end
+const _POST_LINE = colorant"black"
+
+# Legend name of the draws `_hpd_indices` keeps: the planet's JOINT credible
+# region (so along one parameter its draws overlap the ones outside it), or the
+# central marginal region of a shared/noise/instrument parameter.
+_hpd_label(name, owner, credmass) =
+    "$(round(Int, 100credmass))% " *
+    (get(owner, String(name), 0) > 0 ? "HPD (joint)" : "central region")
 
 # ---- LaTeX axis labels (symbol + unit; greek words → LaTeX) -----------
 # Symbol words are matched per UNDERSCORE-SEPARATED TOKEN, never by substring:
@@ -30,6 +44,9 @@ const _ABBR = ("bisector_span"=>"BIS", "fwhm"=>"FWHM", "halpha"=>"Halpha",
 _abbr(s) = (o = String(s); for (k,v) in _ABBR; o = replace(o, k => v); end; o)
 # instrument/indicator token → math-safe \mathrm content (underscores → thin space)
 _mtxt(s) = replace(_abbr(s), "_" => "\\,")
+# An IAD instrument as a label shows it: a trailing catalogue id (the default
+# name `GaiaDR4_<source_id>`) is dropped, and GaiaDR<n> reads "Gaia DR<n>".
+_iad_display(r) = replace(replace(String(r), r"_\d{6,}$" => ""), r"^GaiaDR(\d+)$" => s"Gaia_DR\1")
 
 # One underscore-separated token → LaTeX: symbol words become commands, single
 # letters stay italic variables, multi-letter words are upright text.
@@ -75,6 +92,8 @@ function _sci_sym(name)
         base == "eta"      && return "\\eta_{$k}"
         return _sym_sub(base, k)
     end
+    startswith(s, "sigma_iad_") &&
+        return "\\sigma_{\\mathrm{IAD,\\,$(_mtxt(_iad_display(s[11:end])))}}"
     for (pre, sym) in (("gamma","\\gamma"), ("sigma","\\sigma"), ("jitter","\\sigma"))
         startswith(s, pre*"_") &&
             return "$(sym)_{\\mathrm{$(_mtxt(s[length(pre)+2:end]))}}"
@@ -104,20 +123,20 @@ function _sci_unit_latex(u)
     return f === nothing ? "\\mathrm{$(_mtxt(u))}" : f[2]
 end
 
-# Single-line axis label `$symbol$ (unit)` — for x-axes.
-function _sci_label(name, params)
+# Raw-chain diagnostics omit units because their angles have not been converted.
+# Science plots display the converted unit alongside the symbol.
+function _sci_label(name, params; show_unit::Bool = true)
     sym = _sci_sym(name)
     is_implied_K(String(name), params) && (sym *= "\\;[\\mathrm{implied}]")
     # A free TTV offset says which transit it holds (src/ttv.jl).
     ep = ttv_name_epoch(params.config, String(name))
     ep === nothing || (sym *= "\\;[\\mathrm{epoch}\\;$ep]")
-    u = _sci_unit_latex(first(sci_param_unit(name, params)))
+    u = show_unit ? _sci_unit_latex(first(sci_param_unit(name, params))) : ""
     return latexstring(u == "" ? sym : sym * "\\;(" * u * ")")
 end
 
 # Two-line y-axis label (symbol over unit). MathTeXEngine can't line-break a
-# LaTeXString, so the y-label is a UNICODE string (greek γ/σ/ω, digit subscripts
-# — same intent as LaTeX, just newline-able) with the unit on the next line.
+# LaTeXString, so use Unicode symbols and rich text for astronomical units.
 const _SUBD = Dict('0'=>'₀','1'=>'₁','2'=>'₂','3'=>'₃','4'=>'₄',
                    '5'=>'₅','6'=>'₆','7'=>'₇','8'=>'₈','9'=>'₉')
 _subn(s) = join(get(_SUBD, c, c) for c in string(s))
@@ -165,6 +184,7 @@ function _sci_sym_u(name)
         base == "eta"      && return "η" * ks
         return _sym_sub_u(base) * ks
     end
+    startswith(s, "sigma_iad_") && return "σ IAD, " * _utxt(_iad_display(s[11:end]))
     for (pre, sym) in (("gamma","γ"), ("sigma","σ"), ("jitter","σ"))
         startswith(s, pre*"_") && return sym * " " * _utxt(s[length(pre)+2:end])
     end
@@ -192,18 +212,18 @@ function _sci_ylabel(name, params)
     ep = ttv_name_epoch(params.config, String(name))
     ep === nothing || (sym *= " [epoch $ep]")
     u = first(sci_param_unit(name, params))
-    return u == "" ? sym : sym * "\n(" * u * ")"
+    isempty(u) && return sym
+    unit = _plot_unit(u)
+    return unit isa AbstractString ? sym * "\n(" * unit * ")" :
+                                    rich(sym, "\n(", unit, ")")
 end
 
-# Chain values of `name` in the unit its axis label states. The labels above
-# append sci_param_unit's unit, which is "deg" for angles, but the values were
-# plotted straight from the chain -- radians under a degree label for Mo and ω,
-# and now for Ω and λ too. rad2deg only, never mod2pi: the draws arrive
-# contiguous (recenter_circular! ran before any plot), and a wrap would split a
-# posterior near 0 back into two lobes at 0 and 360.
-function _sci_values(chains, name, params)
+# Chain values in their labelled unit, on one contiguous angle chart. Choose
+# the whole-turn shift before thinning, so all panels use the same chart.
+function _sci_values(chains, name, params; reference_chains=chains)
     a = Array(chains[Symbol(name)])
-    return last(sci_param_unit(name, params)) ? rad2deg.(a) : a
+    reference = _draws_view(reference_chains, Symbol(name))
+    return _sci_value_transform(reference, name, params).(a)
 end
 
 # Map each sampled name → owning planet slot (0 = shared/noise/instrument).
@@ -281,14 +301,17 @@ end
 """
     plot_posteriors_raw(chains, params; credmass=0.85, output, …) -> Dict
 
-One lp-vs-parameter skyline per sampled param: discarded draws in tab:cyan, HPD
-draws in tab:pink, a tab:purple vline at the (HPD) median and a tab:red vline at
-the max-lp value. Writes to `output/posteriors/raw/`.
+One lp-vs-parameter skyline per sampled param: draws outside the credible region
+(`_hpd_indices`) in pastel cyan, inside it in pastel magenta, both named in the
+legend, a solid black vline at the region's median and a dashed one at the
+max-lp value. A planet's region is joint, so along one of its parameters the two
+groups overlap. Writes to `output/posteriors/raw/`.
 """
 function plot_posteriors_raw(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
                               save_pdf::Bool=false, max_points::Int=120_000,
                               max_draws::Int=50_000, figsize=(900,420), planet=nothing)
+    reference_chains = chains
     chains = _thin_for_plot(chains, max_draws)
     cn = Set(names(chains, :parameters))
     (:lp in cn) || throw(ArgumentError("plot_posteriors_raw requires an :lp column"))
@@ -300,7 +323,7 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         for nm in names_
-            v = vec(_sci_values(chains, nm, params))
+            v = vec(_sci_values(chains, nm, params; reference_chains))
             hpd = _hpd_indices(chains, params, nm, owner, credmass)
             allidx = collect(1:length(v))
             length(allidx) > max_points &&
@@ -311,13 +334,18 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
             med = median(hpd_v)
             vmax = v[argmax(lp)]
             fig = Figure(size=figsize)
-            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P")
-            isempty(disc) || scatter!(ax, v[disc], lp[disc]; color=(_TAB.cyan,0.35),
-                                      markersize=3, strokewidth=0, rasterize=2)
-            scatter!(ax, v[keep], lp[keep]; color=(_TAB.pink,0.5),
-                     markersize=3, strokewidth=0, rasterize=2)
-            vlines!(ax, [med];  color=_TAB.purple, linewidth=1.8, label="median")
-            vlines!(ax, [vmax]; color=_TAB.red,    linewidth=1.8, label="max")
+            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P",
+                      xtickformat=_angle_tickformat(nm, params),
+                      xticks=_angle_tickvalues(nm, params))
+            isempty(disc) || scatter!(ax, v[disc], lp[disc]; color=(_POST_COLORS.out,0.5),
+                                      markersize=3, strokewidth=0, rasterize=2,
+                                      label="outside region" => (; markersize=8))
+            scatter!(ax, v[keep], lp[keep]; color=(_POST_COLORS.hpd,0.6),
+                     markersize=3, strokewidth=0, rasterize=2,
+                     label=_hpd_label(nm, owner, credmass) => (; markersize=8))
+            vlines!(ax, [med];  color=_POST_LINE, linewidth=1.8, label="median")
+            vlines!(ax, [vmax]; color=_POST_LINE, linewidth=1.8, linestyle=:dash,
+                    label="max lp")
             axislegend(ax; position=:rb, framevisible=false, labelsize=11)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
@@ -332,13 +360,15 @@ end
 """
     plot_posteriors_parameters(chains, params; credmass=0.85, output, …) -> Dict
 
-HPD-only lp-vs-parameter skyline, all points tab:cyan, with median (purple) and
-max (red) vlines. Writes to `output/posteriors/parameters/`.
+Credible-region-only lp-vs-parameter skyline, points in pastel magenta (as
+inside the region on the raw plot), with median (solid) and max-lp (dashed)
+black vlines. Writes to `output/posteriors/parameters/`.
 """
 function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
                               save_pdf::Bool=false, max_points::Int=120_000,
                               max_draws::Int=50_000, figsize=(900,420), planet=nothing)
+    reference_chains = chains
     chains = _thin_for_plot(chains, max_draws)
     cn = Set(names(chains, :parameters))
     (:lp in cn) || throw(ArgumentError("plot_posteriors_parameters requires an :lp column"))
@@ -350,17 +380,21 @@ function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         for nm in names_
-            v = vec(_sci_values(chains, nm, params))
+            v = vec(_sci_values(chains, nm, params; reference_chains))
             hpd = collect(_hpd_indices(chains, params, nm, owner, credmass))
             length(hpd) > max_points &&
                 (hpd = hpd[round.(Int, range(1, length(hpd); length=max_points))])
             med = median(v[hpd]); vmax = v[argmax(lp)]
             fig = Figure(size=figsize)
-            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P")
-            scatter!(ax, v[hpd], lp[hpd]; color=(_TAB.cyan,0.45),
-                     markersize=3, strokewidth=0, rasterize=2)
-            vlines!(ax, [med];  color=_TAB.purple, linewidth=1.8, label="median")
-            vlines!(ax, [vmax]; color=_TAB.red,    linewidth=1.8, label="max")
+            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="log P",
+                      xtickformat=_angle_tickformat(nm, params),
+                      xticks=_angle_tickvalues(nm, params))
+            scatter!(ax, v[hpd], lp[hpd]; color=(_POST_COLORS.hpd,0.6),
+                     markersize=3, strokewidth=0, rasterize=2,
+                     label=_hpd_label(nm, owner, credmass) => (; markersize=8))
+            vlines!(ax, [med];  color=_POST_LINE, linewidth=1.8, label="median")
+            vlines!(ax, [vmax]; color=_POST_LINE, linewidth=1.8, linestyle=:dash,
+                    label="max lp")
             axislegend(ax; position=:rb, framevisible=false, labelsize=11)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
@@ -383,6 +417,7 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
                               output::Union{Nothing,String}=nothing, fmt::Symbol=:png,
                               save_pdf::Bool=false, max_draws::Int=50_000,
                               figsize=(720,520), planet=nothing)
+    reference_chains = chains
     chains = _thin_for_plot(chains, max_draws)
     owner = _param_owner(params)
     names_ = _sci_post_names(chains, params, owner; planet=planet)
@@ -391,7 +426,7 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
     figs = Dict{String, Figure}()
     with_theme(nereus_theme()) do
         for nm in names_
-            v = vec(_sci_values(chains, nm, params))
+            v = vec(_sci_values(chains, nm, params; reference_chains))
             hpd = collect(_hpd_indices(chains, params, nm, owner, credmass))
             x = v[hpd]
             length(x) < 10 && continue
@@ -399,16 +434,18 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
             z = σ > 0 ? (x .- μ) ./ σ : zeros(length(x))
             skew = mean(z .^ 3); kurt = mean(z .^ 4) - 3
             fig = Figure(size=figsize)
-            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="density")
+            ax = Axis(fig[1,1]; xlabel=_sci_label(nm, params), ylabel="density",
+                      xtickformat=_angle_tickformat(nm, params),
+                      xticks=_angle_tickvalues(nm, params))
             hist!(ax, x; bins=40, normalization=:pdf,
-                  color=(_TAB.cyan,0.55), strokewidth=0)
+                  color=(_POST_COLORS.out,0.8), strokewidth=0)
             if σ > 0
                 xs = range(minimum(x), maximum(x); length=200)
                 pdf = @. exp(-0.5*((xs-μ)/σ)^2) / (σ*sqrt(2π))
-                lines!(ax, xs, pdf; color=_TAB.pink, linewidth=2.2)
+                lines!(ax, xs, pdf; color=_POST_COLORS.hpd, linewidth=2.2)
             end
-            vlines!(ax, [median(x)]; color=_TAB.purple, linewidth=1.8)
-            txt = "μ = $(round(μ,sigdigits=5))\nσ = $(round(σ,sigdigits=4))\n" *
+            vlines!(ax, [median(x)]; color=_POST_LINE, linewidth=1.8)
+            txt = "μ = $(round(_shown_value(μ, nm, params),sigdigits=5))\nσ = $(round(σ,sigdigits=4))\n" *
                   "skew = $(round(skew,sigdigits=3))\nkurt = $(round(kurt,sigdigits=3))"
             text!(ax, 0.97, 0.97; text=txt, align=(:right,:top), space=:relative,
                   fontsize=13, color=:black)
@@ -478,12 +515,12 @@ function plot_traces_grouped(chains, params; output::Union{Nothing,String}=nothi
     end
     function _draw!(ax, name)
         series = _walker_series(name)
-        deg = last(sci_param_unit(name, params))
+        to_unit = _sci_value_transform(_draws_view(chains, Symbol(name)), name, params)
         nw = length(series)
         α = nw == 1 ? 0.85 : clamp(6.0 / nw, 0.02, 0.35)
         for s in series
             xs = length(s) > 1500 ? (1:cld(length(s),1500):length(s)) : (1:length(s))
-            ys = deg ? rad2deg.(s[xs]) : s[xs]
+            ys = to_unit.(s[xs])
             lines!(ax, collect(xs), ys; color=(:black, α), linewidth=0.4,
                    rasterize = nw > 20 ? 2 : false)
         end
@@ -497,6 +534,8 @@ function plot_traces_grouped(chains, params; output::Union{Nothing,String}=nothi
             axs = Axis[]
             for (i, n) in enumerate(ns)
                 ax = Axis(fig[i, 1]; ylabel=_sci_ylabel(n, params),
+                          ytickformat=_angle_tickformat(n, params),
+                          yticks=_angle_tickvalues(n, params),
                           xlabel=(i == np ? "Iteration" : ""))
                 # hide ALL x-decorations (incl. ticks) on upper panels — the
                 # protruding ticks were the gap; rowgap=0 then truly glues them.

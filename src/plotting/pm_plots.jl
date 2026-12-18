@@ -2,21 +2,30 @@
 
 """
     plot_pm_timeseries(chains, params, data;
-                        output=nothing, fmt=:png, figsize=FIG_PM)
+                        output=nothing, fmt=:png, figsize=FIG_PM,
+                        instrument_labels=nothing)
 
-Transit photometry over time with best-fit transit model and
+Transit photometry over time with pointwise posterior-median transit model and
 data-minus-model residuals. Per-instrument panels.
 
-The model is the median-θ transit evaluated on a fine time grid
-(overlay) and at each cadence (for residuals). Y-axes are scaled
-to the actual data range, not auto-scaled, so transits don't get
-swallowed by white space.
+The model is the pointwise median of the posterior draws, drawn as a line on a
+fine grid over the stretches the instrument covers (no line across a gap),
+each grid point integrated over the nearest cadence's exposure; the residuals
+use the same median at each cadence. Every mid-transit of each transiting
+planet in the panel's time range is marked at the top with the planet's
+letter. The flux axis frames every in-transit cadence and the model's full
+dip, so no transit floor is clipped.
+
+`instrument_labels` maps instrument keys to the text shown on their panels (also taken
+by [`plot_pm_phasefold`](@ref)), e.g.
+`Dict("TESS_Sector_5_S5_QLP" => "TESS S5")`; a key not in it shows as given.
 """
 function plot_pm_timeseries(chains, params, data;
                              output::Union{Nothing, String}=nothing,
                              fmt::Symbol=:png,
                              save_pdf::Bool=false,
-                             figsize=FIG_PM)
+                             figsize=FIG_PM,
+                             instrument_labels=nothing)
     n_phot = length(data.t_phot)
     n_phot > 0 || return nothing
 
@@ -36,10 +45,7 @@ function plot_pm_timeseries(chains, params, data;
             active_idx = 1:_n_flat_draws(chains)
             theta_med = Theta{Float64}(params)
         end
-        # Max-lp draw of the winning model, with its active set -- NOT
-        # per-parameter medians, whose (rho_s, b, rr, Tc) is off the posterior
-        # ridge (see `set_theta_best_lp!` and the phase-fold below).
-        set_theta_best_lp!(theta_med, chains, params, collect(active_idx))
+        theta_med = _theta_median(chains, params; active_idx=collect(active_idx))
 
         inst_names = params.config.instruments.pm_names
 
@@ -53,10 +59,22 @@ function plot_pm_timeseries(chains, params, data;
 
             # Real transit model at every cadence (for residuals), integrated
             # over each cadence's exposure as in the likelihood
-            model_at_data = compute_transit_model_on_grid(theta_med, data,
-                                                           t_i, ins_idx;
-                                                           exposure = _cadence_exposures(data, mask))
-            res_ppm = (flux_i .- model_at_data) .* 1e6
+            # The same draws give the line, on a fine grid over the covered
+            # stretches, and the cadence model and residuals (`data_mask`).
+            exp_i = _cadence_exposures(data, mask)
+            tg, eg, brk = _pm_model_grid(t_i, exp_i)
+            ps = _transit_posterior(chains, params, data, tg, ins_idx;
+                    pool=collect(active_idx), exposure=eg,
+                    n_draws=min(2000,length(active_idx)), data_mask=mask)
+            model_line = ps.bands.curve.median
+            model_at_data = ps.bands.model.median
+            res_ppm = ps.bands.residuals.median .* 1e6
+            # In-transit cadences (where the transit-only model dips) and the
+            # mid-transit epochs, from the posterior-median parameters.
+            in_tr = _pm_in_transit(compute_transit_model_on_grid(theta_med, data, t_i, ins_idx;
+                                                                 exposure = exp_i, trend = false))
+            epochs = _transit_epochs(theta_med, data, extrema(t_i)...)
+            has_marks = any(e -> !isempty(e[2]), epochs)
 
             fig = Figure(; size = figsize)
             ga  = fig[1, 1] = GridLayout()
@@ -65,7 +83,7 @@ function plot_pm_timeseries(chains, params, data;
             ax_r = Axis(ga[2, 1]; xlabel="BJD", ylabel="O \u2212 C (ppm)", ylabelpadding = 4.0,
                         yticks = LinearTicks(3),
                         ytickformat = vs -> [string(round(Int, v)) for v in vs])
-            text!(ax, 0.035, 0.92; text = ins, align = (:left, :top),
+            text!(ax, 0.035, 0.92; text = _pm_label(ins, instrument_labels), align = (:left, :top),
                    space = :relative,
                    fontsize = clamp(figsize[2] / 22, 12, 22))
             rowsize!(ga, 1, Relative(3/4))
@@ -76,10 +94,11 @@ function plot_pm_timeseries(chains, params, data;
             rowgap!(ga, 0)
 
             # Limits first, so the alpha below is judged on the final axis
-            # box: the raw-cadence quantiles, widened to the model's dips
-            # (`_fold_flux_ylims` with no bins), so a transit the cadences
-            # under-sample is not clipped off the bottom.
-            flims = _fold_flux_ylims(model_at_data, Float64[], Float64[], flux_i)
+            # box: the raw-cadence quantiles, widened to the model's full dip
+            # and to every in-transit cadence, with a strip on top for the
+            # transit marks.
+            flims = _pm_timeseries_ylims(flux_i, vcat(model_at_data, model_line), in_tr;
+                                         top_extra = has_marks ? 0.12 : 0.0)
             flims === nothing || ylims!(ax, flims...)
             _tight_ylims!(ax_r, res_ppm; pad_frac = 0.30, symmetric=true)
             ylo, yhi = flims === nothing ? extrema(filter(isfinite, flux_i)) : flims
@@ -87,15 +106,10 @@ function plot_pm_timeseries(chains, params, data;
                                           markersize = 5)
             _raw_points!(ax, t_i, flux_i, err_i, alpha, alpha_bar; markersize = 5)
 
-            # Model overlay as a scatter at data cadences. With many
-            # short transits across a long span, drawing model lines
-            # collapses to vertical fence bars below pixel width.
-            # Plotting model values as small markers at the data times
-            # gives a visible "model trail" through the dips that
-            # remains legible whatever the zoom.
-            scatter!(ax, t_i, model_at_data;
-                      color=NEREUS_COLORS.model, markersize=3,
-                      strokewidth=0)
+            tl, ml = _with_breaks(tg, model_line, brk)
+            lines!(ax, tl, ml; color = NEREUS_COLORS.model, linewidth = MODEL_LW)
+            has_marks && flims !== nothing &&
+                _mark_transits!(ax, epochs, flims; fontsize = clamp(figsize[2] / 30, 10, 18))
 
             scatter!(ax_r, t_i, res_ppm;
                       color=(NEREUS_COLORS.pm_marker, alpha),
@@ -117,9 +131,9 @@ end
     plot_pm_phasefold(chains, params, data;
                        planet=1, output=nothing, fmt=:png, figsize=FIG_PM,
                        n_bins=nothing,
-                       phase_window=(-0.025, 0.025))
+                       phase_window=(-0.025, 0.025), instrument_labels=nothing)
 
-Transit data phase-folded on one planet's period, with median-θ
+Transit data phase-folded on one planet's period, with a pointwise posterior-median
 transit model overlaid and data-minus-model residuals. The other planets'
 transits are subtracted from the folded data, and every model is integrated
 over the cadences' exposure times as in the likelihood.
@@ -127,6 +141,8 @@ over the cadences' exposure times as in the likelihood.
 `phase_window` defaults to ±0.025 — appropriate for short-period
 hot-Jupiter / sub-Neptune transits where the dip lives in ≤ 5% of
 the orbit. Pass a wider tuple for longer-duration grazing transits.
+
+`instrument_labels` maps instrument keys to panel text, as in [`plot_pm_timeseries`](@ref).
 """
 function plot_pm_phasefold(chains, params, data;
                             planet::Int=1,
@@ -138,7 +154,8 @@ function plot_pm_phasefold(chains, params, data;
                             bin::Bool=false,
                             bin_target::Int=15,
                             credmass::Real=0.85,
-                            phase_window::Tuple{<:Real, <:Real}=(-0.025, 0.025))
+                            phase_window::Tuple{<:Real, <:Real}=(-0.025, 0.025),
+                            instrument_labels=nothing)
     n_phot = length(data.t_phot)
     n_phot > 0 || return nothing
     # A slot without a photometric mode (RV_ONLY, …) has no transit: folding
@@ -178,12 +195,8 @@ function plot_pm_phasefold(chains, params, data;
             isempty(cut) || (active_idx = cut)
         end
 
-        # Reference theta = the MAX-LP sample among the active draws, NOT
-        # per-parameter marginal medians: the θ-median's jointly-inconsistent
-        # (rho_s, b, rr, Tc) lies off the posterior ridge and its transit can
-        # fall entirely OUTSIDE the (correct, predictive) CI bands — measured
-        # on the WASP-47 trans-dim folds. Median is the no-:lp fallback.
-        set_theta_best_lp!(theta_med, chains, params, collect(active_idx))
+        # Parameter medians define phase coordinates only.
+        theta_med = _theta_median(chains, params; active_idx=collect(active_idx))
         # Is this SLOT live in the winning model? Not `planet ≤ modal_np`:
         # after a death mid-list the live slots are not 1:modal_np.
         if theta_med.td !== nothing && !(planet in planet_indices(theta_med))
@@ -193,13 +206,26 @@ function plot_pm_phasefold(chains, params, data;
         end
 
         P  = planet_P(theta_med, planet)
-        ta = planet_time_anchor(theta_med, planet)
-        parametrization = params.config.parametrization
-        t0 = parametrization.time === :Tc   ? ta :
-             parametrization.time === :phic ? phic_to_tc(ta, P, parametrization.t_ref_c) :
-             parametrization.time === :Tp   ? ta : data.t_ref
+        t0 = _planet_Tc(theta_med, data, planet)
 
         phases = phase_fold(data.t_phot, P, t0)
+
+        # Resolve the periastron cores of the same seeded draws used by the
+        # transit band, including PM_ONLY planets without an RV amplitude.
+        grid_elements = NTuple{6,Float64}[]
+        tdc, cols = _td_cols(chains, params), _chain_cols(chains, params)
+        for idx in _fold_draws(active_idx, 2000, MersenneTwister(1))
+            draw = _theta_from_chain_row(chains, params, idx; tdc, cols)
+            pd = planet_P(draw, planet)
+            ed, wd = planet_e_w(draw, planet)
+            isfinite(pd) && pd > 0 && isfinite(ed) && 0 <= ed < 1 && isfinite(wd) || continue
+            push!(grid_elements, (0.0, pd, ed, wd, 0.0, 0.0))
+        end
+        er, wr = planet_e_w(theta_med, planet)
+        push!(grid_elements, (0.0, P, er, wr, 0.0, 0.0))
+        tp_ref = _fold_periastron(theta_med, data, planet, t0)
+        ph_grid = _fold_refined_grid(collect(range(phase_window...; length=2000)),
+                                     P, (tp_ref-t0)/P, grid_elements)
 
         inst_names = params.config.instruments.pm_names
 
@@ -212,8 +238,19 @@ function plot_pm_phasefold(chains, params, data;
             err_i  = data.flux_err[mask]
             t_i    = data.t_phot[mask]
 
-            flux_i, model_at_data = _pm_fold_data(theta_med, data, mask, ins_idx, planet)
-            res_ppm = (flux_i .- model_at_data) .* 1e6
+            ph_fine = ph_grid
+            t_fine = t0 .+ ph_fine .* P
+            ps = _transit_posterior(chains, params, data, t_fine, ins_idx;
+                    planet, trend=false, exposure=_instrument_exposure(data, mask),
+                    pool=collect(active_idx), fold_phase=ph_fine,
+                    fold_reference=theta_med, fold_t0=t0,
+                    n_draws=min(2000, length(active_idx)), data_mask=mask)
+            ci = ps.bands.curve
+            # The line at each point's phase plus its residual: point, line and
+            # O − C are one statistic (`_transit_posterior`).
+            flux_i = ps.bands.line_data.median .+ ps.bands.residuals.median
+            model_at_data = ps.bands.signal.median
+            res_ppm = ps.bands.residuals.median .* 1e6
 
             fig = Figure(; size = figsize)
             ga  = fig[1, 1] = GridLayout()
@@ -225,7 +262,7 @@ function plot_pm_phasefold(chains, params, data;
                         ytickformat = vs -> [string(round(Int, v)) for v in vs])
             # Name the band: one file is written per instrument, so without it
             # the panels are indistinguishable once they are in a paper.
-            text!(ax, 0.035, 0.92; text = ins, align = (:left, :top),
+            text!(ax, 0.035, 0.92; text = _pm_label(ins, instrument_labels), align = (:left, :top),
                   space = :relative,
                   fontsize = clamp(figsize[2] / 22, 12, 22))
             rowsize!(ga, 1, Relative(3/4))
@@ -238,23 +275,6 @@ function plot_pm_phasefold(chains, params, data;
             ph_lo, ph_hi = phase_window
             xlims!(ax,   ph_lo, ph_hi)
             xlims!(ax_r, ph_lo, ph_hi)
-
-            # CI bands on a fine phase grid using active samples only
-            ph_fine = collect(range(ph_lo, ph_hi; length=2000))
-            t_fine = t0 .+ ph_fine .* P
-            # The band samples the credible pool (`pool`), not
-            # compute_transit_ci_bands' own lp cut. Passed as indices: copied out
-            # as a sub-chain it cost every column at 85% of the draws, once per
-            # instrument.
-            # The curve is drawn over binned cadences: integrate it over the
-            # instrument's exposure, or long-cadence ingress looks too sharp.
-            ci = compute_transit_ci_bands(chains, params, data, t_fine,
-                                             ins_idx; planet=planet, trend=false,
-                                             exposure=_instrument_exposure(data, mask),
-                                             pool=active_idx,
-                                             fold_phase=ph_fine,
-                                             n_draws=min(2000,
-                                                       length(active_idx)))
 
             # Binned overlay — robust occupancy-scaled median bins over the
             # window by default (`bin_phasefold` picks the bin count from the
@@ -295,12 +315,7 @@ function plot_pm_phasefold(chains, params, data;
             band!(ax, ph_fine, ci.lo1, ci.hi1;
                    color=(NEREUS_COLORS.ci, CI_ALPHA_1SIGMA))
 
-            # Model line = the bands' own 50% quantile (pointwise median of
-            # the per-draw PHASE-ALIGNED curves) — inside the bands by
-            # construction and smooth for aligned transits. A single max-lp
-            # draw can be atypical in duration/depth (mild overfit of deep
-            # scatter on shallow transits) and poke outside its own bands;
-            # best-lp remains the residual-panel reference below.
+            # The curve and cadence corrections summarize the same draws.
             lines!(ax, ph_fine, ci.median;
                     color=NEREUS_COLORS.model, linewidth=MODEL_LW)
 
@@ -520,4 +535,174 @@ function _tight_ylims!(ax, vals::AbstractVector{<:Real};
         hi = quantile(filter(isfinite, vals .+ e), q_hi)
         _data_model_ylims!(ax, [lo, hi]; extra, pad_frac)
     end
+end
+
+# ---------------------------------------------------------------------------
+# Time-series panel helpers
+# ---------------------------------------------------------------------------
+
+"""
+    _pm_label(ins, labels) -> String
+
+Panel text for instrument key `ins`: `labels[ins]` when `labels` (a dict keyed
+by instrument name, as String or Symbol) has it, else the key itself.
+"""
+_pm_label(ins, ::Nothing) = String(ins)
+function _pm_label(ins, labels::AbstractDict)
+    for k in (String(ins), Symbol(ins))
+        haskey(labels, k) && return string(labels[k])
+    end
+    return String(ins)
+end
+
+"""
+    _pm_model_grid(t, exposure; max_points = 50_000) -> (grid, grid_exposure, breaks)
+
+A uniform grid for drawing a light-curve model as a line over the stretches the
+cadences `t` cover. Stretches are split at gaps wider than five median cadences
+(and 0.1 d); `breaks` are the grid indices after which a stretch ends, so the
+line is not drawn across a gap. The step is half the median cadence, coarsened
+to keep the grid within twice the cadence count and `max_points`. Each grid
+point takes the exposure of its nearest cadence (`exposure`: one per cadence,
+or one value for all).
+"""
+function _pm_model_grid(t::AbstractVector{<:Real}, exposure::Union{Real, AbstractVector{<:Real}};
+                        max_points::Int = 50_000)
+    ok = findall(isfinite, t)
+    isempty(ok) && return Float64[], Float64[], Int[]
+    p = ok[sortperm(t[ok])]
+    ts = Float64.(t[p])
+    es = exposure isa Real ? fill(Float64(exposure), length(p)) : Float64.(exposure[p])
+    n = length(ts)
+    dt = diff(ts)
+    pos = filter(>(0), dt)
+    isempty(pos) && return ts[1:1], es[1:1], Int[]
+    dtm = median(pos)
+    gap = max(5dtm, 0.1)
+    starts = vcat(1, findall(>(gap), dt) .+ 1)
+    stops  = vcat(starts[2:end] .- 1, n)
+    cover  = sum(ts[stops] .- ts[starts])
+    budget = min(max_points, 2n)
+    step   = cover / (dtm / 2) > budget ? cover / budget : dtm / 2
+    tg = Float64[]; brk = Int[]
+    for (a, b) in zip(starts, stops)
+        if ts[b] > ts[a]
+            append!(tg, range(ts[a], ts[b]; length = max(2, ceil(Int, (ts[b] - ts[a]) / step) + 1)))
+        else
+            push!(tg, ts[a])
+        end
+        push!(brk, length(tg))
+    end
+    pop!(brk)
+    eg = similar(tg)
+    for (i, x) in enumerate(tg)
+        j = min(searchsortedfirst(ts, x), n)
+        j > 1 && x - ts[j-1] < ts[j] - x && (j -= 1)
+        eg[i] = es[j]
+    end
+    return tg, eg, brk
+end
+
+"""`x`, `y` with a NaN pair after each index in `breaks`, so `lines!` lifts the pen there."""
+function _with_breaks(x::AbstractVector, y::AbstractVector, breaks::AbstractVector{<:Integer})
+    xo = Float64[]; yo = Float64[]; s = 1
+    for b in breaks
+        append!(xo, x[s:b]); append!(yo, y[s:b])
+        push!(xo, NaN); push!(yo, NaN)
+        s = b + 1
+    end
+    append!(xo, x[s:end]); append!(yo, y[s:end])
+    return xo, yo
+end
+
+"""
+    _pm_in_transit(m; frac = 1e-3) -> BitVector
+
+Cadences inside a transit, from the transit-only model `m` (no trend): below
+its out-of-transit level by more than `frac` of the deepest dip.
+"""
+function _pm_in_transit(m::AbstractVector{<:Real}; frac::Real = 1e-3)
+    f = filter(isfinite, m)
+    isempty(f) && return falses(length(m))
+    base = maximum(f); depth = base - minimum(f)
+    depth > 0 || return falses(length(m))
+    return BitVector([isfinite(v) && base - v > frac * depth for v in m])
+end
+
+"""
+    _pm_timeseries_ylims(flux, model, in_transit; pad_frac = 0.10, top_extra = 0.0)
+
+Flux limits of a time-series panel: the cadences' 2-98% range, widened to the
+model's full range and to every in-transit cadence (a transit is never cut off
+by the quantiles, however few cadences it has), padded by `pad_frac` of the
+span with `top_extra` more on top. `nothing` when nothing is finite.
+"""
+function _pm_timeseries_ylims(flux::AbstractVector{<:Real}, model::AbstractVector{<:Real},
+                              in_transit::AbstractVector{Bool};
+                              pad_frac::Real = 0.10, top_extra::Real = 0.0)
+    lo, hi = Inf, -Inf
+    fr = filter(isfinite, flux)
+    isempty(fr) || ((lo, hi) = (quantile(fr, 0.02), quantile(fr, 0.98)))
+    fm = filter(isfinite, model)
+    isempty(fm) || (lo = min(lo, minimum(fm)); hi = max(hi, maximum(fm)))
+    fin = [flux[i] for i in eachindex(flux) if in_transit[i] && isfinite(flux[i])]
+    isempty(fin) || (lo = min(lo, minimum(fin)); hi = max(hi, maximum(fin)))
+    (isfinite(lo) && isfinite(hi) && hi > lo) || return nothing
+    span = hi - lo
+    return (lo - pad_frac * span, hi + (pad_frac + top_extra) * span)
+end
+
+"""
+    _transit_epochs(theta, data, t_lo, t_hi) -> Vector{Tuple{Int, Vector{Float64}}}
+
+For each transiting planet slot `k` of `theta` (geometry present and
+`b < 1 + rr`), its mid-transit times `Tc + nP` in `[t_lo, t_hi]`, with `Tc`
+the time of conjunction from the planet's own `P`, `e`, `ω` and time anchor.
+"""
+function _transit_epochs(theta, data, t_lo::Real, t_hi::Real)
+    out = Tuple{Int, Vector{Float64}}[]
+    par = theta.params.config.parametrization
+    for k in planet_indices(theta)
+        has_geometry(theta.params.layout.planet_blocks[k]) || continue
+        P = planet_P(theta, k)
+        e, w = planet_e_w(theta, k)
+        (isfinite(P) && P > 0 && 0 <= e < 1) || continue
+        b_raw, rr_raw = planet_b_rr(theta, k)
+        b, rr = par.geom === :r1r2 ? (b_raw * (1 - rr_raw) / 2, b_raw * (1 + rr_raw) / 2) :
+                                     (b_raw, rr_raw)
+        b < 1 + rr || continue
+        Tp = anchor_to_tp(par.time, planet_time_anchor(theta, k), P, e, w, data.t_ref,
+                          par.t_ref_c)
+        Tc = tp_to_tc(Tp, P, e, w)
+        isfinite(Tc) || continue
+        n0 = ceil(Int, (t_lo - Tc) / P); n1 = floor(Int, (t_hi - Tc) / P)
+        push!(out, (k, Float64[Tc + n * P for n in n0:n1]))
+    end
+    return out
+end
+
+"""
+    _mark_transits!(ax, epochs, (ylo, yhi); fontsize)
+
+A downward triangle at each mid-transit in `epochs` (from `_transit_epochs`),
+in the top strip of the panel, coloured per planet, with the planet's letter
+(slot k -> 'a' + k, the star being 'a') beside each mark; past 40 marks a
+planet is lettered at its first mark only.
+"""
+function _mark_transits!(ax, epochs, ylims; fontsize::Real = 14)
+    ylo, yhi = ylims
+    y = yhi - 0.05 * (yhi - ylo)
+    shown = [(k, ts) for (k, ts) in epochs if !isempty(ts)]
+    np = length(shown)
+    for (j, (k, ts)) in enumerate(shown)
+        col = np <= 1 ? NEREUS_COLORS.model : cgrad(NEREUS_CMAP)[(j - 0.5) / np]
+        scatter!(ax, ts, fill(y, length(ts)); marker = :dtriangle, markersize = 11,
+                 color = col, strokewidth = 0)
+        letter = string('a' + k)
+        for t in (length(ts) <= 40 ? ts : ts[1:1])
+            text!(ax, t, y; text = letter, align = (:left, :center), offset = (7, 0),
+                  color = col, fontsize = fontsize)
+        end
+    end
+    return nothing
 end

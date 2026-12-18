@@ -207,7 +207,7 @@ framework default.
 `noise_models = nothing` (default) builds the standard per-night noise
 (`obliquity_noise_models`; `rv_noise`, `tomo_noise` select it). RM-night
 priors (standard): S0 logU(1e-2, 1e12), Q logU(0.2, 100), ω0 logU(0.2, 60)
-rad/d, jitter half-Cauchy(median formal RV error, 3162) m/s; each night's offset is uniform on its mean
+rad/d, jitter half-Cauchy(median formal RV error) up to 2e4 m/s; each night's offset is uniform on its mean
 ± the Nereus γ rule (`_gamma_default_bounds`). Pass `noise_models` explicitly
 (with `transdim_noise = true` for a menu from `obliquity_noise_menu`) to
 choose otherwise.

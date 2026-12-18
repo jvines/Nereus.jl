@@ -63,7 +63,8 @@ end
     # the folded band, at the reference epoch far from the night: a transit of
     # depth ~ rr², not the trend extrapolated over 400 d
     ph = collect(range(-0.05, 0.05; length = 201))
-    ci = Nereus.compute_transit_ci_bands(chains, params, data, ph, 2; planet = 1,
+    t_fold = Nereus._planet_Tc(theta, data, 1) .+ ph .* planet_P(theta, 1)
+    ci = Nereus.compute_transit_ci_bands(chains, params, data, t_fold, 2; planet = 1,
                                          fold_phase = ph, n_draws = 8, trend = false)
     @test all(0.98 .< ci.median .<= 1.0 + 1e-9)
     @test minimum(ci.median) < 0.995                     # the dip is in the band

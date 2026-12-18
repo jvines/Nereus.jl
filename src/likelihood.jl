@@ -48,6 +48,35 @@ a stellar-density prior) that `rv_log_likelihood` adds to its value. They are
 priors, not data: `model_stats` subtracts them to report the likelihood alone.
 `-Inf` as soon as one is not finite.
 """
+# A `JointNormalPrior`'s term: the Gaussian's log-density at the listed
+# parameters, minus their own marginal log-priors, so that the Gaussian replaces
+# those priors (see its docstring). The marginals are read from the layout's
+# CURRENT priors, whose windows a re-chart may have moved; a wrapped angle's
+# residual is the same in any window.
+function _joint_normal_lp(jp::JointNormalPrior, theta::Theta{T}) where {T}
+    L = theta.params.layout
+    d = length(jp.names)
+    q = zero(T)
+    lm = zero(T)
+    @inbounds for i in 1:d
+        vi = L.name_to_idx[jp.names[i]]
+        xi = theta.values[vi]
+        u = findfirst(==(vi), L.unfrozen_idx)
+        lm += logpdf(L.unfrozen_priors[u], xi)
+        ri = _joint_resid(xi, jp.mean[i], jp.wrap[i])
+        q += ri * jp.prec[i, i] * ri
+        for j in (i + 1):d
+            rj = _joint_resid(theta.values[L.name_to_idx[jp.names[j]]],
+                              jp.mean[j], jp.wrap[j])
+            q += 2 * ri * jp.prec[i, j] * rj
+        end
+    end
+    isfinite(lm) || return convert(T, -Inf)
+    return jp.lognorm - q / 2 - lm
+end
+
+@inline _joint_resid(x, μ, wrap::Bool) = wrap ? rem2pi(x - μ, RoundNearest) : x - μ
+
 function _external_prior_lp(theta::Theta{T}, p_idx) where {T}
     lp_ext = zero(T)
     for ep in theta.params.config.external_priors
@@ -59,6 +88,8 @@ function _external_prior_lp(theta::Theta{T}, p_idx) where {T}
             end
         elseif ep.quantity === :rho_s && !ep.per_planet
             lp_ext += logpdf(ep.prior, rho_s(theta))
+        elseif ep.quantity === :joint_normal
+            lp_ext += _joint_normal_lp(ep.prior, theta)
         end
         isfinite(lp_ext) || return convert(T, -Inf)
     end
@@ -110,7 +141,9 @@ function rv_log_likelihood(theta::Theta{T}, data::Data) where {T}
 
     # --- Stability hard prior (uses sortperm — not Enzyme-safe) ------
     stab = theta.params.config.stability
-    if n_rv_planets >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
+    if stab === :mardling_aarseth
+        _ma_stable(theta) || return convert(T, -Inf)
+    elseif n_rv_planets >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
         Ps = [planet_P(theta, k) for k in p_idx if _is_ordered_planet(theta.params.layout.planet_blocks[k])]
         Ks = [planet_K(theta, k) for k in p_idx if _is_ordered_planet(theta.params.layout.planet_blocks[k])]
         # `T[]` (not `Float64[]`) so `push!` accepts ForwardDiff.Dual
@@ -643,7 +676,9 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
 
     # --- Stability hard prior (workspace-aware) ----------------------
     stab = theta.params.config.stability
-    if n_planet_gate >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
+    if stab === :mardling_aarseth
+        _ma_stable(theta) || return convert(T, -Inf)
+    elseif n_planet_gate >= 2 && stab !== :none && !isnan(theta.params.config.M_s)
         if n_planet_gate == n_rv_buf &&
            all(k -> has_rv(theta.params.config.planet_modes[k]), p_idx)
             # Fast path: the pre-filled buffers are all planets, with no
@@ -680,8 +715,9 @@ function rv_log_likelihood(theta::Theta{T}, data::Data, ws) where {T}
     isfinite(lp_ext) || return convert(T, -Inf)
 
     # --- Astrometry log-likelihoods (relative + HGCA) ----------------
-    # No-op when data.relastrom and data.hgca are both nothing.
-    ll_astrom = astrom_log_likelihood(theta, data)
+    # No-op when data.relastrom and data.hgca are both nothing. The IAD
+    # residual vector comes from the workspace.
+    ll_astrom = astrom_log_likelihood(theta, data; iad_r = ws.iad_r)
     isfinite(ll_astrom) || return convert(T, -Inf)
 
     # Indicator floor: zero unless an IndicatorFloor noise model is active.

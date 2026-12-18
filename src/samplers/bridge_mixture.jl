@@ -349,27 +349,47 @@ function _bridge_component_column(D, indices, n, j)
     return column
 end
 
-function _bridge_component_ess(D, mix)
+function _bridge_component_diagnostics(D, mix)
     K, C = length(mix.logq.weights), D.N ÷ D.n_iter
-    out = fill(NaN, K)
+    out = [(; ess = NaN, why = "") for _ in 1:K]
     for k in 1:K
         indices = [findall(==(k), view(mix.labels, ((c - 1) * D.n_iter + 1):(c * D.n_iter))) .+
                    (c - 1) * D.n_iter for c in 1:C]
         n = minimum(length, indices)
-        n >= 10 || continue  # each split needs more than four observations
+        if n < 10  # each split needs more than four observations
+            short = count(v -> length(v) < 10, indices)
+            out[k] = (; ess = NaN, why =
+                "only $n conditional draws in the least-populated walker " *
+                "($short of $C walkers have fewer than 10); need at least 10 " *
+                "per walker to split the conditional sequences; run longer")
+            continue
+        end
         cond = _rank_diag_batch(
             [() -> _bridge_component_column(D, indices, n, j) for j in eachindex(D.cols)],
             :split2; n_max = n * C, src_bytes = 8)
-        all(s -> isfinite(s.ess_bulk), cond) || continue
+        if !all(s -> isfinite(s.ess_bulk), cond)
+            out[k] = (; ess = NaN, why =
+                "non-finite conditional ESS (constant or degenerate " *
+                "within-component columns); run longer and check that every " *
+                "walker explores the component")
+            continue
+        end
         # Mode fractions need independent visits as well as conditional shape
         # information. Indicator ESS times its fraction estimates the effective
         # observations in this component, rather than borrowing the global ESS.
         visits = _rank_diag_batch(
             [() -> Float64.(reshape(mix.labels .== k, D.n_iter, C))],
             :split2; n_max = D.N, src_bytes = 8)[1].ess_bulk
-        isfinite(visits) || continue
-        out[k] = min(n * C, minimum(s.ess_bulk for s in cond),
-                     visits * mix.logq.weights[k])
+        if !isfinite(visits)
+            out[k] = (; ess = NaN, why =
+                "non-finite component-visit ESS; run longer with walkers " *
+                "that visit every component")
+            continue
+        end
+        out[k] = (; ess = min(n * C, minimum(s.ess_bulk for s in cond),
+                             visits * mix.logq.weights[k]), why = "")
     end
     return out
 end
+
+_bridge_component_ess(D, mix) = [s.ess for s in _bridge_component_diagnostics(D, mix)]

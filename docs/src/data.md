@@ -437,36 +437,140 @@ source the AGIS `agis_source_excess_noise` reflects the unmodelled orbit
 itself (it is the signal, not measurement noise) and is deliberately **not**
 folded into `abscissa_err`.
 
-#### Limitation: the Hipparcos frame spin is not modelled
+#### Hipparcos–Gaia proper-motion frame offset
 
-When Hipparcos IAD and Gaia DR4 epoch astrometry share one `IADData`, the
-marginalised nuisance vector is one along-scan zero point per instrument plus
-a **single proper motion shared by both missions** (`_iad_n_q`,
-`src/astrometry/likelihood.jl`). Sharing μ is what makes the joint fit worth
-doing: any change in the apparent proper motion across the ~25 yr gap must be
-produced by the orbit.
+Joint Hipparcos IAD + Gaia DR4 fits share physical proper motion and parallax,
+with separate position origins. A relative frame spin can mimic an orbital
+proper-motion change. The **opt-in** `hip_frame_offset` adds a two-component
+Gaussian nuisance only to explicitly tagged Hipparcos rows (`hip_id > 0`),
+when DR4 rows are present. It is analytically integrated, including the prior
+normalization and covariance; it adds no sampled coordinates. Absent or `false`
+uses the original likelihood arithmetic and parameter layout, preserving chains
+bit for bit. Generic IAD is never identified as Hipparcos by name or epoch.
 
-The per-instrument zero points absorb a constant offset between the two
-reference frames (and the different reference epochs, 1991.25 vs J2017.5),
-but **not a relative rotation rate**. The Hipparcos reference frame spins
-relative to Gaia-CRF at a level of order 0.1 mas/yr per axis (the Hipparcos
-catalogue quoted 0.25 mas/yr per axis as its spin uncertainty; the HGCA,
-Brandt 2018, 2021, calibrates and removes it). A spin adds a proper-motion
-offset to the Hipparcos abscissae only. That term is linear in Δt for one
-instrument, so it is not in the span of the zero-point columns and is not
-marginalised: the shared μ cannot absorb it, and the orbit does instead, as a
-spurious Hipparcos–Gaia proper-motion difference.
+```julia
+data = Data(; iad=merge_iad(hip, gaia.iad), hip_frame_offset=true)
+# true: zero mean, diagonal covariance 0.25^2 I (mas/yr)^2.
+# Explicit per-star prior, with covariance in (mas/yr)^2:
+data = Data(; iad=merge_iad(hip, gaia.iad), hip_frame_offset=(
+    mean_pmra=0.1, mean_pmdec=-0.2, cov=[0.04 0.01; 0.01 0.09]))
+# Global model: target coordinates in ICRS degrees are required.
+data = Data(; iad=merge_iad(hip, gaia.iad), ra_deg=325.493, dec_deg=-17.222,
+    hip_frame_offset=(model=(epsilon0=[0.,0.,0.], omega=[0.1,0.2,-0.1],
+                            sigma=[0.25,0.25]),))
+```
 
-Nothing in `src/` corrects for this. It is negligible when the orbital
-proper-motion change is ≫ 0.1 mas/yr (stellar companions at ~100 pc, most
-brown dwarfs on decade orbits), and can bias the acceleration, and hence
-the companion mass, of long-period low-mass companions or distant hosts
-whose Hipparcos–Gaia Δμ is ~1 mas/yr or less. For those, prefer the
-validated `hgca` channel, which carries the spin calibration. A fix would
-either rotate the Hipparcos abscissae by the published spin before the fit,
-or add a per-instrument proper-motion offset for Hipparcos with a Gaussian
-prior of the spin's width (still analytically marginalisable, as an extra
-column with a finite prior precision added to `A`).
+The supplied mean is **raw Hipparcos minus DR4**, ordered `(Δμα*, Δμδ)` in
+mas/yr. The along-scan Hipparcos model receives
+`pm_factor * (sinpsi * Δμα* + cospsi * Δμδ)`; DR4 receives zero. Thus a
+positive injected Hipparcos slope requires a positive nuisance mean. To
+correct measured Hipparcos PMs into the DR4 frame, subtract this mean.
+
+For right-handed equatorial axes (X at α=δ=0, Y at α=90°,δ=0, Z north),
+`r=(cosδ cosα, cosδ sinα, sinδ)`, `eα=(-sinα,cosα,0)` and
+`eδ=(-sinδ cosα,-sinδ sinα,cosδ)`. The input spin defines the **active**
+field `Δμ=ω×r`, projected as
+
+```math
+\begin{pmatrix}\Delta\mu_{\alpha *}\\\Delta\mu_\delta\end{pmatrix}
+= B\omega,\qquad
+B=\begin{pmatrix}
+-\sin\delta\cos\alpha & -\sin\delta\sin\alpha & \cos\delta\\
+\sin\alpha & -\cos\alpha & 0
+\end{pmatrix}.
+```
+
+For example, positive ωZ produces positive `Δμα*=ωZ cosδ`. Published
+passive frame rotations or correction-to-add vectors must be converted to
+this explicitly defined raw-minus-DR4 sign. See the frame-rotator discussion
+in [Lindegren et al. (2018), §5.1](https://doi.org/10.1051/0004-6361/201832727)
+and the bright-frame discussion in
+[Lindegren et al. (2021), §4.5](https://doi.org/10.1051/0004-6361/202039709).
+`epsilon0` (three mas components, default zero) describes the constant
+orientation at a reference epoch: positions would receive `epsilon0×r`.
+It contributes **no PM for a pure spin**. This likelihood has independent
+position origins, which absorb it; it is validated but not applied. No
+reference epoch or orientation covariance is needed by this PM-only model.
+
+`true` (or an empty object) uses the Hipparcos–ICRS spin tolerance,
+0.25 mas/yr per local axis. It is a tolerance prior, not a measured DR4
+calibration. No HGCA/EDR3 correction is loaded or hard-coded. EDR3's bright
+frame was anchored to Hipparcos (Lindegren et al. 2021); its calibrations
+cannot be transported to the DR4/ICRF3 joint model. A future Hipparcos × DR4
+research calibration can supply the per-star or coefficient inputs above.
+
+##### Optional VSH field and coefficient covariance
+
+`model.vsh.terms` is an ordered list, e.g.
+`[{"kind":"t","l":2,"m":1,"re":0.02,"im":-0.01}]`.
+Degrees `1 ≤ l ≤ 10` and orders `0 ≤ m ≤ l` are supported; absent terms
+are zero. `kind` is `"t"` (toroidal) or `"s"` (spheroidal). For `m=0`
+only `re` is used and `im` must be zero. All coefficients are mas/yr.
+Degree-one toroidal terms already describe a spin: normally use `omega`
+for those and start additional toroidal terms at degree two.
+
+The complex convention is [Mignard & Klioner (2012), Eqs. (7)–(10), (30)](https://arxiv.org/abs/1207.0025):
+`Y_lm=N_lm P_l^m(sinδ) exp(imα)`, with the Condon–Shortley phase included
+in `P_l^m`, `N_lm=sqrt((2l+1)/(4π) * (l-m)!/(l+m)!)`. In local components,
+
+```math
+S_{lm}=\frac{(\partial_\alpha Y_{lm}/\cos\delta,\ \partial_\delta Y_{lm})}{\sqrt{l(l+1)}},\qquad
+T_{lm}=\frac{(\partial_\delta Y_{lm},\ -\partial_\alpha Y_{lm}/\cos\delta)}{\sqrt{l(l+1)}}.
+```
+
+Each complex harmonic has unit integrated squared norm over solid angle.
+The real field adds `c_l0 V_l0` for m=0 and
+`2 Re(c_lm V_lm) = 2 re Re(V_lm) - 2 im Im(V_lm)` for m>0.
+There is no extra √2 real-harmonic normalization. Pole values use analytic
+limits in the tangent basis at the supplied RA.
+
+`model.cov` is the coefficient covariance in this order: `omega[X,Y,Z]`,
+then each listed term's `re`, followed by `im` if m>0, in input list order.
+The spin slots remain present even when `omega` is omitted (zero). For a
+spin alone this is 3×3. With design matrix `J=[B,VSH columns]`, the local
+prior is `mean=J*c`, `cov=J*C_coeff*J'`, including cross-correlations.
+The coefficient covariance may be positive semidefinite; its projection
+must be positive definite. Alternatively `model.sigma` supplies a positive
+scalar or `[sigma_pmra,sigma_pmdec]` directly in local mas/yr. Supply exactly
+one of `cov` and `sigma`. `epsilon0` has no slots in the PM covariance.
+
+#### Selecting the Hipparcos reduction
+
+`fetch_hip_iad(hip; reduction="2007")` retains the existing default.
+`reduction="1997"` fetches ESA's original per-star HTML record from
+`https://hipparcos-tools.cosmos.esa.int/cgi-bin/HIPcatalogueSearch.pl?hipiId=<HIP>`
+and caches the validated response in `IAD/ESA1997/H<HIP>.html`. The service
+was machine-retrievable for HIP 107122 during validation, but availability
+is external. `iad_1997_path="/path/H107122.html"` reads a local record
+instead, without network or cache writes. This keyword also works with
+`reduction="composite"`; job `data.iad` blocks and Julia catalogue specs
+accept the same `iad_1997_path` key.
+
+Accepted FAST/NDAC pairs are merged with IA10 covariance using
+`w=C⁻¹1/(1'C⁻¹1)`, weighted residual/design derivatives and variance
+`w'Cw` (ESA SP-1200 Vol. 3 Eq. 17.11). Rejected lowercase rows are discarded;
+singletons are retained. A single effective angle/time is recovered from the
+weighted derivatives (van Leeuwen & Evans 1998, Eqs. 11–12). FAST/NDAC
+angles differ slightly, so that effective scan is an approximation. Only
+5-parameter and stochastic (`5`/`X`) solutions are supported; other types
+need absent DMSA terms and fail explicitly.
+
+`reduction="composite"` uses **60% 1997 / 40% 2007** at IAD level:
+`L_1997^0.6 × L_2007^0.4`, weighting the entire conditional log likelihood,
+including its Gaussian normalization, before integrating shared parameters.
+The reductions have separate position origins and jitter slots suffixed
+`_1997`/`_2007`, shared physical PM/parallax, and a shared frame nuisance
+when enabled. This is a fractional-likelihood approximation inspired by
+HGCA's use of both reductions, not its arithmetic catalogue combination:
+weighted precisions enter here, inter-reduction correlations are unavailable,
+and no HGCA error floor or calibration is applied. Evidence belongs to this
+fractional model. The requested 60/40 ordering is explicit and is not inferred
+from an HGCA edition.
+
+`fit_astrometry` / `fit_joint` accept `hip_reduction`, `hip_frame_offset`,
+`ra_deg`, `dec_deg`; `build_target` uses its existing `ra`, `dec` coordinates.
+Constructed IAD must already contain the chosen reduction.
+[JOB_CONFIG.md](../JOB_CONFIG.md) documents the top-level `astrometry` block.
 
 ### `GOSTData` — Gaia scanning law
 

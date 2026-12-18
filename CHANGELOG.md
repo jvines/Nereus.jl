@@ -3,6 +3,201 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## 0.9.20
+
+- **`ylim_instruments` frames every instrument it names.** An instrument whose median error is over 10x the best one's did not set the RV y-limits even when `ylim_instruments` named it, so a FEROS + PUCHEROS fold could not frame its PUCHEROS points or residuals. Named instruments now set the limits however imprecise; the 10x cut applies only to the default choice (every instrument but Gaia RVS).
+
+- **RV error bars you can see.** Every RV panel (the fold and the RV panel of `rv_phasefold_astrom_sky`, the time series, SB2, RM and activity panels) drew 1.75 px bars under 13 px markers, and the fold and activity-correlation plots faded both by data count (0.4/0.6/0.9), so readers saw RVs without error bars. Bars are now in the point's own colour, opaque, 2.5 px plain bars (no caps), under 10 px markers with a 0.7 px black stroke. Nothing is translucent unless you ask: `point_alpha` (a plot keyword or `output.plot_kwargs`) sets the opacity of points and bars, and `gaia_rv_alpha` still fades Gaia RVS epochs.
+
+- **Every plot colour from `cool`.** The theme's matplotlib tab colours (photometry points, binned photometry, posterior scatter, Keplerian component), the orchid credible bands, lime binned RVs, rosy-brown GP component, the detrending cyan/pink and the red periastron and gold host-star markers are now pastel samples of `cool` (strength 0.45, `COOL_PASTEL_STRENGTH`); models, outlines and zero lines stay black. Photometry takes the map itself so it reads on white: unbinned cadences `cool(0.3)` (2.3:1 against the page; every pastel of the cyan half is under 1.3:1), binned points and their error bars opaque magenta `cool(1.0)`. `inst_palette = :classical` remains the opt-in exception. A test rejects any other colorant, named colour or colormap in the plotting sources.
+
+- **Posterior science plots in the cool palette, both draw groups named.** `posteriors/raw`, `posteriors/parameters` and `posteriors/histograms` drew in matplotlib tab colours. Draws are now pastel samples of `cool` (cyan outside the credible region, magenta inside it) and the median and max-lp lines black, solid and dashed. The raw plot's legend names both groups: a planet's region is its joint 85% HPD ("85% HPD (joint)"), so along one parameter its draws overlap the ones outside it; shared and noise parameters use a central marginal region ("85% central region").
+
+- **Parameter axes name the parameter and its unit.** The default posterior (log P against parameter) and trace plots labelled the axis with the symbol alone; they now carry the unit as the science plots do (`K_1 (m s^-1)`, `i_1 (deg)`), angles stay in degrees, and the log P axis of the posterior figures says "log P" instead of "Posterior".
+
+- **Transit time series show the transits.** `plot_pm_timeseries` frames every in-transit cadence and the model's full dip (a ~1% TESS transit was cut at 0.990 by the 2-98% flux quantiles), draws the posterior-median model as a line on a fine grid over the covered stretches (it was 3-px dots at the cadences, a few specks per transit in a 27-d sector), and marks each mid-transit with the planet's letter. `instrument_labels` (also `output.plot_kwargs.instrument_labels`) sets the panel text of the time series and phase folds per instrument key.
+
+- **The RM anomaly and the Doppler shadow of a partly occulting planet.** Both used a point planet: the occulted flux at the planet's centre, zero once the centre left the disc. Through ingress and egress the model was therefore cut while the planet still covered the star (for NGTS-33 b, 1.05 < |t − Tc| < 1.32 h, a fifth of the transit). The occulted flux is now the overlap of the planet's disc with the limb-darkened star, and its velocity that of the overlap's intensity-weighted centroid (`occulted_moments`), in `rm_anomaly`, the joint fit, the disc RM model, `shadow_map` and `shadow_track(...; rr, u1, u2)`. Checked against a direct integration over the disc.
+
+- **Doppler-shadow fits run in a per-fit scratch.** `tomogram_bayes` and `joint_obliquity_fit` evaluate the shadow log-posterior without allocating, so several fits on threads in one process no longer contend for the garbage collector. Burn-in also moves a walker stranded in a distant low basin onto the bulk; the stretch move cannot bring it back, and it showed as a spurious second λ mode.
+
+- **IAD jitter labels without the catalogue id.** `sigma_iad_GaiaDR4_<source_id>` is labelled σ_IAD, Gaia DR4 in plots: the 19-digit id made the noise corner's label run into its neighbour.
+
+- **Jitter prior documented as it is.** The default RV jitter is half-Cauchy (scale the median formal error, upper bound 2e4 m/s); the obliquity docs said log-uniform.
+
+- **The RV phase fold is drawn in one draw's frame.** Phase is the period and conjunction of one posterior draw: the sky orbit's draw when the planet has one, otherwise the draw whose model best matches the posterior median at the data. The band is every draw evaluated at those epochs, in that draw's offset frame (the instrument carrying most of the RV weight), so it shows the orbit's uncertainty where the data constrain it. Weakly constrained offsets, loose periods and the ω of near-circular orbits no longer widen it. The line is the band's pointwise median; the residuals are the data minus the draws' median model, and each point is the line at its epoch plus its residual, so it sits off the line by exactly that residual. The fold is framed on the data: where they cover only part of the orbit, the open posterior off the data does not set the scale. Line and band are smoothed over a short phase window (at most ±0.003 of the cycle, triangle-weighted, narrower for a sharper periastron): near an unobserved periastron the quantiles follow a few dozen distinct high-e solutions (walkers there move least), and drawn raw the edges showed hairs and the line a wiggle. Where the posterior is narrow, the line draw's own periastron keeps its sharpness, and one draw is drawn exactly. Transit folds draw each point as the line at its phase plus its O − C.
+
+- **Plotted angles stay within one turn.** Angle plots now shift every draw by the same whole turn so their circular mean lies between 0 and 360 degrees, preserving contiguous modes across zero. Corner plots, posterior histograms, traces and science tables use the same convention. An angle axis is numbered modulo 360 on ticks that divide one turn, so a mode across zero reads 240, 300, 0, 60 rather than running past 360; values printed on those figures (median, mean, max) are given the same way.
+
+- **Correlated priors.** `model.external_priors` takes `{"quantity": "joint_normal", "names": [...], "mean": [...], "cov": [[...], ...]}` (Julia: `ExternalPrior(JointNormalPrior(names, mean, cov))`): a multivariate Gaussian over sampled parameters, such as a previous posterior's over P, K, √e sin ω, √e cos ω and φ_c, so that correlations such as φ_c–√e cos ω carry over. It replaces those parameters' own priors, with their bounds as the support, and the evidence stays that of a normalised prior. Full-circle angles enter through their residual wrapped into (−π, π].
+
+- **An M_pri prior in an RV-only model is used.** Under `mass = a_driven` or `M_sec_driven` the RV likelihood reads the stellar mass (P from a, or K from M_sec). An `M_pri` prior there was dropped and M★ held at `star.M_s`; it is now sampled under the prior. Under `K_driven`, where the likelihood does not read M★, the prior is dropped with a warning instead of a note.
+
+- **`data.t_ref` in a job config.** The epoch the Mo and Tp anchors and the RV trend are measured from defaulted to the median data time and could not be set, so a phase prior carried from one data set to another had to be re-anchored by hand. φ_c already has its own, `parametrization.t_ref_c`.
+
+- **Faster intermediate-astrometry fits with several companions.** The Gaia DR4 / Hipparcos likelihood solves Kepler once per field-of-view transit and refines each CCD from that solution; this now covers up to four astrometric companions instead of one. With more than one, every CCD had taken a full solve per companion. A sampler's per-thread workspace also holds the along-scan residual vector, which had been allocated on every evaluation. On a two-companion DR4 + RV fit (584 CCDs, 88 RVs) a `pt_emcee` step takes 40% less time; results agree with the full solve to 1e-9 mas.
+
+- **A stop signal can no longer hang or kill a checkpointing sampler.** The SIGTERM / SIGINT handler was Julia code, which must pass a garbage-collector safepoint: a signal landing while the collector stopped the world left the process deadlocked, or dead by SIGSEGV with no output and no checkpoint. The handler is now libc's `sigignore`, which only marks the signal as received; the sampler reads that mark at its next step boundary and stops as before.
+
+- **Ctrl-C can no longer hang a later fit.** `pt_emcee` and `transdim_pt_emcee` hold an interrupt until the step in flight ends, so it is never thrown inside output or a lock. Thrown there, it could leave a file lock held after the graceful stop, and the next threaded region could then hang. As before, the step it lands in is dropped.
+
+- **Sky orbits fit the plotted points.** The drawn orbit comes from the dominant period/inclination/Ω mode of the panel's draws, and the plotted astrometric points, O−C and errors are corrected with that orbit's own parallax, offsets and other nuisance terms instead of posterior medians.
+
+- **Credible-band curves use their own draw medians.** RV, transit, astrometry, proper-motion and activity plots share posterior draws for curves, corrections and residuals; sky orbits use the medoid draw, the Keplerian orbit closest in RMS sky distance to the pointwise-median track of the panel's draws. Folds select a coherent period mode before thinning and keep one periastron registration across the grid.
+
+- **Plot colours carry information.** Use single pastel cool colours for
+  detection-limit samples, occupancy bars, time-axis astrometric residuals and
+  beta-ladder points. Label the remaining density, noise-state, ladder-rung and
+  time colour scales, and match sample and time-coloured instrument legends to
+  their plotted markers. K and mass detection limits share bin-edge steps and
+  shade the excluded region above the limit, labelled with its credible level.
+  Sparse bins use dashed steps and a legend key giving the posterior-draw
+  threshold (50 by default). Detection-limit period axes use plain powers of
+  ten; their y axes, detectability and ladder axes retain readable in-range
+  ticks, with denser spacing for narrow ranges. Detection-limit, RV and
+  astrometric legends sit inside the axes in the least occupied corner, with
+  all entries together instead of a separate header or footer.
+
+- **Phase-fold bands resolve every posterior periastron.** RV draws are sampled
+  adaptively in true anomaly and registered to the reference periastron without
+  changing their periods. A bounded shared grid resolves narrow cores and broad
+  wings, including the phase seam and repeated passages. Bands show empirical
+  posterior quantiles without expansion to contain the max-lp line.
+  This avoids aliased band edges, the conjunction-alignment wall and
+  the apastron-longitude smear. Transit/PM folds share the registration, as does
+  the combined RV/astrometry figure. Default RV bands use 20000 distinct draws
+  and chunked quantiles to bound memory. Time-series bands remain predictions
+  at physical epochs, as do wholly low-e fold pools where periastron is undefined.
+- **Bounded posterior noise-switch work for narrow transit phases.** Frozen
+  member-pair marginals, Gaussian normalizers and draw weights are prepared once.
+  Wrapped densities skip image sums only when floating-point bounds prove the
+  original density bits, avoiding the large Cartesian sums in CoRoT-7 menus.
+
+- **Discrete fit-health verdicts respect decisive model preference.** Noise-menu
+  and planet-count checks report `mixing`, `decisive`, `stuck` or `unverified`
+  from initial states, switches across the ladder and swap arrivals. Zero cold
+  acceptance alone no longer fails. `cross_seed_agreement` and its Julia script
+  compare independently started runs with occupancy errors and can verify an
+  otherwise unverified run; occupancy stationarity still gates convergence.
+
+- **Posterior noise switches for explicit and joint planet/noise menus.**
+  `transdim.noise_state_posterior` and `noise_state_posterior_weight` mirror the
+  noise-menu settings. Fixed chains may cover fewer planet slots than the menu;
+  each switch uses exact mixture marginals on the active slots covered by both
+  members, leaving all other planets untouched in both directions.
+
+- **Posterior-informed joint noise-state switches and explicit starts.** Fixed-fit
+  mixtures jointly redraw noise, shared nuisance and planet parameters with exact
+  paired densities. `noise_menu.state_posterior` configures the fixed-weight
+  kernel; `noise_menu.init_state` / `transdim.noise_init_state` set every initial
+  walker state. Discrete occupancy and cold-transition gates prevent stuck noise
+  menus or planet counts from passing fit health or convergence stopping.
+
+- **Joint nuisance proposals for posterior-informed planet births/deaths.**
+  Fit the newborn slot and declared jitters (optionally offsets/trend) jointly
+  from the higher-k posterior, and draw the paired death block from a separate
+  lower-k posterior. Exact forward/reverse densities, transform Jacobians and
+  block-specific strategy mixtures preserve balance; existing configurations
+  retain their random streams. Configure through Julia `nuisance` /
+  `death_posterior` or the corresponding `transdim.birth_posterior` fields.
+
+- **Bounded trans-dimensional move logging and recoverable outputs.** Default
+  `move_log="cold"` records beta=1 attempts; `"all"` opts into all temperatures
+  and `"none"` disables logging. Stream move rows to CSV instead of retaining
+  or checkpointing their history; resume discards rows beyond the checkpoint.
+  Write `chains.nc` atomically before side outputs, and re-finish a final
+  checkpoint without resampling after an output failure.
+
+- **Thread-safe informed trans-dimensional births.** Synchronize proposal-cache
+  lookup and refresh, including posterior-birth mixture scoring, and initialize
+  shared window caches under their lock. Resume restores walker-owned caches;
+  seeded chains and move logs remain bitwise identical across thread counts.
+
+- **Fixed reference contexts for informed trans-dimensional births (opt-in).**
+  `informed_context=:reference` builds residual peaks once from a separate
+  base fixed-k MAP fit before sampling; explicit period lists and fixed-k MAP
+  summaries are also supported through Julia and `transdim.informed_context`.
+  The exact mixture density stays fixed for burn-in and production, including
+  empty contexts, and checkpoints resume without refitting. Jobs write the
+  actual peaks and kernel centres to `informed_context.json`. The default
+  per-walker burn-in context and random stream are unchanged.
+
+- **Fixed-k posterior pseudo-priors for trans-dimensional births.** Add
+  `PosteriorInformedBirth`, a frozen BIC-selected Gaussian mixture in internal
+  unconstrained coordinates with broadened tails, analytic Jacobians and
+  wrapped-angle densities. Job configuration accepts fixed-k draw files and
+  parameter mappings; birth/death Hastings ratios score the full configured
+  mixture and retain RV-offset compensation. Existing strategy defaults keep
+  their RNG sequence. All `transdim_pt_emcee` runs record move acceptance
+  probabilities, including rejected attempts, with CSV job output and a BSM
+  adjacent-model ln Bayes factor helper with temporal-batch uncertainty.
+
+- **Hierarchical-triple stability prior.** Add `model.stability =
+  "mardling_aarseth"` (alias `"ma01"`) for per-draw true-mass, mutually inclined
+  multi-companion fits in every mass parametrization, including active trans-dimensional
+  slots. Apply the Mardling–Aarseth threshold and a non-crossing condition
+  with cumulative Jacobi masses; report per-pair stability margins in derived
+  tables, summaries and fit health. Warn once when missing nodes require
+  the coplanar fallback, and reject non-finite walker initialization.
+  Dark and luminous companions use the same sampled-mass criterion.
+  Existing stability defaults and AMD/Gladman calculations are unchanged.
+- **Bounded parallel-tempering history memory.** Fixed and trans-dimensional
+  `pt_emcee`, `pt_whitening` and `pt_hmc` stream exact evidence blocks and ladder
+  diagnostics to disk with bounded buffers. Checkpoints retain history file
+  references and serialize cold draws without full-chain temporary copies.
+  Keep the companion files with the checkpoint. Legacy checkpoints are accepted;
+  cold draws, thinning and evidence estimators are unchanged. The optional
+  trans-dimensional birth debug log also streams to disk; HMC's adaptation
+  pilot no longer retains unused parameter draws.
+- **Saved-run bridge replay.** Restore circular angle charts before transforming
+  saved draws, and refuse CLI recomputation when the reconstructed posterior
+  disagrees with stored `lp` (for example after prior-default changes). Component
+  ESS failures now explain insufficient per-walker observations or degenerate
+  conditional diagnostics and recommend how to obtain a reportable estimate.
+
+- **Validate sampler initialization before sampling.** Positional init vectors
+  and matrices must match the loaded model's free parameter count; errors list
+  both counts and the ordered names. Named init objects validate keys and prior
+  support, fill and log omitted parameters, and avoid shifts when data channels
+  or frozen parameters change. Runner, API and direct Julia sampler paths share
+  the checks; valid positional initializations retain identical results.
+- **Opt-in Hipparcos frame offset and reduction selection.** Add normalized
+  Gaussian PM-offset marginalization with per-star or global spin/VSH inputs,
+  zero-mean 0.25 mas/yr default prior when enabled, and unchanged default-off
+  chains. Support cached/local ESA 1997 IAD and a documented fractional
+  60% 1997 / 40% 2007 composite. No HGCA/EDR3 calibration is hard-coded.
+- **Tempered evidence with positive beta_min.** SS, SS+, TI, TI+ and hybrid
+  include the missing thermodynamic head using hottest-rung cumulants, with
+  batch-means uncertainty and an explicit monotonicity fallback. Summaries
+  report ordinary SS beside bridge, the head separately and SS minus bridge
+  in Δln Z and combined-error sigma. Sampling and ladders are unchanged.
+
+
+- **Posterior histograms.** Show the central 0.5–99.5% quantile range and clipped
+  count, use Freedman–Diaconis bins (capped at 200 by default) to resolve narrow
+  peaks, and use log bins for positive ranges spanning more than two decades.
+  Overlay a full-sample KDE scaled by total/retained draw count to match the
+  bars (Gaussian kernel of half the bin width), using positive linear binning and direct Gaussian convolution to avoid
+  distant-tail FFT artefacts, without boundary correction at the clip edges.
+  Report angles in degrees using the shared science-table units.
+- **Trans-dimensional occupancy must be stationary before convergence.** Fit
+  health and `convergence_stop` now check split/between-walker R-hat on every
+  visited planet-count and noise-state indicator, including frozen walkers and
+  rare counts. Adjacent log-occupancy ratios (and hence reweighted ln B) must
+  agree between chronological halves within three combined batch-means standard
+  errors, preserving the walker-fastest recording order and ensemble
+  correlations. Summary diagnostics give the R-hats, halves, errors and
+  actionable failures; unvisited counts remain explicitly unestimated. Old
+  trans-dimensional checkpoint passes are discarded. Fixed-dimension defaults
+  are unchanged.
+- **Trans-dimensional posterior diagnostics.** Add checks of stored posterior
+  densities against fresh joint RV and photometric likelihoods, including
+  multiple RV offsets, nightly noise, frozen informed births, high-eccentricity
+  states and temperature swaps. Extend the independent fixed-planet-count
+  evidence comparison to joint photometry and eight instruments with nightly
+  offsets at inclusion odds 1, exp(-16) and exp(-20). Document the walker order
+  in flattened trans-dimensional chains when inspecting state lifetimes.
+
 ## 0.9.19
 
 - **Convergence stopping agrees with fit health.** `pt_emcee` and

@@ -97,11 +97,11 @@ end
         at = _GS_BURNIN + 40
         r = _gs_with_hook(() -> _gs_run(target), _gs_interrupt(at))
         @test r.stop.stopped == "interrupted"
-        # The signal is delivered asynchronously, and pt_emcee holds it until the
-        # threaded region in flight returns (`_sigint_deferred`): on a loaded
-        # machine it lands some steps after the hook sends it (up to 6 in 30
-        # loaded runs, 8 once in the suite). What must hold whatever the step is
-        # that the step in flight is dropped (the draw counts below).
+        # The signal is delivered asynchronously, and the sampler holds it until
+        # the step in flight ends (`_sigint_hold`): on a loaded machine it can
+        # still reach the process a few steps after the hook sends it. What must
+        # hold whatever the step is that the step in flight is dropped (the draw
+        # counts below).
         @test at - 1 <= r.stop.step <= at + 20
         @test r.stop.n_draws == 20 * (r.stop.step - _GS_BURNIN)
         _gs_consistent(r, 20)
@@ -127,6 +127,27 @@ end
         @test m !== nothing
         @test parse(Int, m[1]) == r.stop.step && parse(Int, m[2]) == _GS_STEPS
         @test parse(Int, m[3]) == r.stop.n_draws
+    end
+
+    # An interrupt arriving mid-step is held to the end of the step: here it
+    # reaches the process while the hook holds a lock across a yield. Thrown
+    # there, it left the lock held for good, and a finalizer closing an
+    # IOStream so held on another thread later hung the next threaded region.
+    @testset "an interrupt waits for the end of the step" begin
+        for run in (() -> _gs_run(target), () -> _gs_td_run())
+            l = ReentrantLock(); done = Ref(false)
+            hook = (step, sc) -> step == 90 && begin
+                ccall(:kill, Cint, (Cint, Cint), ccall(:getpid, Cint, ()), Base.SIGINT)
+                lock(l) do
+                    sleep(0.3)
+                end
+                done[] = true
+            end
+            r = _gs_with_hook(run, hook)
+            @test done[]
+            @test !islocked(l)
+            @test r.stop.stopped == "interrupted" && r.stop.step >= 89
+        end
     end
 
     @testset "max_seconds" begin

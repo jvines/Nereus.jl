@@ -55,7 +55,7 @@ fallback bounds are used.
   instruments get none). Each trend is measured in the time of its own offset
   group: centred on the group's mean time and scaled to its half span.
 - `noise_models::Vector{NoiseModel}` — noise models to include
-- `stability::Symbol` — `:none`, `:amd`, `:gladman`; hard prior on orbital stability
+- `stability::Symbol` — `:none`, `:amd`, `:gladman`, `:mardling_aarseth`; hard stability prior
 - `M_s::Float64` — stellar mass (M_sun); needed for stability and derived quantities
 - `R_s::Float64` — stellar radius (R_sun); needed for transit a/R* computation
 - `gaia_plx` — `(plx, plx_err)` in mas (e.g. from `fetch_gaia_parallax`); centres the default `plx` prior of an astrometric fit ahead of the HGCA/G23H catalogue values. A `priors["plx"]` overrides it
@@ -133,12 +133,23 @@ function Params(;
         "trend_order must be 0, 1, or 2; got $trend_order"))
     phot_trend_order, phot_trend_orders =
         _phot_trend_orders(phot_trend_order, instruments.pm_names)
-    stability in (:none, :amd, :gladman) || throw(ArgumentError(
-        "stability must be :none, :amd, or :gladman; got :$stability"))
-    if stability !== :none && isnan(M_s) && max_kplanet >= 2
+    stability in (:none, :amd, :gladman, :mardling_aarseth) || throw(ArgumentError(
+        "stability must be :none, :amd, :gladman, or :mardling_aarseth; got :$stability"))
+    # Astrometric layouts always carry M_pri, sampled from its default prior
+    # when neither a stellar point estimate nor an explicit prior was supplied.
+    ma_primary = stability === :mardling_aarseth && any(has_as, planet_modes)
+    ma_multi = stability === :mardling_aarseth &&
+               count(m -> (has_rv(m) || has_as(m)) && !has_sb(m), planet_modes) >= 2
+    if stability !== :none && isnan(M_s) && max_kplanet >= 2 && !ma_primary &&
+       (stability !== :mardling_aarseth || ma_multi)
         throw(ArgumentError(
             "M_s (stellar mass) is required when stability != :none " *
             "and max_kplanet ≥ 2"))
+    end
+    if ma_multi && !ma_primary &&
+       !(isfinite(M_s) && M_s > 0)
+        throw(ArgumentError("mardling_aarseth requires a positive finite M_s " *
+                            "when there is no sampled M_pri slot"))
     end
     for ep in external_priors
         ep.quantity in _VALID_EXTERNAL_QUANTITIES || throw(ArgumentError(
@@ -173,6 +184,9 @@ function Params(;
         "ttv_backend must be :ttvfaster or :nbody; got :$ttv_backend"))
 
     modes_vec = Vector{PlanetDataSources}(planet_modes)
+    if ma_multi && any(m -> has_rv(m) && !has_sb(m) && !has_as(m), modes_vec)
+        @warn "mardling_aarseth: missing astrometric nodes; mutual inclination is set to 0 degrees for pairs without both Ω values (coplanar fallback)."
+    end
     data === nothing || require_as_only_data(modes_vec, data)
     # N-body TTVs come from the planets' masses, and a planet's mass comes from
     # its RV semi-amplitude: a :TTV_NB planet without :RV (PM_TTV_NB) has mass
@@ -249,9 +263,13 @@ function Params(;
     # max_kplanet and planet_modes alone still carries their priors; they act
     # on nothing here (M_pri only scales a reflex), so they are dropped, not
     # refused.
+    #
+    # An RV-only model whose likelihood reads M★ (`reads_primary_mass`: mass =
+    # :a_driven or :M_sec_driven) samples a given M_pri prior instead
+    # (`needs_mpri_slot`); before, it was dropped and M★ held at M_s.
     no_slot = String[]
     if !any(has_as(m) for m in modes_vec)
-        push!(no_slot, "M_pri")
+        reads_primary_mass(config) || push!(no_slot, "M_pri")
         needs_plx_slot(config, data) || push!(no_slot, "plx")
     end
 
@@ -259,8 +277,17 @@ function Params(;
     if priors !== nothing
         for (k, v) in priors
             if k in no_slot
-                @info "No astrometric planet: the `$k` prior is ignored (nothing in " *
-                      "this model reads it)"
+                if k == "M_pri" && max_kplanet > 0
+                    @warn "The `M_pri` prior is not used: with mass = " *
+                          ":$(parametrization.mass) and no astrometric planet, the " *
+                          "likelihood does not read the stellar mass. Derived masses " *
+                          "and semi-major axes use M_s (star.M_s ± star.sigma_M_s in " *
+                          "a job config). Use mass = :a_driven or :M_sec_driven to " *
+                          "sample M_pri under this prior."
+                else
+                    @info "No astrometric planet: the `$k` prior is ignored (nothing in " *
+                          "this model reads it)"
+                end
                 continue
             end
             # Under γ-marginalization the offset is integrated out, not sampled,
@@ -292,7 +319,37 @@ function Params(;
                           ttv_n_transits, ttv_backend, obliquity, tt_jit, ttv_ep,
                           phot_trend_orders, comp_light, dr4_transit_jitter)
     layout = _build_layout(config; data=data)
-    return Params(config, layout)
+    params = Params(config, layout)
+    _check_joint_priors!(params)
+    return params
+end
+
+# Every `JointNormalPrior` names distinct sampled (unfrozen) parameters of this
+# model, and none is named by two of them: a second Gaussian would replace the
+# same marginal twice. Marks the full-circle angles among its names, whose
+# residuals it wraps.
+function _check_joint_priors!(params::Params)
+    L = params.layout
+    seen = Set{String}()
+    circ = nothing
+    for ep in params.config.external_priors
+        ep.quantity === :joint_normal || continue
+        jp = ep.prior::JointNormalPrior
+        for (i, nm) in enumerate(jp.names)
+            haskey(L.name_to_idx, nm) || throw(ArgumentError(
+                "joint_normal prior: `$nm` is not a parameter of this model " *
+                "(sampled: $(join(L.unfrozen_names, ", ")))"))
+            L.name_to_idx[nm] in L.unfrozen_idx || throw(ArgumentError(
+                "joint_normal prior: `$nm` is fixed in this model, so a prior on it " *
+                "acts on nothing; drop it from `names`"))
+            nm in seen && throw(ArgumentError(
+                "joint_normal prior: `$nm` is in two joint priors"))
+            push!(seen, nm)
+            circ === nothing && (circ = circular_names(params))
+            jp.wrap[i] = nm in circ
+        end
+    end
+    return params
 end
 
 # GOST and hip_scans supply scan geometry, not measured absolute astrometry.

@@ -53,13 +53,14 @@ function sample_ess(
     data::Data;
     n_samples::Int = 5000,
     n_burnin::Int = 1000,
-    init::Union{Nothing, Vector{Float64}} = nothing,
+    init = nothing,
     seed::Int = 1,
     n_chains::Int = 1,
     checkpoint::Union{Nothing,AbstractString,Symbol} = nothing,
     checkpoint_interval::Real = 900.0,
     resume::Bool = false,
 )
+    init = _prepare_init(init, target; seed, defaults = :midpoint)
     n_samples >= 1 || throw(ArgumentError(
         "ess: n_samples = $n_samples leaves nothing to record (n_burnin = $n_burnin); " *
         "n_samples counts the draws after the burn-in, so raise it to at least 1"))
@@ -95,6 +96,7 @@ end
                      init::Union{Nothing, Vector{Float64}}, seed::Int, n_chains::Int,
                      checkpoint::Union{Nothing,AbstractString,Symbol},
                      checkpoint_interval::Real, resume::Bool)
+    init = _prepare_init(init, target; seed, defaults = :midpoint)
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)
     resume && ck_path === nothing && throw(ArgumentError(
         "resume = true needs `checkpoint`, the state file to continue from"))

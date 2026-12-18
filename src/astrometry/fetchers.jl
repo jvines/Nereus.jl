@@ -232,13 +232,25 @@ end
 
 """
     fetch_hip_iad(hip_id::Integer;
+                   reduction = "2007",
+                   iad_1997_path = nothing,
                    cache_dir = nereus_cache_dir("IAD"),
                    force_redownload = false,
                    verbose = true) -> IADData
 
-Fetch the van Leeuwen 2007 Hipparcos IAD for a specific HIP source and
+Fetch Hipparcos IAD for a specific HIP source (`reduction="2007"`,
+`"1997"` or `"composite"`) and
 return the parsed `IADData` ready to drop into
 `Data(; iad = ...)`.
+
+The 1997 option fetches ESA's per-star HTML record and caches it under
+`ESA1997/H<hip>.html`; correlated FAST/NDAC pairs are merged. Only 5/X
+solutions are supported. `iad_1997_path` reads a local ESA record instead.
+The service omits the DMSA terms needed to
+restore other solution types. Composite uses `L_1997^0.6 L_2007^0.4` with
+shared proper motion and separate position origins. This fractional
+likelihood approximates HGCA's catalogue average; it does not implement
+HGCA's arithmetic parameter/covariance mixture (Brandt 2021 §IV.3, §V).
 
 The first call downloads the full 350 MB ResRec_JavaTool_2014 bundle
 (a GitHub copy of ESA's file first, ESA second, SHA-256 checked) to
@@ -268,12 +280,43 @@ can safely `rm -rf cache_dir/ResRec_JavaTool_2014/` and re-fetch on
 demand.
 """
 function fetch_hip_iad(hip_id::Integer;
+                       reduction = "2007",
+                       iad_1997_path::Union{Nothing,AbstractString} = nothing,
                        cache_dir::AbstractString = nereus_cache_dir("IAD"),
                        force_redownload::Bool = false,
                        verbose::Bool = true)
     hip_id_int = Int(hip_id)
     1 <= hip_id_int <= 120_416 || throw(ArgumentError(
         "hip_id out of valid Hipparcos range [1, 120_416]: $hip_id_int"))
+    reduction = String(reduction)
+    reduction in ("2007", "1997", "composite") || throw(ArgumentError(
+        "hip_reduction must be 2007, 1997 or composite"))
+    if reduction == "1997"
+        iad_1997_path === nothing || return _parse_esa1997_iad(iad_1997_path; hip_id=hip_id_int)
+        path = joinpath(cache_dir, "ESA1997", "H$(hip_id_int).html")
+        if !isfile(path) || force_redownload
+            mkpath(dirname(path))
+            url = "https://hipparcos-tools.cosmos.esa.int/cgi-bin/HIPcatalogueSearch.pl?hipiId=$hip_id_int"
+            # Validate before committing the cache: an HTML service error is
+            # not a successful IAD download.
+            tmp = path * ".part"
+            try
+                _download_resumable(url, tmp; verbose)
+                _parse_esa1997_iad(tmp; hip_id=hip_id_int)
+                mv(tmp, path; force=true)
+            finally
+                isfile(tmp) && rm(tmp)
+            end
+        end
+        return _parse_esa1997_iad(path; hip_id=hip_id_int)
+    elseif reduction == "composite"
+        d2 = fetch_hip_iad(hip_id; reduction="2007", cache_dir, force_redownload, verbose)
+        d1 = fetch_hip_iad(hip_id; reduction="1997", iad_1997_path, cache_dir, force_redownload, verbose)
+        # Requested IAD approximation: 60% original / 40% re-reduction.
+        # Whole conditional likelihood powers precede shared marginalization.
+        return merge_iad(_with_fields(d2, :likelihood_weight => [0.4]),
+                         _with_fields(d1, :likelihood_weight => [0.6]))
+    end
 
     # File path inside the extracted bundle: HXXX/HXXXYYY.d where
     # XXX = first three digits of the zero-padded 6-digit HIP ID.
@@ -299,7 +342,8 @@ function fetch_hip_iad(hip_id::Integer;
             "check that hip_id=$hip_id_int is in the catalogue."))
     end
 
-    return _parse_van_leeuwen_iad(target_path)
+    return _with_fields(_parse_van_leeuwen_iad(target_path),
+                        :hip_id => [hip_id_int], :hip_reduction => [:vanleeuwen2007])
 end
 
 

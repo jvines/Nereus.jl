@@ -62,12 +62,24 @@ end
         @test state(chain) != state(merge(chain, change))
     end
 
+    mktempdir() do dir
+        a, b = joinpath(dir, "a"), joinpath(dir, "b")
+        write(a, zeros(UInt8, 16)); write(b, zeros(UInt8, 24))
+        descriptor(p) = (; storage = :ptmem_matrix_v1, path = p, nrows = 2, ncols = 1)
+        @test _signal_without_timing(descriptor(a)) == _signal_without_timing(descriptor(b))
+        write(b, ones(UInt8, 24))
+        @test _signal_without_timing(descriptor(a)) != _signal_without_timing(descriptor(b))
+    end
+
 end
 
 @testset "signal checkpoints" begin
     if Sys.isunix()
         engines = ("pt_emcee", "transdim_pt_emcee", "pt_whitening", "ensemble",
                    "ess", "nuts", "pt_hmc", "moms", "rjmcmc", "pt")
+        selected = split(get(ENV, "NEREUS_SIGNAL_ENGINES", join(engines, ',')), ',')
+        @assert all(in(engines), selected) "unknown NEREUS_SIGNAL_ENGINES entry"
+        engines = filter(in(selected), engines)
         for engine in engines
             @testset "$engine" begin
                 mktempdir() do dir
@@ -130,7 +142,7 @@ end
                             end
                             if process_exited(p)
                                 wait(p)
-                                @test p.exitcode == 128 + sig
+                                @test (p.exitcode, p.termsignal) == (128 + sig, 0)
                                 @test occursin(r"STOPPED_BY_SIGNAL checkpoint written at step \d+", read(log, String))
                                 if skew
                                     @test count("checkpoint written at step 60", read(log, String)) == 2
@@ -234,8 +246,13 @@ end
         scope = Nereus._checkpoint_signal_begin("unused.jls")
         try
             @test !Nereus._checkpoint_signal_pending()
-            Nereus._checkpoint_signal_handler(Cint(0))
-            @test (@allocated Nereus._checkpoint_signal_handler(Cint(0))) == 0
+            # A process-directed SIGINT reaches the libc handler, never Julia.
+            @test ccall(:kill, Cint, (Cint, Cint), getpid(), Base.SIGINT) == 0
+            t0 = time()
+            while !Nereus._checkpoint_signal_pending() && time() - t0 < 10
+                sleep(0.01)
+            end
+            @test Nereus._CHECKPOINT_SIGNAL[] == Base.SIGINT
         finally
             Nereus._checkpoint_signal_end(scope)
         end
@@ -243,5 +260,48 @@ end
         @test mask() == previous_mask
         @test current_task().sticky == sticky
         @test !Nereus._checkpoint_signal_pending()
+    end
+end
+
+# Signals that land while the GC stops the world must not run Julia code in
+# signal context: a Julia handler deadlocked or died by SIGSEGV here.
+@testset "signal storm during allocation-heavy sampling" begin
+    mktempdir() do dir
+        done = joinpath(dir, "done")
+        script = joinpath(dir, "storm.jl")
+        write(script, """
+            using Nereus
+            scope = Nereus._checkpoint_signal_begin("unused.jls")
+            write($(repr(joinpath(dir, "ready"))), "1")
+            t0 = time()
+            work() = (s = 0.0; while time() - t0 < 6
+                v = [rand(100) for _ in 1:200]; s += sum(sum, v); end; s)
+            ts = [Threads.@spawn work() for _ in 1:Threads.nthreads()]
+            work(); foreach(wait, ts)
+            println("PENDING ", Nereus._checkpoint_signal_pending(), " ", Nereus._CHECKPOINT_SIGNAL[])
+            write($(repr(done)), "1")
+            sleep(0.5)
+            Nereus._checkpoint_signal_end(scope)
+            """)
+        p, log = _signal_child(script, dir)
+        try
+            @test _signal_wait(p, () -> isfile(joinpath(dir, "ready")))
+            n = 0
+            t0 = time()
+            while !isfile(done) && !process_exited(p) && time() - t0 < 120
+                kill(p, Base.SIGINT)
+                n += 1
+                sleep(0.0005)
+            end
+            @test n > 100
+            @test timedwait(() -> process_exited(p), 30; pollint = 0.01) == :ok
+            if process_exited(p)
+                wait(p)
+                @test (p.exitcode, p.termsignal) == (0, 0)
+                @test occursin("PENDING true $(Int(Base.SIGINT))", read(log, String))
+            end
+        finally
+            process_exited(p) || kill(p, Base.SIGKILL)
+        end
     end
 end

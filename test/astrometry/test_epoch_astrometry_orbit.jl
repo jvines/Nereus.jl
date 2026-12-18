@@ -225,7 +225,10 @@ end
                                             orbit_frame = 2.0)
         loose = plot_epoch_astrometry_orbit(chains, target.params, target.data;
                                             orbit_frame = 1e6)
-        @test maximum(spans(tight)) <= 2.0 * extent * (1 + 1e-6)
+        # Check the orbit-framing policy before the shared inset legend
+        # reserves its measured space in the final figure's y limits.
+        frame = Nereus._am_wide_frame(S,2.0)
+        @test max(frame[2]-frame[1],frame[4]-frame[3]) <= 2.0 * extent * (1 + 1e-6)
         @test maximum(spans(loose)) > 2.0 * extent          # what it used to do
         @test all(inside(tight, x, y) for (x, y) in zip(S.x_t, S.y_t))
         @test inside(tight, 0.0, 0.0)

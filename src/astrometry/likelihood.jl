@@ -750,46 +750,93 @@ end
     return (s * cd + c * sd, c * cd - s * sd)
 end
 
-# Grouped path: one Markley solve per epoch group instead of one per abscissa.
-# Only for a SINGLE companion — the overwhelmingly common astrometric fit —
-# because carrying a per-kernel head state for several would need a buffer, and
-# the multi-companion case falls through to the generic loop below.
+# Grouped path: one Markley solve per epoch group and companion instead of one
+# per abscissa and companion. The kernels go in as a TUPLE, so each companion's
+# head state (E0, sin E0, cos E0) is a tuple entry the compiler keeps in
+# registers -- no buffer, no allocation -- for any number of companions up to
+# `_IAD_GROUPED_MAX_K`. Beyond that the generic per-abscissa loop runs.
+#
+# A two-companion DR4 fit (HIP 107122: 584 CCDs in 68 transits) went through the
+# generic loop before this and spent 60% of its likelihood time in Markley:
+# 2 x 584 full solves per call where 2 x 68 now do.
+const _IAD_GROUPED_MAX_K = 4
+
 function _iad_residuals_kernels!(r::AbstractVector{T}, iad,
                                  kernels::AbstractVector{<:ReflexKernel},
                                  plx) where {T<:Real}
-    length(kernels) == 1 || return _iad_residuals_generic!(r, iad, kernels, plx)
-    k = kernels[1]
+    K = length(kernels)
+    K == 1 && return _iad_residuals_grouped!(r, iad, (kernels[1],), plx)
+    K == 2 && return _iad_residuals_grouped!(r, iad, (kernels[1], kernels[2]), plx)
+    K == 3 && return _iad_residuals_grouped!(r, iad,
+                                             (kernels[1], kernels[2], kernels[3]), plx)
+    K == 4 && return _iad_residuals_grouped!(r, iad,
+                                             (kernels[1], kernels[2], kernels[3],
+                                              kernels[4]), plx)
+    return _iad_residuals_generic!(r, iad, kernels, plx)
+end
+
+# Each companion's full solve at a group's head epoch.
+@inline _iad_group_heads(ks::Tuple, t_head) =
+    map(k -> _markley_sc(k.n_per_day * (t_head - k.tp), k.e), ks)
+
+# Each companion's (sin E, cos E) at a sibling epoch `t`, refined from its head
+# and re-solved in full where the refinement does not land (see
+# `_kepler_from_neighbour`). A function of its arguments only, so the closure
+# captures nothing the caller's loop reassigns.
+@inline function _iad_group_siblings(ks::Tuple, heads::Tuple, t, t_head)
+    return map(ks, heads) do k, hd
+        E0, s0, c0 = hd
+        # The step across the group, straight from the time difference, so it
+        # stays ~1e-6 rad instead of inheriting the anomaly's magnitude.
+        δ = k.n_per_day * (t - t_head)
+        _, sE, cE, ok = _kepler_from_neighbour(k.e, δ, E0, s0, c0)
+        ok && return (sE, cE)
+        _, sE2, cE2 = _markley_sc(k.n_per_day * (t - k.tp), k.e)
+        return (sE2, cE2)
+    end
+end
+
+# Along-scan reflex of one companion: the same expression, in the same order,
+# as `_reflex_offset` projected in `_iad_residuals_generic!`.
+@inline function _iad_kernel_along_scan(k::ReflexKernel, sc, s, c)
+    sE, cE = sc
+    X = cE - k.e
+    Y = k.sqrt1me2 * sE
+    return (k.sB * X + k.sG * Y) * s + (k.sA * X + k.sF * Y) * c
+end
+
+function _iad_residuals_grouped!(r::AbstractVector{T}, iad, ks::Tuple{Vararg{ReflexKernel}},
+                                 plx) where {T<:Real}
     ref_off, needs_ref = _iad_ref_offsets(iad)
     Δplx = plx - _iad_ref_common(iad)[3]
     head = 0
     t_head = zero(eltype(iad.t))
-    E0 = s0 = c0 = zero(typeof(k.e))
+    heads = _iad_group_heads(ks, t_head)
     @inbounds for j in eachindex(r)
         h = iad.grp_head[j]
-        local sE, cE
+        local scs
         if h != head
             head = h
             t_head = iad.t[j]
-            E0, s0, c0 = _markley_sc(k.n_per_day * (t_head - k.tp), k.e)
-            sE, cE = s0, c0
+            heads = _iad_group_heads(ks, t_head)
+            scs = map(hd -> (hd[2], hd[3]), heads)
         else
-            # The step across the group, straight from the time difference, so
-            # it stays ~1e-6 rad instead of inheriting the anomaly's magnitude.
-            δ = k.n_per_day * (iad.t[j] - t_head)
-            _, sE, cE, ok = _kepler_from_neighbour(k.e, δ, E0, s0, c0)
-            if !ok
-                _, sE, cE = _markley_sc(k.n_per_day * (iad.t[j] - k.tp), k.e)
-            end
+            scs = _iad_group_siblings(ks, heads, iad.t[j], t_head)
         end
-        X = cE - k.e
-        Y = k.sqrt1me2 * sE
-        Δη_mod = (k.sB * X + k.sG * Y) * iad.sinpsi[j] +
-                 (k.sA * X + k.sF * Y) * iad.cospsi[j] +
-                 Δplx * iad.parallax_factor[j]
+        s = iad.sinpsi[j]
+        c = iad.cospsi[j]
+        # Summed left to right and the parallax term last: for one companion
+        # this is the expression the single-companion path always evaluated,
+        # and for several the order `_iad_residuals_generic!` sums in.
+        Δη_mod = _iad_kernel_along_scan(ks[1], scs[1], s, c)
+        for ki in 2:length(ks)
+            Δη_mod += _iad_kernel_along_scan(ks[ki], scs[ki], s, c)
+        end
+        Δη_mod += Δplx * iad.parallax_factor[j]
         m = iad.inst[j]
         if needs_ref[m]
             r[j] = iad.abscissa[j] +
-                   _iad_ref_offset(ref_off[m], iad.sinpsi[j], iad.cospsi[j],
+                   _iad_ref_offset(ref_off[m], s, c,
                                    iad.parallax_factor[j], iad.pm_factor[j]) - Δη_mod
         else
             r[j] = iad.abscissa[j] - Δη_mod
@@ -1233,7 +1280,8 @@ marginalization bit for bit: same column order, same accumulation order,
 same Cholesky. `test/astrometry/test_iad_multi_instrument.jl` pins that
 with `===` on the returned `Float64`.
 """
-function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Real}
+function iad_log_likelihood(theta::Theta{T}, data; sink = nothing,
+                            scratch = nothing) where {T<:Real}
     iad = data.iad
     iad === nothing && return zero(T)
     n = n_iad(iad)
@@ -1254,7 +1302,21 @@ function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Rea
     # using BOTH Hipparcos abscissae and the Gaia 5-param solution as
     # constraints on a single shared `q = (α₀, δ₀, ϖ, μα*, μδ)`.
     if data.gaia_dr3 !== nothing && data.gost !== nothing
+        _iad_extended(data) && throw(ArgumentError(
+            "Hipparcos frame nuisance/composite with a Gaia DR3 catalogue constraint is unsupported; use DR4 rows alone"))
         return _iad_gaia_joint_log_likelihood(theta, data, iad; sink)
+    end
+
+    if _iad_extended(data)
+        fit = _iad_frame_fit(theta,data)
+        if sink !== nothing
+            sink["chi2"]=Float64(fit.chi2); sink["n"]=n
+            sink["n_marginalized"]=fit.n_flat
+            sink["n_effective"]=fit.neff
+            sink["frame_prior_chi2"]=Float64(fit.prior_chi2)
+            _iad_frame_diagnostics!(sink,theta,data,fit)
+        end
+        return fit.ll
     end
 
     M_pri  = astrom_M_pri(theta)
@@ -1264,8 +1326,12 @@ function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Rea
 
     active_ks, orbs, M_secs = _iad_active_orbits(theta, M_pri, plx, t_ref)
 
-    # Stage 1 — full abscissa minus orbit reflex.
-    r = Vector{T}(undef, n)
+    # Stage 1 — full abscissa minus orbit reflex. Into the caller's buffer
+    # when it hands one of this element type (a sampler's per-slot workspace),
+    # which `_iad_residuals!` overwrites in full; `sink` diagnostics keep `r`,
+    # so they always get their own.
+    r = (scratch isa Vector{T} && sink === nothing) ? resize!(scratch, n) :
+        Vector{T}(undef, n)
     _iad_residuals!(r, iad, orbs, M_secs, plx)
 
     # Stage 2 — accumulate (rᵀ W r), (Xᵀ W r), (Xᵀ W X) over the
@@ -1306,6 +1372,9 @@ function iad_log_likelihood(theta::Theta{T}, data; sink = nothing) where {T<:Rea
     χ²_min, log_det_A = solved
     sink === nothing || (sink["chi2"] = Float64(χ²_min); sink["n"] = n;
                          sink["n_marginalized"] = n_q)
+    if sink !== nothing && any(iad.dr4) && any(>(0),iad.hip_id)
+        _iad_frame_diagnostics!(sink,theta,data,_iad_frame_fit(theta,data;residual=r))
+    end
 
     # Marginalized log-likelihood:
     #   −½ χ²_min − Σ log σ_i − ½ log det A − (n − n_q)/2 · log(2π)
@@ -1883,7 +1952,7 @@ the optional O'Neil 2019 observation-based prior contribution if
 enabled in the parametrization config. Returns 0 if no astrometry
 data is present.
 """
-function astrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
+function astrom_log_likelihood(theta::Theta{T}, data; iad_r = nothing) where {T<:Real}
     if data isa Data && has_astrometry(data)
         # RV decoding rejects unbound orbits, but AS_ONLY never enters it.
         # Reject here before the numerical orbit clamp can turn an invalid
@@ -1909,7 +1978,7 @@ function astrom_log_likelihood(theta::Theta{T}, data) where {T<:Real}
         !(astrom_M_pri(theta) > 0) && return T(-Inf)
     ll = relastrom_log_likelihood(theta, data) +
          hgca_log_likelihood(theta, data) +
-         iad_log_likelihood(theta, data) +
+         iad_log_likelihood(theta, data; scratch = iad_r) +
          gost_log_likelihood(theta, data) +
          g23h_log_likelihood(theta, data)
     if theta.params.config.parametrization.obs_prior &&

@@ -11,22 +11,34 @@ using Logging: Logging
 # Style constants (ported from emperors_canvas.py __config())
 # =====================================================================
 
-const NEREUS_COLORS = (
-    ci        = colorant"orchid",          # credibility interval fill
-    rv_bin    = colorant"lime",            # binned RV points
-    pm_marker = colorant"#17becf",         # unbinned photometry (Tableau tab:cyan)
-    pm_model  = colorant"#3dffd5",         # transit model line
-    pm_bin    = colorant"#e377c2",         # binned photometry (tab:pink)
-    post      = colorant"#1f77b4",         # posterior scatter (tab:blue)
-    hist_face = colorant"#1f77b4",         # histogram fill
-    gp        = colorant"rosybrown",       # GP component
-    activity  = colorant"#ff7f0e",         # activity-decorrelation (AD) (tab:orange)
-    model     = colorant"black",           # combined model
-    kep       = colorant"#7f7f7f",         # Keplerian component (tab:gray)
-    zero_line = colorant"black",           # residual zero line
-)
-
 const NEREUS_CMAP = :cool    # time coloring for RV phase-fold
+
+# Plot colours are the `cool` map only: discrete colours are samples of it
+# blended toward white by `COOL_PASTEL_STRENGTH` (`cool_pastel`), lines and
+# outlines black. `cool(x)` is (x, 1 - x, 1).
+const COOL_PASTEL_STRENGTH = 0.45f0
+_cool_pastel_at(x::Real; strength::Real = COOL_PASTEL_STRENGTH) =
+    (s = Float32(strength); x = Float32(x);
+     Makie.RGBAf(x + (1 - x) * s, (1 - x) + x * s, 1f0, 1f0))
+# The map itself, for photometry that must read on white: every pastel of the
+# cyan half is under 1.3:1 contrast against the page.
+_cool_at(x::Real) = _cool_pastel_at(x; strength = 0)
+
+const NEREUS_COLORS = (
+    ci        = _cool_pastel_at(1.0),      # credible bands (magenta end)
+    rv_bin    = _cool_pastel_at(0.5),      # binned RV points (black outline)
+    pm_marker = _cool_at(0.3),             # unbinned photometry, 2.3:1 on white (alpha from overlap)
+    pm_model  = _cool_pastel_at(0.5),      # TTV transit model line
+    pm_bin    = _cool_at(1.0),             # binned photometry, opaque, 3.1:1 (magenta end)
+    post      = _cool_pastel_at(0.25),     # posterior scatter
+    hist_face = _cool_pastel_at(0.25),     # histogram fill
+    gp        = _cool_pastel_at(0.75),     # GP component
+    activity  = _cool_pastel_at(0.85),     # activity-decorrelation (AD)
+    model     = colorant"black",           # combined model
+    kep       = _cool_pastel_at(0.25),     # Keplerian component
+    zero_line = colorant"black",           # residual zero line
+    marker    = _cool_pastel_at(0.5),      # a single highlighted point (periastron, host star)
+)
 
 # Per-instrument markers (matching EMPEROR's 12 marker cycle)
 const INST_MARKERS = [
@@ -47,6 +59,22 @@ const CI_ALPHA_3SIGMA = 0.10
 const HIST_ALPHA = 0.5
 const MODEL_LW = 2
 const ERRBAR_LW = 1.75
+# RV error bars: in the marker's own colour, opaque (no alpha unless the user
+# passes `point_alpha` or `gaia_rv_alpha`), 2.5 px, plain (no caps), drawn under a
+# 10 px marker whose thin (0.7 px) black stroke leaves its colour visible; a
+# typical error sticks out past it. The thin (1.75 px) bars under 13 px markers,
+# faded by a data-count alpha, read as no error bars at all.
+const RV_ERRBAR = (linewidth = 2.5, whiskerwidth = 0)
+const RV_MARKERSIZE = 10
+const RV_MARKER_STROKE = 0.7
+
+# Marker and bar opacity: `a` (opaque, or the Gaia RVS alpha) unless the user
+# set `point_alpha`, which caps it.
+_pt_alpha(point_alpha, a::Real = 1.0) =
+    point_alpha === nothing ? Float64(a) : min(Float64(point_alpha), Float64(a))
+
+# An RV error bar: `RV_ERRBAR`, colour and alpha from the caller.
+_rv_errorbars!(ax, args...; kw...) = errorbars!(ax, args...; RV_ERRBAR..., kw...)
 
 # Figure sizes in pixels (100 dpi equivalent of EMPEROR's inch sizes)
 const FIG_RV   = (1000, 1000)   # 10×10 inches
@@ -79,7 +107,7 @@ function _font_available(name::AbstractString)
         f = Logging.with_logger(Logging.NullLogger()) do
             Makie.to_font(String(name))
         end
-        got = lowercase(String(Makie.FreeTypeAbstraction.family_name(f)))
+        got = lowercase(String(f.family_name))
         want = lowercase(String(name))
         return got == want || startswith(got, want) || startswith(want, got)
     catch
@@ -175,15 +203,19 @@ sky plot). `strength` is how pastel -- 0.45 is the look for a figure, higher
 washes out. One colour is the middle of the map.
 """
 function cool_pastel(n::Integer; strength::Real = 0.45, reverse::Bool = false)
-    g = cgrad(NEREUS_CMAP)
     xs = n == 1 ? [0.5] : collect(range(0.0, 1.0; length = n))
     reverse && (xs = 1 .- xs)
-    s = Float32(strength)
-    return [begin
-                c = Makie.RGBAf(g[x])
-                Makie.RGBAf(c.r + (1 - c.r) * s, c.g + (1 - c.g) * s,
-                            c.b + (1 - c.b) * s, c.alpha)
-            end for x in xs]
+    return [_cool_pastel_at(x; strength) for x in xs]
+end
+
+# A time-coloured series has no single representative hue. Show up to three
+# actual observations in its legend, using the plot's colormap and range.
+function _time_legend_style(times)
+    values = sort(unique(times))
+    rows = unique(round.(Int, range(1, length(values); length = min(3, length(values)))))
+    colors = values[rows]
+    xs = length(colors) == 1 ? [0.5] : range(0, 1; length = length(colors))
+    return (; color = colors, points = [Point2f(x, 0.5) for x in xs])
 end
 
 """Marker for instrument index (cycles through INST_MARKERS)."""

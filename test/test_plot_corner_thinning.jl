@@ -30,4 +30,27 @@ using CairoMakie
     @test xmax(thinned) ≈ 40.0 + 0.05 * (40.0 - minimum(cube[:, 1, :]))   # pinned
     full = plot_corner(ch, tg.params; params_to_plot = p, max_draws = typemax(Int))
     @test xmax(full) >= 40.0                                              # autolimits
+    for fig in (thinned, full)
+        cb = only(c for c in fig.content if c isa Colorbar)
+        @test cb.label[] == "Draws per bin"
+        bins = [q for a in fig.content if a isa Axis for q in a.scene.plots
+                if q isa Nereus.Makie.Hexbin]
+        @test !isempty(bins)
+        @test all(q -> Tuple(q.colorrange[]) == Tuple(cb.limits[]), bins)
+        @test cb.scale[] === log10
+        @test cb.layoutobservables.gridcontent[].span.rows == 1:1
+        @test cb.layoutobservables.gridcontent[].span.cols == 2:2
+    end
+    # Several panels must share the same count scale, rather than borrowing
+    # the first panel's colorbar while auto-scaling the others independently.
+    three = Chains(randn(rng, 1000, 3, 1), [:P_k1, :K_k1, :sigma_SIM])
+    fig = plot_corner(three, tg.params; params_to_plot = [p; "sigma_SIM"])
+    bins = [q for a in fig.content if a isa Axis for q in a.scene.plots
+            if q isa Nereus.Makie.Hexbin]
+    @test length(bins) == 3
+    cb = only(c for c in fig.content if c isa Colorbar)
+    @test all(q -> Tuple(q.colorrange[]) == Tuple(cb.limits[]), bins)
+    @test cb.limits[][2] >= maximum(maximum(q.count_hex[]) for q in bins)
+    @test cb.layoutobservables.gridcontent[].span.rows == 1:2
+    @test cb.layoutobservables.gridcontent[].span.cols == 3:3
 end

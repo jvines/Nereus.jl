@@ -82,25 +82,28 @@ function plot_posteriors_lp(chains, params;
         for nm in pnames
             k = get(owner, nm, 0)
             idx = k == 0 ? finite_idx : active_for(k)
+            full = _draws_view(chains, Symbol(nm))
+            to_unit = _sci_value_transform(view(full, idx), nm, params)
             if length(idx) > max_points
                 idx = idx[round.(Int, range(1, length(idx); length = max_points))]
             end
-            v   = _draws_view(chains, Symbol(nm))[idx]
+            v   = to_unit.(full[idx])
             lps = lp[idx]
             ibest = argmax(lps)
 
             fig = Figure(size = figsize)
-            ax = Axis(fig[1, 1]; xlabel = _param_display_name(nm, params), ylabel = "log P")
+            ax = Axis(fig[1, 1]; xlabel = _sci_label(nm, params), ylabel = "log P",
+                      xtickformat = _angle_tickformat(nm, params),
+                      xticks = _angle_tickvalues(nm, params))
             _lnp_density!(ax, v, lps; cbar = fig[1, 2])
             vmax  = v[ibest]
             vmean = mean(v)
             vlines!(ax, [vmax]; color = :black, linewidth = 1.6,
-                     label = "max = $(round(vmax, sigdigits = 7))")
+                     label = "max = $(round(_shown_value(vmax, nm, params), sigdigits = 7))")
             vlines!(ax, [vmean]; color = :black, linestyle = :dash,
                      linewidth = 1.6,
-                     label = "mean = $(round(vmean, sigdigits = 7))")
-            axislegend(ax; position = _best_legend_corner(v, lps),
-                        framevisible = false, labelsize = 12)
+                     label = "mean = $(round(_shown_value(vmean, nm, params), sigdigits = 7))")
+            _inside_legend!(ax, v, lps; framevisible = false, labelsize = 12)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
                 _save_plot(joinpath(outdir, "lp_$(nm).$fmt"), fig;

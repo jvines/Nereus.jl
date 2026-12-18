@@ -6,6 +6,7 @@ using Nereus
 using MCMCChains
 using Random
 using CairoMakie
+using LaTeXStrings: LaTeXString
 
 @testset "plot_trace thins and rasterizes" begin
     M = CairoMakie.Makie
@@ -21,6 +22,7 @@ using CairoMakie
     d = mktempdir()
     figs = plot_trace(ch, tg.params; output = d, max_points = 100)
     @test Set(keys(figs)) == Set(nm)
+    @test all(fig -> fig.content[1].ylabel[] isa LaTeXString, values(figs))
     ls = filter(p -> p isa Lines, figs[nm[1]].content[1].scene.plots)
     trace = only(ls)                                # one PDF raster, all walkers
     pts = trace[1][]
@@ -45,7 +47,7 @@ using CairoMakie
     # intersections. Compare the PNG with the original separate-line rendering.
     with_theme(Nereus.nereus_theme()) do
         ref = Figure(; size = Nereus.FIG_TRACE)
-        ax = Axis(ref[1, 1]; xlabel = "Iteration", ylabel = nm[1])
+        ax = Axis(ref[1, 1]; xlabel = "Iteration", ylabel = figs[nm[1]].content[1].ylabel[])
         for w in 1:n_walk
             lines!(ax, xs, ch.value.data[xs, 1, w];
                    color = (:black, alpha), linewidth = 0.6, rasterize = 2)

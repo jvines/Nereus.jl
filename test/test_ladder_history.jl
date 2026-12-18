@@ -6,7 +6,7 @@
 #
 # These tests pin the recorded quantities to numbers the run already reports
 # (the per-step swap rate must average to `acceptance_swap`; the per-rung
-# mean log L must integrate to the TI the evidence report quotes), so a
+# mean log L plus the head must integrate to the reported TI), so a
 # history that drifts from the run it describes fails here.
 
 using Test, Nereus, Random, Statistics
@@ -81,7 +81,7 @@ using Test, Nereus, Random, Statistics
         @test length(L.mean_logL) == n_temps
         @test all(isfinite, L.mean_logL)
         @test L.mean_logL[1] > L.mean_logL[end]          # cold fits better than hot
-        @test Nereus.ti_trapezoidal(L.mean_logL, r.betas) ≈ r.evidence.ti[1]
+        @test Nereus.ti_trapezoidal(L.mean_logL, r.betas) + r.evidence.head.log_z ≈ r.evidence.ti[1]
     end
 
     @testset "pt_emcee, adaptive ladder" begin
@@ -132,16 +132,17 @@ using Test, Nereus, Random, Statistics
         @test all(isfinite, L.swap_distance)
         @test all((L.swap_distance .== 0) .| (L.swap_rate .> 0))
         @test length(L.mean_logL) == 4
-        @test Nereus.ti_trapezoidal(L.mean_logL, res.betas) ≈ res.evidence_report.ti[1]
+        @test Nereus.ti_trapezoidal(L.mean_logL, res.betas) + res.evidence_report.head.log_z ≈ res.evidence_report.ti[1]
 
         # Both figures draw from this result too. Its evidence report sits
         # under a different field name (`evidence_report`, not `evidence`). Its
-        # only log Z is tempered, and the default ladder (no β = 0 rung) cannot
-        # carry it, so it reports none.
+        # log Z is the tempered hybrid, including the head from β = 0 to the
+        # positive endpoint of the default ladder.
         rep = Nereus._evidence_report_of(res)
         @test rep === res.evidence_report
-        @test isnan(res.log_evidence)
-        @test Nereus._reported_evidence_name(res, rep) === nothing
+        @test minimum(res.betas) > 0 && rep.head.beta_min == minimum(res.betas)
+        @test isfinite(res.log_evidence) && res.log_evidence == rep.hybrid[1]
+        @test Nereus._reported_evidence_name(res, rep) == "H+"
         out = mktempdir()
         plot_ladder_rates(res; output = out)
         plot_beta_ladder(res; output = out)

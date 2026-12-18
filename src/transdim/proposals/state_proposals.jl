@@ -207,6 +207,10 @@ function noise_state_draw!(vals::AbstractVector, p::NoiseStateProposal, rng::Abs
     return noise_state_logq(p, vals)
 end
 
+# Most state proposals already share their planet block. Fixed posterior fits
+# can cover different planets, and specialize this after the pair is selected.
+_noise_state_pair(pA,pB,td) = (pA,pB)
+
 """
     propose_noise_swap_state(theta, rng, group, toggleable, props)
         -> (new_theta, log_q_ratio)
@@ -238,6 +242,7 @@ function propose_noise_swap_state(theta::Theta{T}, rng::AbstractRNG,
     bi = inactive[rand(rng, 1:G)]
     pA = props[ai]; pB = props[bi]
     (pA === nothing || pB === nothing) && return (theta, convert(T, -Inf))
+    pA,pB = _noise_state_pair(pA,pB,theta.td)
     lq_rev = noise_state_logq(pA, theta.values)
     isfinite(lq_rev) || return (theta, convert(T, -Inf))
     nv = copy(theta.values); ntd = copy(theta.td)
