@@ -1,5 +1,5 @@
 # RV error bars read: each in its point's own colour, opaque (no alpha unless the
-# user passes `point_alpha`), 2.5 px with whiskers, under a 10 px marker with a thin
+# user passes `point_alpha`), 2.5 px plain bars (no caps), under a 10 px marker with a thin
 # black stroke. They were thin (1.75 px) under 13 px markers that a data-count
 # alpha (0.4/0.6/0.9) also faded, so readers saw RVs without error bars.
 using Nereus, Test, Random, MCMCChains
@@ -24,7 +24,7 @@ _samecol(a, b) = a isa AbstractVector && b isa AbstractVector ?
     length(a) == length(b) && all(isapprox.(Float64.(a), Float64.(b); rtol = 1e-6)) :
     isequal(a, b)
 
-# Every error bar opaque (or at `alpha`), whiskered, 2.5 px, in a colour some
+# Every error bar opaque (or at `alpha`), capless, 2.5 px, in a colour some
 # marker of the same axis carries; every data marker 10 px with a 0.7 px stroke
 # at the same alpha. Data markers are the axis's own scatters (Errorbars draws
 # its whiskers as a scatter of its own).
@@ -38,11 +38,9 @@ function _check_rv_errorbars(fig; alpha = 1.0)
         mcols = [_col(s) for s in scs]
         for p in ebs
             @test p.alpha[] == alpha
-            @test p.whiskerwidth[] == Nereus.RV_ERRBAR.whiskerwidth > 0
+            @test p.whiskerwidth[] == Nereus.RV_ERRBAR.whiskerwidth == 0
             @test p.linewidth[] == Nereus.RV_ERRBAR.linewidth == 2.5
             @test any(c -> _samecol(_col(p), c), mcols)
-            # whiskers: no marker stroke (the theme's would box them in black)
-            @test all(c -> !(c isa _MKE.Scatter) || c.strokewidth[] == 0, p.plots)
         end
         for s in scs
             @test all(==(Nereus.RV_MARKERSIZE), s.markersize[])
