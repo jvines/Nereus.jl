@@ -53,7 +53,9 @@ zooms instead and can leave points outside the axes (see
 
 The y-limits are set by every instrument except `ylim_exclude` (default the
 Gaia RVS epoch RVs, `"Gaia"`); `ylim_instruments` instead names (or
-indexes) the instruments that set them. Points outside the limits are not drawn.
+indexes) the instruments that set them. Named instruments always set them, however imprecise;
+otherwise an instrument whose median error is over 10x the best one's does not.
+Points outside the limits are not drawn.
 """
 function plot_rv_timeseries(chains, params, data;
                              output::Union{Nothing, String}=nothing,
@@ -264,7 +266,8 @@ function plot_rv_timeseries(chains, params, data;
                                                     ylim_instruments, ylim_exclude))
         else
             sel = inst_ok[frame_i]
-            keep = sel .& _precise_points(frame_e, frame_i; among = sel)
+            keep = sel .& _precise_points(frame_e, frame_i; among = sel,
+                                           inst_factor = _ylim_inst_factor(ylim_instruments))
             _frame_all_ylims!(ax, ax_r, frame_y, frame_r, frame_e;
                               extra = vcat(frame_raw, frame_model), keep = keep)
         end
@@ -291,6 +294,10 @@ function _ts_model_line!(ax, x, y, col; linewidth = RV_TS_MODEL_LW, kw...)
     return p
 end
 
+# The instrument cut of `_precise_points`: none for instruments the user named in
+# `ylim_instruments` (they set the limits however imprecise), else 10x the best.
+_ylim_inst_factor(ylim_instruments) = ylim_instruments === nothing ? 10.0 : Inf
+
 """
     _precise_points(err, inst; factor = 3, inst_factor = 10, among = trues) -> Vector{Bool}
 
@@ -298,7 +305,8 @@ The points that set an RV time series' y-limits, among the points `among` (those
 of the instruments that set them): those of an instrument whose median error is
 at most `inst_factor` times that of the most precise such instrument (so the
 Gaia RVS epochs, ~100x HARPS, are out whatever their name in the config, unless
-they are the ones asked for), less any point whose error is over `factor` times its own
+they are the ones asked for: `_ylim_inst_factor` turns the cut off when
+`ylim_instruments` names the instruments), less any point whose error is over `factor` times its own
 instrument's median (a bad night, a low-S/N spectrum).
 """
 function _precise_points(err::AbstractVector{<:Real}, inst::AbstractVector{<:Integer};
@@ -565,6 +573,9 @@ primary (component-1) points (the planet is invisible in the secondary).
 
 The data panel frames every drawn point with its error bar, the model
 curve and the binned points; the residual panel frames every residual.
+The points that set the limits are those of every instrument but `ylim_exclude`
+(Gaia RVS by default) within 10x the best median error, or those of the
+instruments named in `ylim_instruments`, however imprecise.
 `robust_ylim=true` zooms on the signal instead, and leaves outliers --
 including a point the model misses -- outside the axes.
 """
@@ -740,11 +751,13 @@ function plot_rv_phasefold(chains, params, data;
         # The bins are made of the points that set the y-limits: a Gaia RVS
         # epoch RV (150 m/s) would give a bin an error bar that spans the figure.
         # Whatever their name, an instrument 10x less precise than the best of
-        # those that set the limits does not set them either (every point of
+        # those that set the limits does not set them either, unless
+        # `ylim_instruments` names it (every point of
         # the others does, a lone one the model misses included).
         ykeep = keep .& _ylim_keep_inst(data.rv_inst, params;
                                         ylim_instruments, ylim_exclude)
-        ykeep = ykeep .& _precise_points(data.rv_err, data.rv_inst; factor = Inf, among = ykeep)
+        ykeep = ykeep .& _precise_points(data.rv_err, data.rv_inst; factor = Inf, among = ykeep,
+                                         inst_factor = _ylim_inst_factor(ylim_instruments))
         xb = Float64[]; yb = Float64[]; eb = Float64[]
         if bin && count(ykeep) > 50
             xb, yb, eb = bin_phasefold(phases_data[ykeep], rv_folded[ykeep];
