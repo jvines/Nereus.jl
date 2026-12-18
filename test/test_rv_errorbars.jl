@@ -1,5 +1,5 @@
 # RV error bars read: each in its point's own colour, opaque (no alpha unless the
-# user passes `point_alpha`), 2.5 px with whiskers, under an 8 px marker with a
+# user passes `point_alpha`), 2.5 px with whiskers, under a 10 px marker with a thin
 # black stroke. They were thin (1.75 px) under 13 px markers that a data-count
 # alpha (0.4/0.6/0.9) also faded, so readers saw RVs without error bars.
 using Nereus, Test, Random, MCMCChains
@@ -43,7 +43,7 @@ function _check_rv_errorbars(fig; alpha = 1.0)
 end
 
 @testset "RV error bars: marker colour, opaque" begin
-    @test Nereus.RV_MARKERSIZE == 8
+    @test Nereus.RV_MARKERSIZE == 10 && Nereus.RV_MARKER_STROKE == 0.7
     @test Nereus._pt_alpha(nothing) == 1.0
     @test Nereus._pt_alpha(nothing, 0.3) == 0.3        # Gaia RVS alpha, when asked for
     @test Nereus._pt_alpha(0.5, 1.0) == 0.5

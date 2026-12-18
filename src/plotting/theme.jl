@@ -60,13 +60,13 @@ const HIST_ALPHA = 0.5
 const MODEL_LW = 2
 const ERRBAR_LW = 1.75
 # RV error bars: in the marker's own colour, opaque (no alpha unless the user
-# passes `point_alpha` or `gaia_rv_alpha`), 2.5 px with whiskers, drawn under an
-# 8 px marker with a black stroke so a typical error sticks out past it. The thin
-# (1.75 px) bars under 13 px markers, faded by a data-count alpha, read as no
-# error bars at all.
+# passes `point_alpha` or `gaia_rv_alpha`), 2.5 px with whiskers, drawn under a
+# 10 px marker whose thin (0.7 px) black stroke leaves its colour visible; a
+# typical error sticks out past it. The thin (1.75 px) bars under 13 px markers,
+# faded by a data-count alpha, read as no error bars at all.
 const RV_ERRBAR = (linewidth = 2.5, whiskerwidth = 7)
-const RV_MARKERSIZE = 8
-const RV_MARKER_STROKE = 1.5
+const RV_MARKERSIZE = 10
+const RV_MARKER_STROKE = 0.7
 
 # Marker and bar opacity: `a` (opaque, or the Gaia RVS alpha) unless the user
 # set `point_alpha`, which caps it.
