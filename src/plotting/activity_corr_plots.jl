@@ -122,7 +122,8 @@ function plot_rv_activity_corr(chains, params, data;
                                figsize = nothing,
                                bf_cutoff::Real = 10.0,
                                subtract_gp::Bool = true,
-                               n_samples::Int = 4000)
+                               n_samples::Int = 4000,
+                               point_alpha = nothing)
     figs = Figure[]
     (n_rv(data) > 0 && !isempty(data.indicators)) || return figs
 
@@ -184,8 +185,7 @@ function plot_rv_activity_corr(chains, params, data;
 
             tmin = minimum(tt); tmax = maximum(tt)
             span_t = tmax > tmin ? tmax - tmin : 1.0
-            n_total = length(tt)
-            data_alpha = n_total > 1000 ? 0.4 : n_total > 500 ? 0.6 : 0.9
+            data_alpha = _pt_alpha(point_alpha)   # opaque unless the user sets one
             fsize = figsize === nothing ? (380 * ncol + 220, 700) : Tuple(Int.(round.(collect(figsize))))   # also takes the JSON array of plot_kwargs
 
             # best-lag combination x(t) per column with a phase term in the model
@@ -267,11 +267,11 @@ function plot_rv_activity_corr(chains, params, data;
                     lines!(ax, xs, q[4, :]; color = :black, linewidth = 3)
                     r == 2 && hlines!(ax, 0; color = NEREUS_COLORS.zero_line,
                                       linestyle = :dash, linewidth = MODEL_LW)
-                    errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
-                               colorrange = (0, span_t), linewidth = ERRBAR_LW)
+                    _rv_errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
+                               colorrange = (0, span_t), alpha = data_alpha)
                     scatter!(ax, xo, yo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
-                             colorrange = (0, span_t), marker = :circle, markersize = 13,
-                             strokewidth = 1.5, strokecolor = :black, alpha = data_alpha)
+                             colorrange = (0, span_t), marker = :circle, markersize = RV_MARKERSIZE,
+                             strokewidth = RV_MARKER_STROKE, strokecolor = :black, alpha = data_alpha)
                     rho = length(xo) >= 3 ? cor(xo, yo) : NaN
                     rtxt = isfinite(rho) ? replace("r = " * @sprintf("%.2f", rho), "-" => "−") : "r = n/a"
                     isfinite(bsl / sdb) &&

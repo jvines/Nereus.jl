@@ -70,7 +70,8 @@ function plot_rv_timeseries(chains, params, data;
                              ylim_instruments=nothing,
                              ylim_exclude=DEFAULT_YLIM_EXCLUDE,
                              inst_palette=:cool,
-                             gaia_rv_alpha=nothing)
+                             gaia_rv_alpha=nothing,
+                             point_alpha=nothing)
     inst_palette = _inst_palette(inst_palette)
     with_theme(nereus_theme()) do
         fig = Figure(; size=figsize)
@@ -162,13 +163,13 @@ function plot_rv_timeseries(chains, params, data;
                 append!(frame_y, raw_i); append!(frame_e, err_i); append!(frame_r, res_i)
                 append!(frame_t, t_i); append!(frame_i, fill(i, length(t_i)))
                 mc = inst_color(i, length(inst_names); palette=inst_palette); mk = inst_marker(i)
-                ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
-                errorbars!(ax, t_i, raw_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
-                scatter!(ax, t_i, raw_i; color=mc, alpha=ma, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=(:black, ma), label=_inst_display(ins))
-                errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
-                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=(:black, ma))
+                ma, ea = _gaia_alphas(ins, gaia_rv_alpha); ma, ea = _pt_alpha(point_alpha, ma), _pt_alpha(point_alpha, ea)
+                _rv_errorbars!(ax, t_i, raw_i, err_i; color=mc, alpha=ea)
+                scatter!(ax, t_i, raw_i; color=mc, alpha=ma, marker=mk, markersize=RV_MARKERSIZE,
+                         strokewidth=RV_MARKER_STROKE, strokecolor=(:black, ma), label=_inst_display(ins))
+                _rv_errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea)
+                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=RV_MARKERSIZE,
+                         strokewidth=RV_MARKER_STROKE, strokecolor=(:black, ma))
             end
 
             # Component curves: each planet (gray when single, else along :cool),
@@ -222,15 +223,15 @@ function plot_rv_timeseries(chains, params, data;
                              label = raw_labeled ? nothing : "raw RV")
                     raw_labeled = true
                 end
-                ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
-                errorbars!(ax, t_i, dec_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
-                scatter!(ax, t_i, dec_i; color=mc, alpha=ma, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=(:black, ma),
+                ma, ea = _gaia_alphas(ins, gaia_rv_alpha); ma, ea = _pt_alpha(point_alpha, ma), _pt_alpha(point_alpha, ea)
+                _rv_errorbars!(ax, t_i, dec_i, err_i; color=mc, alpha=ea)
+                scatter!(ax, t_i, dec_i; color=mc, alpha=ma, marker=mk, markersize=RV_MARKERSIZE,
+                         strokewidth=RV_MARKER_STROKE, strokecolor=(:black, ma),
                          label = has_activity ? "$(_inst_display(ins)) (decorr.)" : _inst_display(ins))
 
-                errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea, linewidth=ERRBAR_LW)
-                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=12,
-                         strokewidth=2.0, strokecolor=:black)
+                _rv_errorbars!(ax_r, t_i, res_i, err_i; color=mc, alpha=ea)
+                scatter!(ax_r, t_i, res_i; color=mc, alpha=ma, marker=mk, markersize=RV_MARKERSIZE,
+                         strokewidth=RV_MARKER_STROKE, strokecolor=:black)
             end
             if show_keplerian
                 kep_dense = ps.bands.curve.median
@@ -432,11 +433,11 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
             mask = data.rv_comp .== cval; any(mask) || continue
             t_i = data.t_rv[mask] .- tmin; raw_i = data.rv[mask] .- g_at[mask]
             err_i = data.rv_err[mask]; res_i = residuals[mask]
-            errorbars!(ax, t_i, raw_i, err_i; color=ccol, linewidth=ERRBAR_LW)
-            scatter!(ax, t_i, raw_i; color=ccol, markersize=11, strokewidth=1.5,
+            _rv_errorbars!(ax, t_i, raw_i, err_i; color=ccol)
+            scatter!(ax, t_i, raw_i; color=ccol, markersize=RV_MARKERSIZE, strokewidth=RV_MARKER_STROKE,
                      strokecolor=:black, label=clab)
-            errorbars!(ax_r, t_i, res_i, err_i; color=ccol, linewidth=ERRBAR_LW)
-            scatter!(ax_r, t_i, res_i; color=ccol, markersize=11, strokewidth=1.5, strokecolor=:black)
+            _rv_errorbars!(ax_r, t_i, res_i, err_i; color=ccol)
+            scatter!(ax_r, t_i, res_i; color=ccol, markersize=RV_MARKERSIZE, strokewidth=RV_MARKER_STROKE, strokecolor=:black)
         end
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line, linestyle=:dash, linewidth=MODEL_LW)
         ax_r.xlabel = "Time (BJD - $(round(Int, tmin)))"
@@ -507,12 +508,12 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
         for (cval, ccol, clab) in ((1, SB2_PRI_COLOR, "primary (A)"),
                                     (2, SB2_SEC_COLOR, "secondary (B)"))
             mask = data.rv_comp .== cval; any(mask) || continue
-            errorbars!(ax, phases[mask], rv_folded[mask], data.rv_err[mask]; color=ccol, linewidth=ERRBAR_LW)
-            scatter!(ax, phases[mask], rv_folded[mask]; color=ccol, markersize=11,
-                     strokewidth=1.5, strokecolor=:black, label=clab)
-            errorbars!(ax_r, phases[mask], residuals[mask], data.rv_err[mask]; color=ccol, linewidth=ERRBAR_LW)
-            scatter!(ax_r, phases[mask], residuals[mask]; color=ccol, markersize=11,
-                     strokewidth=1.5, strokecolor=:black)
+            _rv_errorbars!(ax, phases[mask], rv_folded[mask], data.rv_err[mask]; color=ccol)
+            scatter!(ax, phases[mask], rv_folded[mask]; color=ccol, markersize=RV_MARKERSIZE,
+                     strokewidth=RV_MARKER_STROKE, strokecolor=:black, label=clab)
+            _rv_errorbars!(ax_r, phases[mask], residuals[mask], data.rv_err[mask]; color=ccol)
+            scatter!(ax_r, phases[mask], residuals[mask]; color=ccol, markersize=RV_MARKERSIZE,
+                     strokewidth=RV_MARKER_STROKE, strokecolor=:black)
         end
         hlines!(ax_r, 0; color=NEREUS_COLORS.zero_line, linestyle=:dash, linewidth=MODEL_LW)
         if robust_ylim
@@ -547,6 +548,9 @@ eight more; see `CLASSICAL_INST_COLORS`). In a job config it goes in
 `color_by = :bjd` colours the points by observation time instead (the `cool`
 colormap with a BJD colorbar; instruments keep their markers and the legend);
 `color_by = :instrument` (default) is the per-instrument colouring above.
+Points are 10 px (0.7 px black stroke), each over an opaque error bar in its own colour (2.5 px,
+whiskered); `point_alpha` makes points and bars translucent (also taken by
+`plot_rv_timeseries`, `plot_rv_phasefold_astrom_sky` and `plot_rv_activity_corr`).
 The fold is one drawn solution (`_fold_band`): the line is the Keplerian of
 the sky orbit's medoid draw when the planet has a sky orbit (else the RV
 medoid draw; `line_draw` picks one), the points are corrected with that draw's
@@ -582,6 +586,7 @@ function plot_rv_phasefold(chains, params, data;
                             bin::Bool=false,
                             bin_target::Int=12,
                             gaia_rv_alpha=nothing,
+                            point_alpha=nothing,
                             line_draw::Union{Nothing,Integer}=nothing,
                             _into=nothing)
     has_rv(params.config.planet_modes[planet]) || return nothing
@@ -678,10 +683,9 @@ function plot_rv_phasefold(chains, params, data;
         tmin = minimum(data.t_rv)
         tmax = maximum(data.t_rv)
 
-        # Plot per-instrument data (reduced alpha for dense datasets)
+        # Per-instrument data: opaque unless the user sets `point_alpha`.
         inst_names = params.config.instruments.rv_names
-        n_total = length(data.t_rv)
-        data_alpha = n_total > 1000 ? 0.4 : n_total > 500 ? 0.6 : 0.9
+        data_alpha = _pt_alpha(point_alpha)
 
         # Point colour: the instrument's, or the BJD on the `cool` colormap.
         tlim = tmax > tmin ? (tmin, tmax) : (tmin - 0.5, tmin + 0.5)
@@ -694,35 +698,35 @@ function plot_rv_phasefold(chains, params, data;
             mask = (data.rv_inst .== i) .& keep
             ma, ea = _gaia_alphas(ins, gaia_rv_alpha)
 
-            # Error bars as plot_rv_timeseries draws them: opaque, in the
-            # point's own colour, under the marker (Gaia RVS translucent).
-            errorbars!(ax, phases_data[mask], rv_folded[mask],
+            # Error bars as plot_rv_timeseries draws them: in the point's
+            # colour, opaque (`RV_ERRBAR`), under the marker.
+            _rv_errorbars!(ax, phases_data[mask], rv_folded[mask],
                         data.rv_err[mask];
-                        pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
+                        pt_color(i, mask)..., alpha=min(data_alpha, ea))
             fold_pts[ax] = push!(get(fold_pts, ax, Any[]), (rv_folded[mask],
             scatter!(ax, phases_data[mask], rv_folded[mask];
                       pt_color(i, mask)...,
-                      marker=inst_marker(i), markersize=13,
-                      strokewidth=1.5, strokecolor=(:black, ma),
+                      marker=inst_marker(i), markersize=RV_MARKERSIZE,
+                      strokewidth=RV_MARKER_STROKE, strokecolor=(:black, ma),
                       alpha=min(data_alpha, ma))))
             push!(leg_elems, MarkerElement(;
                       (color_by === :bjd ?
                        (; _time_legend_style(data.t_rv[mask])..., colormap = NEREUS_CMAP,
                           colorrange = tlim) :
                        (; color = inst_color(i, length(inst_names); palette=inst_palette)))...,
-                      marker = inst_marker(i), markersize = 13,
+                      marker = inst_marker(i), markersize=RV_MARKERSIZE,
                       alpha = min(data_alpha, ma),
-                      strokewidth = 1.5, strokecolor = (:black, ma)))
+                      strokewidth=RV_MARKER_STROKE, strokecolor = (:black, ma)))
             (nm = _inst_display(ins); nm in leg_names && (nm = String(ins)); push!(leg_names, nm))
 
-            errorbars!(ax_r, phases_data[mask], residuals[mask],
+            _rv_errorbars!(ax_r, phases_data[mask], residuals[mask],
                         data.rv_err[mask];
-                        pt_color(i, mask)..., alpha=ea, linewidth=ERRBAR_LW)
+                        pt_color(i, mask)..., alpha=min(data_alpha, ea))
             fold_pts[ax_r] = push!(get(fold_pts, ax_r, Any[]), (residuals[mask],
             scatter!(ax_r, phases_data[mask], residuals[mask];
                       pt_color(i, mask)...,
-                      marker=inst_marker(i), markersize=13,
-                      strokewidth=1.5, strokecolor=(:black, ma),
+                      marker=inst_marker(i), markersize=RV_MARKERSIZE,
+                      strokewidth=RV_MARKER_STROKE, strokecolor=(:black, ma),
                       alpha=min(data_alpha, ma))))
         end
         color_by === :bjd && Colorbar(ga[1:2, 2]; colormap = NEREUS_CMAP,

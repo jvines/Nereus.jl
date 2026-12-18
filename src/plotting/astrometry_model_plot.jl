@@ -609,6 +609,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
                                       n_track::Int = 1200,
                                       bin::Bool = false,
                                       gaia_rv_alpha = nothing,
+                                      point_alpha = nothing,
                                       mission_names = nothing)
     has_rv(params.config.planet_modes[planet_idx]) || return nothing
     color_by = Symbol(color_by)   # a job config passes a String
@@ -635,7 +636,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
         plot_rv_phasefold(chains, params, data; planet = planet_idx,
                           n_draws, credmass, subtract_gp, robust_ylim,
                           ylim_instruments, ylim_exclude, inst_palette, color_by,
-                          bin, gaia_rv_alpha, line_draw = S.sky_draw_idx,
+                          bin, gaia_rv_alpha, point_alpha, line_draw = S.sky_draw_idx,
                           _into = (fig, fig[1, 1]))
         ax = _am_sky_axis(fig[2, 1])
         _am_draw_sky!(ax, S, insts; frame = frame_all, box = frame_zoom,
@@ -650,7 +651,7 @@ function plot_rv_phasefold_astrom_sky(chains, params, data;
             plot_rv_phasefold(chains, params, data; planet = planet_idx,
                               n_draws, credmass, subtract_gp, robust_ylim,
                               ylim_instruments, ylim_exclude, inst_palette, color_by,
-                              bin, gaia_rv_alpha, line_draw = S.sky_draw_idx,
+                              bin, gaia_rv_alpha, point_alpha, line_draw = S.sky_draw_idx,
                               _into = (fz, fz[1, 1]))
             axz = _am_sky_axis(fz[2, 1])
             _am_draw_sky!(axz, S, [S.zoom]; frame = frame_zoom)
