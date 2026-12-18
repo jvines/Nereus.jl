@@ -95,4 +95,27 @@ end
             @test Nereus._kw_for(f, kw) == (; ylim_instruments = ["HARPS"])
         end
     end
+
+    # Instruments named in `ylim_instruments` set the limits together, however
+    # imprecise one is against another (Gaia at 150 m/s with FEROS at 2 m/s):
+    # the 10x instrument cut only applies to the default choice. A student's
+    # FEROS + PUCHEROS fold could not frame PUCHEROS any other way.
+    @testset "named instruments set the limits together" begin
+        @test Nereus._ylim_inst_factor(nothing) == 10
+        @test Nereus._ylim_inst_factor(["FEROS", "Gaia"]) == Inf
+        for (name, mk) in (("timeseries", kw -> plot_rv_timeseries(chains, params, data; kw...)),
+                           ("phasefold", kw -> plot_rv_phasefold(chains, params, data; n_draws = 200, kw...)))
+            @testset "$name" begin
+                ax, ax_r = _axes(mk((; ylim_instruments = ["FEROS", "Gaia"])))
+                lo, hi = ax.limits[][2]
+                @test hi - lo > 1000                   # the Gaia scatter (±900) is framed
+                rlo, rhi = ax_r.limits[][2]
+                @test rhi - rlo > 1000                 # and so are the Gaia residuals
+                # without naming them, ylim_exclude = [] still leaves Gaia out (10x)
+                ax2, _ = _axes(mk((; ylim_exclude = String[])))
+                lo2, hi2 = ax2.limits[][2]
+                @test hi2 - lo2 < 400
+            end
+        end
+    end
 end
