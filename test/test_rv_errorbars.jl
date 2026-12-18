@@ -18,13 +18,21 @@ end
 # the colour a plot was given (a Colorant, or the per-point values of a colormap)
 _col(p) = (c = p.color[]; c isa Tuple ? c[1] : c)
 
+# same colour: one Colorant, or the same per-point colormap values (bars carry
+# them as Float64, markers as Float32)
+_samecol(a, b) = a isa AbstractVector && b isa AbstractVector ?
+    length(a) == length(b) && all(isapprox.(Float64.(a), Float64.(b); rtol = 1e-6)) :
+    isequal(a, b)
+
 # Every error bar opaque (or at `alpha`), whiskered, 2.5 px, in a colour some
-# marker of the same axis carries; every data marker 8 px at the same alpha.
+# marker of the same axis carries; every data marker 10 px with a 0.7 px stroke
+# at the same alpha. Data markers are the axis's own scatters (Errorbars draws
+# its whiskers as a scatter of its own).
 function _check_rv_errorbars(fig; alpha = 1.0)
     for ax in filter(c -> c isa Axis, fig.content)
         ebs = Any[]; scs = Any[]
-        visit(p) = (p isa _MKE.Errorbars && push!(ebs, p);
-                    p isa _MKE.Scatter && push!(scs, p); foreach(visit, p.plots))
+        visit(p) = p isa _MKE.Errorbars ? push!(ebs, p) :
+                   p isa _MKE.Scatter ? push!(scs, p) : foreach(visit, p.plots)
         foreach(visit, ax.scene.plots)
         isempty(ebs) && continue
         mcols = [_col(s) for s in scs]
@@ -32,10 +40,13 @@ function _check_rv_errorbars(fig; alpha = 1.0)
             @test p.alpha[] == alpha
             @test p.whiskerwidth[] == Nereus.RV_ERRBAR.whiskerwidth > 0
             @test p.linewidth[] == Nereus.RV_ERRBAR.linewidth == 2.5
-            @test any(isequal(_col(p)), mcols)
+            @test any(c -> _samecol(_col(p), c), mcols)
+            # whiskers: no marker stroke (the theme's would box them in black)
+            @test all(c -> !(c isa _MKE.Scatter) || c.strokewidth[] == 0, p.plots)
         end
         for s in scs
-            @test s.markersize[] == Nereus.RV_MARKERSIZE
+            @test all(==(Nereus.RV_MARKERSIZE), s.markersize[])
+            @test s.strokewidth[] ≈ Nereus.RV_MARKER_STROKE
             @test s.alpha[] == alpha
         end
     end
@@ -105,11 +116,12 @@ end
         _check_rv_errorbars(Nereus.plot_rm(Chains(ar, vcat(Symbol.(nr), [:lp])), pr, d; n_draws = 20))
     end
 
-    # The activity panels draw RV error bars through the same constant, in colour.
+    # The activity panels draw RV error bars through the same helper, in colour.
     src = f -> read(joinpath(pkgdir(Nereus), "src", "plotting", f), String)
     for f in ("activity_gp_plots.jl", "activity_corr_plots.jl")
         calls = [m.match for m in eachmatch(r"errorbars!\([^;]*;[^)]*\)", src(f))]
         @test !isempty(calls)
-        @test all(c -> occursin("RV_ERRBAR...", c) && occursin("color", c), calls)
+        @test all(c -> occursin("color", c), calls)
+        @test !occursin(r"(?<!_rv_)errorbars!\(", src(f))
     end
 end

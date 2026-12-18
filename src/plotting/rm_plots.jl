@@ -154,10 +154,10 @@ function plot_rm(chains, params, data;
             any(mask) || continue
             hx = hr_of.(data.t_rv[mask]); err = data.rv_err[mask]
             mc = inst_color(i, length(params.config.instruments.rv_names)); mk = inst_marker(i)
-            errorbars!(ax, hx, rm_resid[mask], err; RV_ERRBAR..., color = mc)
+            _rv_errorbars!(ax, hx, rm_resid[mask], err; color = mc)
             scatter!(ax, hx, rm_resid[mask]; color = mc, marker = mk, markersize = RV_MARKERSIZE,
                      strokewidth = RV_MARKER_STROKE, strokecolor = :black, label = params.config.instruments.rv_names[i])
-            errorbars!(ax_r, hx, full_resid[mask], err; RV_ERRBAR..., color = mc)
+            _rv_errorbars!(ax_r, hx, full_resid[mask], err; color = mc)
             scatter!(ax_r, hx, full_resid[mask]; color = mc, marker = mk, markersize = RV_MARKERSIZE,
                      strokewidth = RV_MARKER_STROKE, strokecolor = :black)
         end

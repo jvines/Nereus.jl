@@ -115,14 +115,14 @@ function plot_activity_gp_decomposition(chains, params::Params, data::Data;
     for ii in insts
         mask = decomp.rv_inst .== ii
         # The formal RV errors, as fitted, opaque and under the marker.
-        errorbars!(ax_top, decomp.t_rv[mask], decomp.rv_data[mask], data.rv_err[mask];
-                     RV_ERRBAR..., color = inst_color(ii, n_inst))
+        _rv_errorbars!(ax_top, decomp.t_rv[mask], decomp.rv_data[mask], data.rv_err[mask];
+                     color = inst_color(ii, n_inst))
         scatter!(ax_top, decomp.t_rv[mask], decomp.rv_data[mask];
                    color = inst_color(ii, n_inst), marker = inst_marker(ii),
                    markersize = RV_MARKERSIZE, strokewidth = RV_MARKER_STROKE, strokecolor = :black)
-        errorbars!(ax_bot, decomp.t_rv[mask], decomp.rv_corrected[mask],
+        _rv_errorbars!(ax_bot, decomp.t_rv[mask], decomp.rv_corrected[mask],
                      decomp.rv_corrected_err[mask];
-                     RV_ERRBAR..., color = inst_color(ii, n_inst))
+                     color = inst_color(ii, n_inst))
         scatter!(ax_bot, decomp.t_rv[mask], decomp.rv_corrected[mask];
                    color = inst_color(ii, n_inst), marker = inst_marker(ii),
                    markersize = RV_MARKERSIZE, strokewidth = RV_MARKER_STROKE, strokecolor = :black)

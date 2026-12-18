@@ -267,7 +267,7 @@ function plot_rv_activity_corr(chains, params, data;
                     lines!(ax, xs, q[4, :]; color = :black, linewidth = 3)
                     r == 2 && hlines!(ax, 0; color = NEREUS_COLORS.zero_line,
                                       linestyle = :dash, linewidth = MODEL_LW)
-                    errorbars!(ax, xo, yo, eo; RV_ERRBAR..., color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
+                    _rv_errorbars!(ax, xo, yo, eo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
                                colorrange = (0, span_t), alpha = data_alpha)
                     scatter!(ax, xo, yo; color = tt[ok] .- tmin, colormap = NEREUS_CMAP,
                              colorrange = (0, span_t), marker = :circle, markersize = RV_MARKERSIZE,

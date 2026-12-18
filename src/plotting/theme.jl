@@ -73,6 +73,17 @@ const RV_MARKER_STROKE = 0.7
 _pt_alpha(point_alpha, a::Real = 1.0) =
     point_alpha === nothing ? Float64(a) : min(Float64(point_alpha), Float64(a))
 
+# An RV error bar (`RV_ERRBAR`, colour and alpha from the caller). Errorbars draws
+# its whiskers as a scatter, which would take the theme's black marker stroke
+# and turn each whisker into an outlined box: they are drawn without one.
+function _rv_errorbars!(ax, args...; kw...)
+    p = errorbars!(ax, args...; RV_ERRBAR..., kw...)
+    for c in p.plots
+        c isa Makie.Scatter && (c.strokewidth[] = 0)
+    end
+    return p
+end
+
 # Figure sizes in pixels (100 dpi equivalent of EMPEROR's inch sizes)
 const FIG_RV   = (1000, 1000)   # 10×10 inches
 # RM anomaly is a two-panel stacked figure sharing one x-axis, so a 10x10 square

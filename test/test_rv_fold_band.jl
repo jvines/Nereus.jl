@@ -486,7 +486,7 @@ end
                     ebg = only(p for p in eb if length(p[1][]) == 15)
                     ebh = only(p for p in eb if length(p[1][]) == n - 15)
                     @test ebg.alpha[] ≈ want[2] && ebh.alpha[] == 1.0
-                    @test only(sc).alpha[] ≈ min(want[1], f === plot_rv_phasefold ? 0.9 : 1.0)
+                    @test only(sc).alpha[] ≈ want[1]        # no data-count alpha on the fold
                 end
             end
         end
@@ -519,7 +519,7 @@ end
             ok_c = c isa AbstractVector{<:Real} ? true :
                    c isa AbstractVector ? all(x -> _FMk.to_color(x).alpha == 1, c) :
                    _FMk.to_color(c).alpha == 1
-            ok_c && a == 1 && p.linewidth[] == Nereus.ERRBAR_LW
+            ok_c && a == 1 && p.linewidth[] == Nereus.RV_ERRBAR.linewidth
         end
         # two instruments
         rng = MersenneTwister(2)
