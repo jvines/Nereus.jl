@@ -60,11 +60,11 @@ const HIST_ALPHA = 0.5
 const MODEL_LW = 2
 const ERRBAR_LW = 1.75
 # RV error bars: in the marker's own colour, opaque (no alpha unless the user
-# passes `point_alpha` or `gaia_rv_alpha`), 2.5 px with whiskers, drawn under a
+# passes `point_alpha` or `gaia_rv_alpha`), 2.5 px, plain (no caps), drawn under a
 # 10 px marker whose thin (0.7 px) black stroke leaves its colour visible; a
 # typical error sticks out past it. The thin (1.75 px) bars under 13 px markers,
 # faded by a data-count alpha, read as no error bars at all.
-const RV_ERRBAR = (linewidth = 2.5, whiskerwidth = 7)
+const RV_ERRBAR = (linewidth = 2.5, whiskerwidth = 0)
 const RV_MARKERSIZE = 10
 const RV_MARKER_STROKE = 0.7
 
@@ -73,16 +73,8 @@ const RV_MARKER_STROKE = 0.7
 _pt_alpha(point_alpha, a::Real = 1.0) =
     point_alpha === nothing ? Float64(a) : min(Float64(point_alpha), Float64(a))
 
-# An RV error bar (`RV_ERRBAR`, colour and alpha from the caller). Errorbars draws
-# its whiskers as a scatter, which would take the theme's black marker stroke
-# and turn each whisker into an outlined box: they are drawn without one.
-function _rv_errorbars!(ax, args...; kw...)
-    p = errorbars!(ax, args...; RV_ERRBAR..., kw...)
-    for c in p.plots
-        c isa Makie.Scatter && (c.strokewidth[] = 0)
-    end
-    return p
-end
+# An RV error bar: `RV_ERRBAR`, colour and alpha from the caller.
+_rv_errorbars!(ax, args...; kw...) = errorbars!(ax, args...; RV_ERRBAR..., kw...)
 
 # Figure sizes in pixels (100 dpi equivalent of EMPEROR's inch sizes)
 const FIG_RV   = (1000, 1000)   # 10×10 inches

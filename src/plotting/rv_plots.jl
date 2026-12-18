@@ -549,7 +549,7 @@ eight more; see `CLASSICAL_INST_COLORS`). In a job config it goes in
 colormap with a BJD colorbar; instruments keep their markers and the legend);
 `color_by = :instrument` (default) is the per-instrument colouring above.
 Points are 10 px (0.7 px black stroke), each over an opaque error bar in its own colour (2.5 px,
-whiskered); `point_alpha` makes points and bars translucent (also taken by
+no caps); `point_alpha` makes points and bars translucent (also taken by
 `plot_rv_timeseries`, `plot_rv_phasefold_astrom_sky` and `plot_rv_activity_corr`).
 The fold is one drawn solution (`_fold_band`): the line is the Keplerian of
 the sky orbit's medoid draw when the planet has a sky orbit (else the RV
