@@ -621,6 +621,11 @@ end
 # is a value, never a pathology. It is named in the `:ok` message instead. Its
 # upper bound is still checked: a jitter railing high is a real noise excess
 # the prior truncated.
+#
+# So is any parameter piled at a lower bound of 0 that is its physical floor
+# (`at_physical_floor`: b, e, K, Rp/R★, dilution, ...): a central transit, a
+# circular orbit or an undiluted light curve is a value, not the prior's doing.
+# Also named in the message. A nonzero lower bound is the user's and is checked.
 
 _sym_set(::Nothing) = Set{Symbol}()
 _sym_set(xs) = Set{Symbol}(_to_sym(x) for x in xs)
@@ -653,6 +658,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
     jit = _sym_set(jitter)
     seam_msgs = String[]
     at_zero = String[]                    # jitters consistent with zero
+    at_floor = String[]                   # others at a physical floor of 0 (`at_physical_floor`)
     jit_hi = String[]                     # jitters piled at their upper bound
     # Angles whose prior covers only part of their range (`angle_range`:
     # name => the full range, "[0, 2π)" or "[0, π]"). A rail there is the
@@ -700,6 +706,13 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
         (p in jit && !is_circ && (med_rail_hi || frac_hi > edge_mass_frac)) &&
             push!(jit_hi, string(p))
 
+        if !(p in jit) && !is_circ && at_physical_floor(string(p), lo0) &&
+           (med_rail_lo || frac_lo > edge_mass_frac)
+            push!(at_floor, string(p))
+            med_rail_lo = false
+            frac_lo = 0.0
+        end
+
         if is_circ && (med_rail_lo || med_rail_hi ||
                        frac_lo > edge_mass_frac || frac_hi > edge_mass_frac)
             f = max(frac_lo, frac_hi)
@@ -734,11 +747,14 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
         "needs, and the other parameters (the orbit, the other jitters) absorb the " *
         "excess. Widen the prior (e.g. sigma_<inst> ~ LogUniform(0.1, 2e4) m/s)."
 
+    floor_note = isempty(at_floor) ? "" :
+        "; at a physical floor of 0 (a value the parameter takes, not a rail): " *
+        join(at_floor, ", ")
     if isempty(offenders)
         return FitHealthCheck(:prior_rail, :ok,
             "no parameter railed against a prior bound" *
             (isempty(at_zero) ? "" : "; jitter at zero (a jitter can be zero; " *
-                                     "not a rail): " * join(at_zero, ", ")))
+                                     "not a rail): " * join(at_zero, ", ")) * floor_note)
     else
         parts = String[]
         isempty(rail_msgs) || push!(parts, "prior-edge rail: " * join(rail_msgs, "; "))
@@ -755,7 +771,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
             "engine that moves the seam (pt_emcee, pt_whitening, " *
             "transdim_pt_emcee, pt) or write the prior window so the posterior " *
             "is interior (e.g. U(-π, π) for an angle near 0)")
-        msg = join(parts, "; ")
+        msg = join(parts, "; ") * floor_note
         return FitHealthCheck(:prior_rail, :fail, msg,
                               sort(offenders; by = x -> -x[2]))
     end

@@ -455,7 +455,8 @@ function science_fitted(chains, params::Params)
             is_ang && ((lo, hi) = (e.to_unit(lo), e.to_unit(hi)))
             rail, side = _railed(d["ci3"], lo, hi,
                                  is_ang ? nothing : log_scale_shift(ps);
-                                 floor_ok = name in jit)
+                                 floor_ok = name in jit ||
+                                            at_physical_floor(name, bounds(ps)[1]))
             d["railed"] = rail
             rail && (d["railed_bound"] = side)
             # An angle whose prior covers only part of its range: the rail is

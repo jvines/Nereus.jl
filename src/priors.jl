@@ -1414,6 +1414,24 @@ function physical_bounds(param_name::AbstractString)
 end
 
 """
+    at_physical_floor(param_name, lo) -> Bool
+
+Whether a prior's lower bound `lo` is the parameter's physical floor of zero
+(`PHYSICAL_BOUNDS`): b ≥ 0, e ≥ 0, K ≥ 0, Rp/R★ ≥ 0, dilution ≥ 0, a GP
+amplitude ≥ 0, ... A posterior piled there is at a value the quantity takes (a
+central transit, a circular orbit, an undiluted light curve, no signal), not
+held by the prior, so no rail check flags it: fit_health's `prior_rail`, the
+science tables' `railed`, as the MAP's `railed` already did not
+(src/samplers/map.jl). A nonzero lower bound is the user's choice and stays
+checked. TIC 275647095: a dilution at 0.003 on U(0, 1) and a circular fit's
+b_k1 with 25% of its draws within 1% of 0 each failed the fit's health.
+"""
+function at_physical_floor(param_name::AbstractString, lo::Real)
+    plo = physical_bounds(param_name)[1]
+    return plo == 0 && lo == 0
+end
+
+"""
     validate_physical(param_name::AbstractString, ps::PriorSpec)
 
 Assert that `ps` is physically consistent with the named parameter.

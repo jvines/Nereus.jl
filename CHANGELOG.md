@@ -3,6 +3,14 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## 0.9.21
+
+- **pt_emcee's adaptive ladder equalises.** With `adapt_ladder = true`, pt_emcee moved its rungs on the swap acceptance of each 50-step window's last step alone, through the Vousden update, so it barely moved them: on a 24-rung TIC 275647095 joint fit the hottest pair swapped at 0.003 through burn-in and sampling while the others reached 0.1. It now counts the whole window and by default puts the rungs at equal steps of the cumulative swap rejection, as `transdim_pt_emcee` does (`ladder_adapt_method = :barrier`; `:vousden` keeps the old update on the counted window), and warns at the end of burn-in if a pair is still below 0.2. Runs without `adapt_ladder` are unchanged; a checkpoint of an adapted run from before this does not resume.
+
+- **Swap rates report the kept draws.** pt_emcee, transdim_pt_emcee and pt_whitening reported (and fit_health's `tempering_ladder` judged) swap acceptance counted from step 1, burn-in included, so an adapted ladder was judged partly by its earlier rungs and the reported mean crept up through sampling. `acceptance_swap`, the progress line and `progress.jsonl` now count the steps after burn-in (burn-in lines still show the run so far).
+
+- **A physical floor of 0 is not a rail.** A posterior at a lower bound of 0 that is the parameter's physical floor (b, e, K, Rp/R★, dilution, ... in `PHYSICAL_BOUNDS`) failed `prior_rail` and was flagged `railed` in the science tables: a circular fit's `b_k1` and a dilution at 0.003 on U(0, 1) each failed the fit's health. A central transit, a circular orbit or an undiluted light curve is a value the quantity takes; these are now named in the check's message instead (`at_physical_floor`), as the MAP's `railed` already treated them. A lower bound you chose (P in [6, 24], b from 0.1) and every upper bound are still checked.
+
 ## 0.9.20
 
 - **`ylim_instruments` frames every instrument it names.** An instrument whose median error is over 10x the best one's did not set the RV y-limits even when `ylim_instruments` named it, so a FEROS + PUCHEROS fold could not frame its PUCHEROS points or residuals. Named instruments now set the limits however imprecise; the 10x cut applies only to the default choice (every instrument but Gaia RVS).

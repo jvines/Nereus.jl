@@ -424,7 +424,14 @@ end
         # without accepting any other health regression.
         @test checks["evidence_precision"]["status"] == "warn"
         @test occursin("hybrid ln Z error", checks["evidence_precision"]["message"])
-        @test all(check["status"] == "ok" for (name, check) in checks if name != "evidence_precision")
+        # Its cause, now that swaps are counted over the kept draws: the static
+        # geometric ladder stops swapping between rungs 2 and 3 once the cold
+        # rungs settle on the planet (0.0 after burn-in; the run total, burn-in
+        # included, hid it). `adapt_ladder = true` takes every pair to ~0.6 here
+        # and the evidence to ±0.5 (test_ladder_kept_swaps.jl).
+        @test checks["tempering_ladder"]["status"] == "warn"
+        @test all(check["status"] == "ok" for (name, check) in checks
+                  if !(name in ("evidence_precision", "tempering_ladder")))
         @test s["fit_health"]["overall"] == "warn"
         ch, _ = Nereus.load_chains(joinpath(cfg["output_dir"], "chains.nc"))
         @test :phic_k1 in names(ch)                     # the default is the transit phase now

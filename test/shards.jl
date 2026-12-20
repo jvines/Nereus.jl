@@ -289,6 +289,7 @@ const TEST_UNITS = [
     (name = "test_transdim_likelihood_off.jl", seconds = 300, files = ["test_transdim_likelihood_off.jl"]),
     (name = "test_transdim_offset_shift.jl", seconds = 90, files = ["test_transdim_offset_shift.jl"]),
     (name = "test_ladder_adapt.jl", seconds = 30, files = ["test_ladder_adapt.jl"]),
+    (name = "test_ladder_kept_swaps.jl", seconds = 120, files = ["test_ladder_kept_swaps.jl"]),
     # Planet-count report, one convergence verdict, evidence reliability flag.
     (name = "test_transdim_k_report.jl", seconds = 120, files = ["test_transdim_k_report.jl"]),
     # run_job's and fit_*'s post-fit stage lines and timings.

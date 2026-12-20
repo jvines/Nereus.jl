@@ -624,7 +624,7 @@ end
 # every kept draw after it. Non-finite numbers are written as null.
 function _pt_progress_record(; step::Int, n_steps::Int, n_burnin::Int, final::Bool,
                              elapsed::Float64, rate::Float64, n_evals::Int,
-                             accept_within, propose_within, accept_swap, propose_swap,
+                             accept_within, propose_within, swap_counts,
                              lp::NTuple{2,Float64}, diag, window,
                              names::AbstractVector{<:AbstractString}, stray_resets::Int = 0)
     r(x, d) = isfinite(x) ? round(x; digits = d) : nothing
@@ -633,7 +633,7 @@ function _pt_progress_record(; step::Int, n_steps::Int, n_burnin::Int, final::Bo
     sumd(f, d) = diag === nothing ? nothing : r(getfield(diag, f), d)
     worst(f) = diag === nothing || getfield(diag, f) == 0 ? nothing :
                names[getfield(diag, f)]
-    sw = _pt_swap_summary(accept_swap, propose_swap)
+    sw = _pt_swap_summary(swap_counts...)
     n_prop = sum(propose_within)
     return (; time = Dates.format(Dates.now(Dates.UTC), "yyyy-mm-ddTHH:MM:SS") * "Z",
               step, n_steps, n_burnin, phase = step <= n_burnin ? "burn" : "sample",
@@ -1491,6 +1491,17 @@ in place.
   worst R-hat ≤ 1.010 and ESS ≥ 17k.
 - `betas::Union{Nothing,Vector{Float64}}=nothing` — explicit β ladder
   (descending β[1]=1). Default: geometric from 1 down to `beta_min`.
+- `adapt_ladder::Bool=false` — move the rungs during burn-in to equalise swap
+  acceptance, holding β = 1 and the hottest rung; the ladder is frozen from
+  `n_burnin` on. Every `ladder_adapt_window` (50) steps the swaps counted over
+  the window move the rungs: `ladder_adapt_method = :barrier` (default) puts
+  them at equal steps of the cumulative swap rejection (Syed+ 2022);
+  `:vousden` is the Vousden+ 2016 update with gain
+  `ladder_adapt_K / (t / window + ladder_adapt_ν0)`. Until 0.9.20 pt_emcee ran
+  the Vousden update on the acceptance of the window's last step alone: on a
+  24-rung TIC 275647095 fit the hottest pair swapped at 0.003 through burn-in
+  and sampling while the rest reached 0.1. At the end of burn-in a pair still
+  below 0.2 gets the same warning as in `transdim_pt_emcee`.
 - `stretch_a::Float64=2.0` — Goodman-Weare stretch parameter.
 - `de_move::Real=DE_MOVE_DEFAULT` (0.5) — per walker and step, the probability
   of a differential-evolution move, x' = x + γ(x_j − x_k) + ε with j ≠ k from
@@ -1807,6 +1818,7 @@ in place.
     ladder_adapt_window::Int = 50,
     ladder_adapt_ν0::Real = 10.0,
     ladder_adapt_K::Real = 1.0,
+    ladder_adapt_method::Symbol = :barrier,
     laplace_switch_tol::Real = 50.0,
     swap_min::Real = 0.05,
     bridge_headline::Bool = true,
@@ -1874,6 +1886,8 @@ in place.
             "map_init and map_fixed require init_strategy = :map_scatter and init = nothing"))
     ladder_adapt_ν0 = Float64(ladder_adapt_ν0)
     ladder_adapt_K  = Float64(ladder_adapt_K)
+    ladder_adapt_method in _LADDER_ADAPT_METHODS || throw(ArgumentError(
+        "sample_pt_emcee: ladder_adapt_method must be one of $(_LADDER_ADAPT_METHODS)"))
     ck_path = checkpoint === nothing ? nothing : String(checkpoint)
     resume && ck_path === nothing && throw(ArgumentError(
         "resume = true needs `checkpoint`, the state file to continue from"))
@@ -2014,6 +2028,9 @@ in place.
     ck_fp = run_fingerprint(params, data; n_temps, n_walkers = n_walkers_eff,
         n_burnin, thin, seed, stretch_a, ladder = copy(βs), adapt_ladder,
         ladder_adapt_window, ladder_adapt_ν0, ladder_adapt_K, untemper_transit,
+        # the window-summed update replaced the last-step one: an adapted run's
+        # checkpoint from before it ran another kernel
+        (adapt_ladder ? (; ladder_adapt_method = String(ladder_adapt_method)) : (;))...,
         prune_stranded, node_flip, _burnin_hold_fp(hold, params)...,
         (stray_reset ? (; stray_reset = true, stray_dlnp = Float64(stray_dlnp), stray_every) : (;))...,
         _de_fp(p_de)..., _period_jump_fp(pj_plan === nothing ? 0.0 : p_pj)...,
@@ -2286,6 +2303,13 @@ in place.
     propose_within = zeros(Int, n_temps)
     accept_swap    = zeros(Float64, n_temps - 1)
     propose_swap   = zeros(Int, n_temps - 1)
+    # The same, counted over the kept draws only (steps after burn-in). The
+    # ladder they report on is the one the draws were taken with; the counts
+    # above include burn-in, an adapted ladder's earlier rungs among them.
+    accept_swap_s  = zeros(Float64, n_temps - 1)
+    propose_swap_s = zeros(Int, n_temps - 1)
+    lad_acc  = zeros(Int, n_temps - 1)   # swap counts since the last ladder update
+    lad_prop = zeros(Int, n_temps - 1)
     # The DE move's own tally per rung (`de_move`); the two above count the
     # stretch move alone, as they always have.
     de_proposed    = zeros(Int, n_temps)
@@ -2565,6 +2589,8 @@ in place.
         n_evals_atomic[] = ck.n_evals::Int
         _history_restore!(β_hist, ck.β_hist, step0)
         _history_restore!(swap_hist, ck.swap_hist, step0)
+        # swap counts of the ladder window in progress (absent in older checkpoints)
+        hasproperty(ck, :lad_acc) && (lad_acc .= ck.lad_acc; lad_prop .= ck.lad_prop)
         _history_restore!(smd_hist, ck.smd_hist, step0)
         keep_idx = ck.keep_idx::Int
         for f in fieldnames(EvidenceAccumulator)
@@ -2581,6 +2607,8 @@ in place.
         _restore_windows!(params, ck.windows, (target.transform,))
         merge!(recut_moved, ck.recut_moved)
         b_end, b_last, b_passes = _burnin_resume(ck, step0, n_burnin, b_cap, ext_on)
+        _swap_kept_restore!(accept_swap_s, propose_swap_s, ck, swap_hist, b_end, step0,
+                            n_walkers_eff)
         _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, b_end)
         # The spin-flip axis the saved walkers were canonicalised by (src/circular.jl).
         hasproperty(ck, :spin_axis) && (params.layout.spin_axis .= ck.spin_axis)
@@ -2678,6 +2706,7 @@ in place.
                 log_ratio = Δβ * (ll2 - ll1)
                 propose_swap[t] += 1
                 window_props[t] += 1
+                step > b_end && (propose_swap_s[t] += 1)
                 if log(rand(rng_master)) < log_ratio
                     smd_hist[step, t] += _swap_distance(state, t, w, w2, smd_scale)
                     for d in 1:n_dim
@@ -2692,6 +2721,7 @@ in place.
                     logL_arr[t + 1, w2]   = ll1
                     accept_swap[t] += 1
                     window_accs[t] += 1
+                    step > b_end && (accept_swap_s[t] += 1)
                 end
             end
             # A rejected proposal moved nothing: it counts as zero distance.
@@ -2699,33 +2729,27 @@ in place.
             smd_hist[step, t]  /= window_props[t]
         end
 
-        # ---- Adaptive β-ladder (Vousden+ 2016 Algorithm 1, eq 12) ----
-        # Update during burn-in only. Adjusts inverse-temp spacings to
-        # equalize per-pair swap acceptance, keeping β[1]=1.0 fixed
-        # (cold) and β[end] fixed at its initial hot value.
-        # Diminishing-adaptation: γ_t = 1/((t/window) + ν0).
-        if adapt_ladder && step <= n_burnin && step % ladder_adapt_window == 0 &&
-           n_temps >= 3
-            γt = ladder_adapt_K / ((step / ladder_adapt_window) + ladder_adapt_ν0)
-            T = 1.0 ./ βs   # temperatures, ascending from T=1 to T=∞ (β=0)
-            α = [window_props[i] > 0 ? window_accs[i] / window_props[i] : 0.0
-                  for i in 1:(n_temps - 1)]
-            # Update interior temperatures (i = 2..n_temps-1):
-            #   d log(T_i - T_{i-1}) = γ × (α_{i-1} - α_i)
-            # so T_i ← T_{i-1} + (T_i - T_{i-1}) × exp(γ × (α_{i-1} - α_i))
-            for i in 2:(n_temps - 1)
-                spacing = T[i] - T[i - 1]
-                T[i] = T[i - 1] + spacing * exp(γt * (α[i - 1] - α[i]))
+        # Adaptive ladder, burn-in only (src/samplers/ladder_adapt.jl), as in
+        # transdim_pt_emcee. The acceptances are counted over the whole
+        # adaptation window: until 0.9.20 this read the window's last step alone
+        # (one step's swaps) through the Vousden update, and on a 24-rung joint
+        # fit the hottest pair sat at 0.003 for all of burn-in. `:barrier`
+        # (default) puts the rungs at equal steps of the cumulative rejection;
+        # `:vousden` keeps the Vousden+ 2016 update.
+        if adapt_ladder && n_temps >= 3 && step <= n_burnin
+            lad_acc  .+= window_accs
+            lad_prop .+= window_props
+            if step % ladder_adapt_window == 0 || step == n_burnin
+                α = [lad_prop[i] > 0 ? lad_acc[i] / lad_prop[i] : 0.0 for i in 1:(n_temps - 1)]
+                if step == n_burnin
+                    msg = _ladder_end_message(βs, α, n_temps)
+                    msg === nothing || @warn "sample_pt_emcee: " * msg
+                end
+                βs .= ladder_adapt_method === :barrier ? _ladder_barrier(βs, α) :
+                      _ladder_vousden(βs, α, ladder_adapt_K /
+                                      ((step / ladder_adapt_window) + ladder_adapt_ν0))
+                fill!(lad_acc, 0); fill!(lad_prop, 0)
             end
-            # Keep T strictly increasing
-            for i in 2:(n_temps - 1)
-                T[i] = max(T[i], T[i - 1] + 1e-6)
-            end
-            # Convert back to β; pin endpoints
-            new_betas = 1.0 ./ T
-            new_betas[1] = βs[1]           # keep cold β=1
-            new_betas[end] = βs[end]       # keep hot β fixed
-            βs .= new_betas
         end
         β_hist[step, :] .= βs
         n_done = step
@@ -2927,7 +2951,8 @@ in place.
             _pt_log_line(plog, plog_warned; step, n_steps, n_burnin = b_end,
                 final = false, elapsed = el, rate = (step - step0) / max(el, 1e-9),
                 n_evals = n_evals_atomic[], accept_within, propose_within,
-                accept_swap, propose_swap,
+                swap_counts = _swap_phase(accept_swap, propose_swap,
+                                          accept_swap_s, propose_swap_s),
                 lp = _pt_cold_lp(state, logπ_arr, logL_arr, flat_shift),
                 diag = burn_check ? bdiag : pdiag,
                 window = burn_check ? _pt_burn_window(step, burn_stride, burn_count) :
@@ -2957,8 +2982,9 @@ in place.
                               # and R-hat happily certifies convergence to it.
                               # mean/min over the adjacent pairs, and which pair
                               # is the min. One rung (n_temps = 1) has no swaps.
-                              :swap => _pt_swap_str(_pt_swap_summary(accept_swap,
-                                                                     propose_swap)),
+                              :swap => _pt_swap_str(_pt_swap_summary(
+                                  _swap_phase(accept_swap, propose_swap,
+                                              accept_swap_s, propose_swap_s)...)),
                               # Cold-rung log-posterior, median/max over walkers.
                               :lp => string(_pt_lp_str(lp_med), "/", _pt_lp_str(lp_max)),
                               # mean/worst over science params; ESS is
@@ -2991,10 +3017,12 @@ in place.
             write_checkpoint(ck_path, "pt_emcee", ck_fp, (; step,
                 state, logπ = logπ_arr, logL = logL_arr, betas = βs, rng_master,
                 rngs_h1, rngs_h2, rngs_flip, accept_within, propose_within,
-                accept_swap, propose_swap, flip_proposed, flip_accepted, pruned, stray_resets,
+                accept_swap, propose_swap, accept_swap_s, propose_swap_s,
+                flip_proposed, flip_accepted, pruned, stray_resets,
                 prune_mem = _prune_saved(prune_mem), de_proposed, de_accepted,
                 n_evals = n_evals_atomic[], β_hist = _history_checkpoint(β_hist, step),
                 swap_hist = _history_checkpoint(swap_hist, step),
+                lad_acc = copy(lad_acc), lad_prop = copy(lad_prop),
                 smd_hist = _history_checkpoint(smd_hist, step),
                 keep_idx, samples = _CheckpointSlice(view(samples, 1:keep_idx, :)),
                 lp_samples = _CheckpointSlice(view(lp_samples, 1:keep_idx)), evidence = evidence_acc,
@@ -3017,7 +3045,8 @@ in place.
             _pt_log_line(plog, plog_warned; step, n_steps, n_burnin = b_end,
                 final = true, elapsed = el, rate = (step - step0) / max(el, 1e-9),
                 n_evals = n_evals_atomic[], accept_within, propose_within,
-                accept_swap, propose_swap,
+                swap_counts = _swap_phase(accept_swap, propose_swap,
+                                          accept_swap_s, propose_swap_s),
                 lp = _pt_cold_lp(state, logπ_arr, logL_arr, flat_shift),
                 diag = step > b_end ?
                     _pt_convergence(samples, keep_idx, n_walkers_eff, science_cols;
@@ -3088,7 +3117,8 @@ in place.
         _pt_log_line(plog, plog_warned; step = n_done, n_steps, n_burnin = b_end,
             final = true, elapsed = el, rate = (n_done - step0) / max(el, 1e-9),
             n_evals = n_evals_atomic[], accept_within, propose_within,
-            accept_swap, propose_swap,
+            swap_counts = _swap_phase(accept_swap, propose_swap,
+                                      accept_swap_s, propose_swap_s),
             lp = _pt_cold_lp(state, logπ_arr, logL_arr, flat_shift),
             diag = ended_post ?
                 _pt_convergence(samples, keep_idx, n_walkers_eff, science_cols;
@@ -3165,7 +3195,9 @@ in place.
             ev_report.ti[1]
 
     acc_within = accept_within ./ max.(propose_within, 1)
-    acc_swap   = accept_swap   ./ max.(propose_swap,   1)
+    # Over the kept draws: the ladder the posterior was sampled with.
+    acc_swap   = _swap_rates(_swap_phase(accept_swap, propose_swap,
+                                         accept_swap_s, propose_swap_s)...)
 
     # --- mode-Laplace cross-check + evidence selection (Jose's rule) --------
     # The tempered estimators (TI/SS/H+) fail catastrophically on phase-transition

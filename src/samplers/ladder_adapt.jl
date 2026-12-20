@@ -143,3 +143,51 @@ function _ladder_end_message(βs, acc, n_temps::Integer)
     return head * "the total barrier fits in $need rungs (now $n_temps), so the ladder had not " *
            "settled: lengthen n_burnin"
 end
+
+# ---------------------------------------------------------------------
+# Swap acceptance of the kept draws.
+#
+# The tempered samplers count swaps from step 1, and an adapted ladder spends
+# burn-in on other rungs: a rate over the whole run judged the ladder the
+# posterior was sampled with by the swaps of the ones before it. On a 24-rung
+# adapted pt_emcee run the reported mean climbed from 0.017 to 0.077 through
+# sampling as the burn-in counts were diluted. Each sampler also counts the
+# swaps after burn-in (`accept_swap_s`, `propose_swap_s`); these report on the
+# kept draws, and the cumulative counts stand in only while there are none.
+# ---------------------------------------------------------------------
+
+"""
+    _swap_phase(acc, prop, acc_s, prop_s) -> (acc, prop)
+
+The swap counts to report: those after burn-in (`acc_s`, `prop_s`) once there
+are any, else the cumulative ones.
+"""
+_swap_phase(acc, prop, acc_s, prop_s) = sum(prop_s) > 0 ? (acc_s, prop_s) : (acc, prop)
+
+"""
+    _swap_rates(acc, prop) -> Vector{Float64}
+
+Per-pair swap acceptance from counts (0 for a pair never proposed).
+"""
+_swap_rates(acc, prop) = Float64.(acc) ./ max.(prop, 1)
+
+"""
+    _swap_kept_restore!(acc_s, prop_s, ck, swap_hist, b_end, step0, n_props)
+
+Puts back the after-burn-in swap counts on a resume. A checkpoint written
+before they existed is rebuilt from the per-step swap history (each step
+proposes `n_props` swaps per pair), rows `b_end + 1 : step0`.
+"""
+function _swap_kept_restore!(acc_s, prop_s, ck, swap_hist, b_end::Integer,
+                             step0::Integer, n_props::Integer)
+    if hasproperty(ck, :accept_swap_s)
+        acc_s .= ck.accept_swap_s; prop_s .= ck.propose_swap_s
+        return acc_s, prop_s
+    end
+    fill!(acc_s, 0.0); fill!(prop_s, 0)
+    for i in (b_end + 1):step0, t in eachindex(acc_s)
+        acc_s[t]  += swap_hist[i, t] * n_props
+        prop_s[t] += n_props
+    end
+    return acc_s, prop_s
+end

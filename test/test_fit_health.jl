@@ -63,19 +63,20 @@ _find_check(r, name) = r.checks[findfirst(c -> c.name === name, r.checks)]
 
     @testset "(c) railed against prior bound => :fail (rail)" begin
         rng = MersenneTwister(9)
-        # Eccentricity piled against the hard lower bound at 0.
+        # A period piled against the lower bound of the user's bracket. (Not e
+        # at 0: a physical floor of 0 is a value, `at_physical_floor`.)
         arr = zeros(Float64, 2000, 1, 4)
         for k in 1:4
-            arr[:, 1, k] .= abs.(0.002 .* randn(rng, 2000))   # ~0, bound = 0
+            arr[:, 1, k] .= 6.0 .+ abs.(0.02 .* randn(rng, 2000))   # bound = 6
         end
-        ch = Chains(arr, [:e])
-        r = assess_fit(ch; prior_bounds = Dict(:e => (0.0, 1.0)))
+        ch = Chains(arr, [:P])
+        r = assess_fit(ch; prior_bounds = Dict(:P => (6.0, 24.0)))
 
         @test r.overall === :fail
         rail = _find_check(r, :prior_rail)
         @test rail.status === :fail
         @test occursin("rail", lowercase(rail.message))
-        @test occursin("e", rail.message)
+        @test occursin("P", rail.message)
         # Without prior_bounds the rail check is a no-op (:ok), so the
         # rail itself — not convergence — must be what fails here.
         r_nobounds = assess_fit(ch)
@@ -193,7 +194,12 @@ _find_check(r, name) = r.checks[findfirst(c -> c.name === name, r.checks)]
         end
         ch = Chains(arr, [:sigma_HARPS])
         pb = Dict(:sigma_HARPS => (0.0, 50.0))
-        @test _find_check(assess_fit(ch; prior_bounds = pb), :prior_rail).status === :fail
+        # Zero is also sigma's physical floor, so even unnamed it is no rail.
+        @test _find_check(assess_fit(ch; prior_bounds = pb), :prior_rail).status === :ok
+        # A jitter-like name with no physical floor is a rail until named.
+        chx = Chains(arr, [:noise_scale_X])
+        @test _find_check(assess_fit(chx; prior_bounds = Dict(:noise_scale_X => (0.0, 50.0))),
+                          :prior_rail).status === :fail
         r = assess_fit(ch; prior_bounds = pb, jitter = ["sigma_HARPS"])
         @test r.overall === :ok
         rail = _find_check(r, :prior_rail)
@@ -221,17 +227,18 @@ _find_check(r, name) = r.checks[findfirst(c -> c.name === name, r.checks)]
         @test up.status === :fail
         @test occursin("upper bound", up.message)
 
-        # Only jitters: an eccentricity at 0 next to one still fails.
+        # Only the floor: a period at the user's bound next to a jitter at 0
+        # still fails.
         mix = zeros(Float64, 2000, 2, 4)
         for k in 1:4
-            mix[:, 1, k] .= abs.(0.002 .* randn(rng, 2000))
+            mix[:, 1, k] .= 6.0 .+ abs.(0.02 .* randn(rng, 2000))
             mix[:, 2, k] .= abs.(0.7 .* randn(rng, 2000))
         end
-        mixed = _find_check(assess_fit(Chains(mix, [:e, :sigma_HARPS]);
-                                       prior_bounds = merge(pb, Dict(:e => (0.0, 1.0))),
+        mixed = _find_check(assess_fit(Chains(mix, [:P, :sigma_HARPS]);
+                                       prior_bounds = merge(pb, Dict(:P => (6.0, 24.0))),
                                        jitter = [:sigma_HARPS]), :prior_rail)
         @test mixed.status === :fail
-        @test occursin("e:", mixed.message) && !occursin("sigma_HARPS", mixed.message)
+        @test occursin("P:", mixed.message) && !occursin("sigma_HARPS", mixed.message)
 
         # Science tables: no "railed" flag (and no † footnote) at the floor,
         # still one at the ceiling.

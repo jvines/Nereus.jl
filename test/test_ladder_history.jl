@@ -5,7 +5,8 @@
 # step, and E[log L] against β -- could not be drawn from a Nereus run at all.
 #
 # These tests pin the recorded quantities to numbers the run already reports
-# (the per-step swap rate must average to `acceptance_swap`; the per-rung
+# (the per-step swap rate over the kept draws must average to
+# `acceptance_swap`; the per-rung
 # mean log L plus the head must integrate to the reported TI), so a
 # history that drifts from the run it describes fails here.
 
@@ -61,8 +62,10 @@ using Test, Nereus, Random, Statistics
         @test all(L.betas[s, :] == r.betas for s in 1:n_steps)
 
         # Every step proposes the same number of swaps per pair, so the mean
-        # of the per-step rates IS the run total.
-        @test vec(mean(L.swap_rate; dims = 1)) ≈ r.acceptance_swap atol = 1e-12
+        # of the per-step rates over the kept draws IS the reported rate,
+        # which is counted after burn-in (src/samplers/ladder_adapt.jl).
+        @test vec(mean(L.swap_rate[(n_burnin + 1):end, :]; dims = 1)) ≈
+              r.acceptance_swap atol = 1e-12
         @test all(0 .<= L.swap_rate .<= 1)
 
         # reddemcee's SMD: rejected swaps count as zero distance, so it is zero
@@ -127,7 +130,7 @@ using Test, Nereus, Random, Statistics
         @test L.betas[1, :] != res.betas
         @test all(L.betas[s, :] == res.betas for s in 100:200)
         @test all(==(1.0), L.betas[:, 1])
-        @test vec(mean(L.swap_rate; dims = 1)) ≈ res.acceptance_swap atol = 1e-12
+        @test vec(mean(L.swap_rate[101:end, :]; dims = 1)) ≈ res.acceptance_swap atol = 1e-12
         @test all(L.swap_distance .>= 0)
         @test all(isfinite, L.swap_distance)
         @test all((L.swap_distance .== 0) .| (L.swap_rate .> 0))

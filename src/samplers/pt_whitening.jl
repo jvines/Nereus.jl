@@ -563,6 +563,9 @@ the distinguishing feature of this sampler.
     de_scale       = zeros(n_temps, n_dim)
     accept_swap    = zeros(Float64, n_temps - 1)
     propose_swap   = zeros(Int, n_temps - 1)
+    # the same over the kept draws (steps after burn-in; src/samplers/ladder_adapt.jl)
+    accept_swap_s  = zeros(Float64, n_temps - 1)
+    propose_swap_s = zeros(Int, n_temps - 1)
     n_evals_atomic = Threads.Atomic{Int}(n_temps * n_walkers_eff)
     accept_temp    = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
     propose_temp   = [Threads.Atomic{Int}(0) for _ in 1:n_temps]
@@ -738,6 +741,9 @@ the distinguishing feature of this sampler.
         whitening_active_after = ck.whitening_active_after::Int
         accept_within .= ck.accept_within; propose_within .= ck.propose_within
         accept_swap .= ck.accept_swap; propose_swap .= ck.propose_swap
+        # absent in older checkpoints: the kept-draw counts then start at the resume
+        hasproperty(ck, :accept_swap_s) && (accept_swap_s .= ck.accept_swap_s;
+                                            propose_swap_s .= ck.propose_swap_s)
         flip_proposed .= ck.flip_proposed; flip_accepted .= ck.flip_accepted
         hasproperty(ck, :de_proposed) && (de_proposed .= ck.de_proposed;
                                           de_accepted .= ck.de_accepted)
@@ -862,6 +868,7 @@ the distinguishing feature of this sampler.
             w   = rand(rng_master, 1:n_walkers_eff)
             w2  = rand(rng_master, 1:n_walkers_eff)
             propose_swap[t] += 1
+            step > n_burnin && (propose_swap_s[t] += 1)
 
             if use_whitening
                 buf_k   = swap_buf_k
@@ -909,6 +916,7 @@ the distinguishing feature of this sampler.
                     logπ_arr[t,     w]  = lp_ykp
                     logπ_arr[t + 1, w2] = lp_yk
                     accept_swap[t] += 1
+                    step > n_burnin && (accept_swap_s[t] += 1)
                 end
             else
                 # Standard identity swap.
@@ -926,6 +934,7 @@ the distinguishing feature of this sampler.
                     logL_arr[t,     w]  = logL_arr[t + 1, w2]
                     logL_arr[t + 1, w2] = ll_t
                     accept_swap[t] += 1
+                    step > n_burnin && (accept_swap_s[t] += 1)
                 end
             end
         end
@@ -974,7 +983,10 @@ the distinguishing feature of this sampler.
             acc_rate = total_props > 0 ? total_acc / total_props : 0.0
             update!(pb; n_done = step,
                 fields = (:acc  => round(acc_rate, digits = 3),
-                          :swap => round(sum(accept_swap) / max(sum(propose_swap), 1), digits = 3),
+                          :swap => let (a, n) = _swap_phase(accept_swap, propose_swap,
+                                                            accept_swap_s, propose_swap_s)
+                              round(sum(a) / max(sum(n), 1), digits = 3)
+                          end,
                           :flow => use_whitening ? "on" : "off"))
         end
 
@@ -990,6 +1002,7 @@ the distinguishing feature of this sampler.
                 rngs_h2, rngs_flip, ring = ring[:, 1:maximum(ring_count), :, :],
                 ring_count, ring_head, μ_w, σ_w, whitening_active_after,
                 accept_within, propose_within, accept_swap, propose_swap,
+                accept_swap_s, propose_swap_s,
                 flip_proposed, flip_accepted, de_proposed, de_accepted,
                 n_evals = n_evals_atomic[],
                 keep_idx, samples = _CheckpointSlice(view(samples, 1:keep_idx, :)),
@@ -1064,7 +1077,9 @@ the distinguishing feature of this sampler.
             ev_report.ti[1]
 
     acc_within = accept_within ./ max.(propose_within, 1)
-    acc_swap   = accept_swap   ./ max.(propose_swap,   1)
+    # over the kept draws: the ladder the posterior was sampled with
+    acc_swap   = _swap_rates(_swap_phase(accept_swap, propose_swap,
+                                         accept_swap_s, propose_swap_s)...)
     # Its only log Z is the tempered one: quoted only when the ladder can carry
     # it (`_tempered_quotable`, src/samplers/evidence.jl, as sample_pt_emcee).
     tq_ok, tq_why = _tempered_quotable(βs, acc_swap; swap_min, halves = ev_report.halves)
