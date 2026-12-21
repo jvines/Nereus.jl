@@ -125,7 +125,9 @@ function _detect_railed(x_bounded::AbstractVector{<:Real},
         # A cyclic inclination has no bound to rail against: 0 and π are
         # points it passes through, its chart's edges a seam (src/circular.jl).
         is_cyclic_inclination(ps) && continue
-        lo, hi = bounds(ps)
+        # The span is the prior's bulk and only a wall counts (`rail_window`):
+        # a Gaussian's bound far in its tail has no optimum to rail against.
+        lo, hi, wlo, whi = rail_window(ps)
         (isfinite(lo) && isfinite(hi)) || continue   # only fully-bounded params
         span = hi - lo
         span > 0 || continue
@@ -134,8 +136,8 @@ function _detect_railed(x_bounded::AbstractVector{<:Real},
         # Probe step: a small fraction of the span, pointing INTO the box.
         h = max(10 * tol, 1e-6 * span)
 
-        at_lo = (xi - lo) <= tol
-        at_hi = (hi - xi) <= tol
+        at_lo = wlo && (xi - lo) <= tol
+        at_hi = whi && (hi - xi) <= tol
         (at_lo || at_hi) || continue
 
         # Physical-floor exemption. A parameter resting on a hard

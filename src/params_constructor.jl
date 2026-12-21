@@ -159,6 +159,24 @@ function Params(;
             throw(ArgumentError(
                 "external prior on :rho_s requires use_rho_s=true in parametrization"))
         end
+        # K is sampled under :K_driven: its prior belongs in `priors`, and an
+        # external one would count it twice.
+        ep.quantity === :K && parametrization.mass === :K_driven && throw(ArgumentError(
+            "external prior on :K needs a mass-driven parametrization (mass = " *
+            "\"M_sec_driven\" or \"a_driven\"); under K_driven K_k<k> is sampled, so " *
+            "put its prior in `priors`"))
+        (ep.quantity in (:K, :q) && !ep.per_planet) && throw(ArgumentError(
+            "external prior on :$(ep.quantity) is per planet (per_planet = true)"))
+        if ep.quantity === :K
+            ks = ep.planet == 0 ? eachindex(planet_modes) : (ep.planet:ep.planet)
+            any(k -> k <= length(planet_modes) && has_sb(planet_modes[k]), ks) &&
+                throw(ArgumentError("external prior on :K: an SB2 planet samples " *
+                    "K_A and K_B, so put their priors in `priors` (q = K_A/K_B " *
+                    "takes an external prior)"))
+        end
+        0 <= ep.planet <= max_kplanet || throw(ArgumentError(
+            "external prior on :$(ep.quantity): planet = $(ep.planet) is not in " *
+            "0 (every planet) .. $max_kplanet"))
     end
     for (cat, groups) in sharing
         cat in _VALID_SHARING_CATEGORIES || throw(ArgumentError(

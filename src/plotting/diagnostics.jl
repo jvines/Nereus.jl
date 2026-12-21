@@ -563,7 +563,36 @@ function PairPlots.bodyplot(ax::Makie.Axis, viz::_CornerContour, series,
 end
 
 
-# A corner panel's limits from the full sample: its finite extrema padded 5%, as
+# A corner column's window: its 0.5-99.5% quantile range (the histograms' central
+# 99%, `_histogram_data`), widened by 10% of that range on each side so a smooth
+# tail is kept and only outliers fall outside. `nothing` for a constant or empty
+# column, which clips nothing. One column at a time, so at most one copy.
+function _corner_window(x::AbstractVector)
+    v = filter(isfinite, x)
+    isempty(v) && return nothing
+    lo, hi = quantile!(v, (0.005, 0.995))
+    hi > lo || return nothing
+    w = 0.1 * (hi - lo)
+    return (lo - w, hi + w)
+end
+
+# The draws a corner shows: those inside every column's `_corner_window`. All of
+# them when that would leave none.
+function _corner_kept(cols)
+    n = isempty(cols) ? 0 : length(first(cols))
+    inside = trues(n)
+    for c in cols
+        w = _corner_window(c)
+        w === nothing && continue
+        @inbounds for i in eachindex(inside)
+            inside[i] && !(w[1] <= c[i] <= w[2]) && (inside[i] = false)
+        end
+    end
+    m = count(inside)
+    return (m == n || m == 0) ? (1:n) : findall(inside)
+end
+
+# A corner panel's limits: the extrema of the draws it shows, padded 5% as
 # Makie's autolimits pad. No limits (`(;)`) for a constant or empty column. `f`
 # is the increasing map the panel draws the column through (degree conversion
 # and one whole-turn shift for an angle), applied to the extrema without a copy.
@@ -620,6 +649,13 @@ draws (on a heavy-tailed test parameter the cloud reached about 100 with every
 draw and about 75 thinned, inside the same pinned limits). Pass a larger
 `max_draws`, or `typemax(Int)`, to keep them. Below the cap nothing is thinned.
 
+Draws outside any column's window are left out of every panel: the window is
+that column's 0.5-99.5% quantile range widened by 10% on each side
+(`_corner_window`), so a smooth tail stays and only outliers go. The hexbin and
+the contours span the drawn extrema, so a few draws far out -- LTT 9779's K2
+corner ran P to 1e6 d and K to 80 m/s -- collapsed the posterior into one bin.
+The histograms clip to the same central 99%.
+
 Thinning was measured and rejected as the fix for `:scatter` at 10,000 of
 150,000 draws: the cloud all but vanishes at the same alpha, and the panel limits
 moved with the thinned extrema (now pinned, as above). `rasterize` is not the fix
@@ -663,12 +699,16 @@ function plot_corner(chains, params;
                  draws === nothing ? c : view(c, draws)) for name in pnames]
         to_unit = [_sci_value_transform(c, name, params) for (c, name) in zip(cols, pnames)]
         n_draws = isempty(cols) ? 0 : length(first(cols))
-        keep = 1:max(1, cld(n_draws, max_draws)):n_draws     # every k-th draw
+        # Outliers out (`_corner_window`): the hexbin and the contour grid span
+        # the drawn extrema, so a handful of draws far out squash the posterior
+        # into one bin. LTT 9779's K2 corner ran P to 1e6 d and K to 80 m/s.
+        kept = _corner_kept(cols)
+        keep = kept[1:max(1, cld(length(kept), max_draws)):end]   # every k-th draw
         syms = Tuple(Symbol.(pnames))
         data_nt = NamedTuple{syms}(Tuple(f.(view(c, keep)) for (c, f) in zip(cols, to_unit)))
-        # Thinned: pin each panel to the full sample's range (see docstring).
-        thinned = length(keep) < n_draws
-        axis_kw = Tuple(merge(thinned ? _corner_lims(c, f) : (;),
+        # Pin each panel to the range of the draws inside the window, all of
+        # them, not the thinned ones (see docstring).
+        axis_kw = Tuple(merge(_corner_lims(view(c, kept), f),
                               first(_display_angle(name, params)) ?
                                   (; ticks = _angle_ticks, tickformat = _angle_ticklabels) : (;))
                         for (c, f, name) in zip(cols, to_unit, pnames))

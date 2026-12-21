@@ -1432,6 +1432,29 @@ function at_physical_floor(param_name::AbstractString, lo::Real)
 end
 
 """
+    rail_window(ps, lo = bounds(ps)[1], hi = bounds(ps)[2]) -> (lo_eff, hi_eff, wall_lo, wall_hi)
+
+The part of `[lo, hi]` a prior puts its mass on, and which of `lo`, `hi` are
+walls a posterior can rail against. A Gaussian truncated far in its own tail
+(`N(83.6, 0.04)` on `[0, 1e10]`, the usual "positive" guard) has no wall at a
+bound past 6σ of its mean: the prior's own fall-off, not the bound, ends the
+range. The rail checks (fit_health's `prior_rail`, the science tables,
+the MAP) measure their margin on `[lo_eff, hi_eff]` and test only a side
+that is a wall. Measured on the full `[0, 1e10]`, a 1% margin was 10⁸, so a
+period at 36.4 d and an M₁ at 1.30 M☉ "railed at lower bound 0.0" (HIP 7143,
+astrometry-only, 0.9.20). Every other prior: `(lo, hi, true, true)`.
+"""
+function rail_window(ps::PriorSpec, lo::Real = ps.lo, hi::Real = ps.hi)
+    d = ps.dist
+    g = d isa Distributions.Truncated{<:Distributions.Normal} ? d.untruncated :
+        d isa Distributions.Normal ? d : nothing
+    g === nothing && return (float(lo), float(hi), true, true)
+    blo, bhi = g.μ - 6g.σ, g.μ + 6g.σ
+    return (max(float(lo), blo), min(float(hi), bhi), lo >= blo, hi <= bhi)
+end
+rail_window(ps, lo, hi) = (float(lo), float(hi), true, true)
+
+"""
     validate_physical(param_name::AbstractString, ps::PriorSpec)
 
 Assert that `ps` is physically consistent with the named parameter.

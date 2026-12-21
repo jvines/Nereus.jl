@@ -165,7 +165,8 @@ _sc_group(groups, stem) = groups[findfirst(g -> g.stem == stem, groups)]
         # Thinned, the pinned limits are in degrees too.
         fig = plot_corner(ch, params; params_to_plot = ["P_k1", "Mo_k1"], max_draws = 100)
         ax = only(c for c in fig.content if c isa Axis)
-        lim = Nereus._corner_lims(Nereus._draws(ch, :Mo_k1), rad2deg).lims
+        cs = [Nereus._draws(ch, :P_k1), Nereus._draws(ch, :Mo_k1)]
+        lim = Nereus._corner_lims(cs[2][Nereus._corner_kept(cs)], rad2deg).lims
         save(tempname() * ".png", fig)
         o, w = ax.finallimits[].origin[2], ax.finallimits[].widths[2]
         @test o ≈ lim.low && o + w ≈ lim.high

@@ -43,8 +43,8 @@ no-op relative to the pre-SB2 code path.
 """
     _external_prior_lp(theta, p_idx) -> T
 
-The external priors (`config.external_priors`: a per-planet eccentricity prior,
-a stellar-density prior) that `rv_log_likelihood` adds to its value. They are
+The external priors (`config.external_priors`: per-planet eccentricity, K₁ and
+mass-ratio priors, a stellar-density prior) that `rv_log_likelihood` adds to its value. They are
 priors, not data: `model_stats` subtracts them to report the likelihood alone.
 `-Inf` as soon as one is not finite.
 """
@@ -77,11 +77,31 @@ end
 
 @inline _joint_resid(x, μ, wrap::Bool) = wrap ? rem2pi(x - μ, RoundNearest) : x - μ
 
+# K₁ (m/s) or q = M₂/M₁ of planet `k` for an external prior; `nothing` for a
+# block without either (a PM-only planet).
+function _external_K_q(theta::Theta, k::Int, quantity::Symbol)
+    block = theta.params.layout.planet_blocks[k]
+    if is_sb2(block)
+        quantity === :q && return planet_K_A(theta, k) / planet_K_B(theta, k)
+        return nothing                      # K_A is sampled: refused at build
+    end
+    has_K(block) || return nothing
+    quantity === :K && return planet_K(theta, k)
+    return planet_M_sec(theta, k) / astrom_M_pri(theta)
+end
+
 function _external_prior_lp(theta::Theta{T}, p_idx) where {T}
     lp_ext = zero(T)
     for ep in theta.params.config.external_priors
-        if ep.quantity === :ecc && ep.per_planet
+        if (ep.quantity === :K || ep.quantity === :q) && ep.per_planet
             for k in p_idx
+                ep.planet == 0 || ep.planet == k || continue
+                v = _external_K_q(theta, k, ep.quantity)
+                v === nothing || (lp_ext += logpdf(ep.prior, v))
+            end
+        elseif ep.quantity === :ecc && ep.per_planet
+            for k in p_idx
+                ep.planet == 0 || ep.planet == k || continue
                 _is_ordered_planet(theta.params.layout.planet_blocks[k]) || continue
                 e, _ = planet_e_w(theta, k)
                 lp_ext += logpdf(ep.prior, e)
