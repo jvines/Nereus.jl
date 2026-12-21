@@ -239,6 +239,9 @@ function _warmstart_points(target::NereusTarget, n_chains::Int,
                             n_temps = n_temps, n_walkers = n_walkers_eff,
                             n_steps = n_steps, n_burnin = n_burnin,
                             init_strategy = :prior, seed = seed,
+                            # the fixed ladder pt_emcee ran by default until
+                            # 0.9.21: NUTS and pt_hmc starts stay as they were
+                            adapt_ladder = false,
                             bridge_headline = false, show_progress = false)
         end
         ch = res.chains

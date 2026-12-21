@@ -1491,8 +1491,13 @@ in place.
   worst R-hat ≤ 1.010 and ESS ≥ 17k.
 - `betas::Union{Nothing,Vector{Float64}}=nothing` — explicit β ladder
   (descending β[1]=1). Default: geometric from 1 down to `beta_min`.
-- `adapt_ladder::Bool=false` — move the rungs during burn-in to equalise swap
-  acceptance, holding β = 1 and the hottest rung; the ladder is frozen from
+- `adapt_ladder::Union{Nothing,Bool}=nothing` — move the rungs during burn-in
+  to equalise swap acceptance. The default adapts the built geometric ladder
+  and leaves an explicit `betas` as given; `true` or `false` overrides either.
+  Until 0.9.21 the default was a fixed ladder: on an easy 12.3 d RV target
+  (8 rungs, `beta_min = 1e-7`) one pair of rungs swapped at 0.0 after burn-in
+  and the hybrid ln Z carried ±24.5; adapted, every pair swapped at 0.59-0.63
+  and ln Z ±0.5. The adaptation holds β = 1 and the hottest rung, and holding β = 1 and the hottest rung; the ladder is frozen from
   `n_burnin` on. Every `ladder_adapt_window` (50) steps the swaps counted over
   the window move the rungs: `ladder_adapt_method = :barrier` (default) puts
   them at equal steps of the cumulative swap rejection (Syed+ 2022);
@@ -1814,7 +1819,7 @@ in place.
     max_seconds::Real = Inf,
     max_evals::Real = Inf,
     stop_file::Union{Nothing,AbstractString} = nothing,
-    adapt_ladder::Bool = false,
+    adapt_ladder::Union{Nothing,Bool} = nothing,
     ladder_adapt_window::Int = 50,
     ladder_adapt_ν0::Real = 10.0,
     ladder_adapt_K::Real = 1.0,
@@ -1908,6 +1913,8 @@ in place.
                   "reference — add the transit-only evidence for absolute logZ."
         end
     end
+    # Adapt the ladder Nereus builds; an explicit `betas` is the caller's ladder.
+    adapt_ladder = something(adapt_ladder, betas === nothing)
     betas = betas === nothing ? nothing : collect(Float64, betas)
     params = target.params
     layout = params.layout

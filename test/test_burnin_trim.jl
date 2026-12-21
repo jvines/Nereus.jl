@@ -277,7 +277,7 @@ function _bt_mode_draws(Plo, Phi)
     tg = _bt_target(Plo, Phi)
     r = sample_pt_emcee(tg, tg.data; n_temps = 4, n_walkers = 32, n_steps = 400,
                         n_burnin = 300, seed = 3, show_progress = false,
-                        bridge_headline = false)
+                        bridge_headline = false, adapt_ladder = false)
     nms = Symbol.(tg.params.layout.unfrozen_names)
     X = hcat([vec(Array(r.chains[p])) for p in nms]...)
     iM = findfirst(==(:Mo_k1), nms)
@@ -304,7 +304,7 @@ _bt_cube(r) = r.chains.value.data
 # Disable burn-in-only walker resets so the longer burn-in follows the same trajectory.
 const _BT_PT = (n_temps = 6, n_walkers = 32, seed = 7, de_move = 0.5,
                 show_progress = false, bridge_headline = false, prune_stranded = false,
-                stray_reset = false)
+                stray_reset = false, adapt_ladder = false)  # no adaptation: see "on is the run..."
 
 # pt_emcee's checkpoint at step 1, rewritten: positions on the flat scale the
 # walkers move on, their log π with its Jacobian, and log L.
