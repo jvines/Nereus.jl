@@ -610,9 +610,9 @@ function _validate_config(cfg::AbstractDict)
                 push!(errs, "model.external_priors[$i] missing `quantity`"); continue
             end
             q = String(_get(e, :quantity))
-            q in ("ecc", "rho_s", "joint_normal") || push!(errs,
+            q in ("ecc", "rho_s", "joint_normal", "K", "q") || push!(errs,
                 "model.external_priors[$i].quantity=`$q` unknown " *
-                "(known: ecc, rho_s, joint_normal)")
+                "(known: ecc, rho_s, joint_normal, K, q)")
             if q == "joint_normal"
                 miss = [k for k in ("names", "mean", "cov") if !_has(e, Symbol(k))]
                 if !isempty(miss)
@@ -2121,10 +2121,12 @@ function _build_external_prior(spec)
     pr = _get(spec, :prior; required = true)
     T = _prior_constructor(_get(pr, :type; required = true))
     args = collect(_get(pr, :args; default = Any[]))
-    # :ecc is per-planet, :rho_s is global; default from the quantity so a
-    # config cannot silently pair the wrong scope with the right prior.
-    per_planet = Bool(_get(spec, :per_planet; default = (q === :ecc)))
-    return ExternalPrior(q, T(args...), per_planet)
+    # :ecc, :K and :q are per-planet, :rho_s is global; default from the
+    # quantity so a config cannot silently pair the wrong scope with the right
+    # prior. `planet` (default 0, every planet) picks one.
+    per_planet = Bool(_get(spec, :per_planet; default = (q in (:ecc, :K, :q))))
+    planet = Int(_get(spec, :planet; default = 0))
+    return ExternalPrior(q, T(args...), per_planet, planet)
 end
 
 # ---- Noise models -----------------------------------------------------
@@ -4122,6 +4124,7 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # window: that is where a seam the engine could not cross shows.
         layout = params.layout
         prior_bounds = Dict{Symbol, Tuple{Float64, Float64}}()
+        walls = Dict{Symbol, Tuple{Bool, Bool}}()
         log_scale = Dict{Symbol, Float64}()
         for (nm, ps) in zip(layout.unfrozen_names, layout.unfrozen_priors)
             # A cyclic inclination has no bound to rail against (src/circular.jl):
@@ -4130,7 +4133,10 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
             is_cyclic_inclination(ps) && continue
             lo, hi = sampled_windows !== nothing && haskey(sampled_windows, nm) ?
                      sampled_windows[nm] : bounds(ps)
-            prior_bounds[Symbol(nm)] = (Float64(lo), Float64(hi))
+            # The prior's bulk, and whether each bound is a wall (`rail_window`).
+            elo, ehi, wlo, whi = rail_window(ps, lo, hi)
+            prior_bounds[Symbol(nm)] = (elo, ehi)
+            walls[Symbol(nm)] = (wlo, whi)
             s = log_scale_shift(ps)
             s === nothing || (log_scale[Symbol(nm)] = s)
         end
@@ -4152,7 +4158,7 @@ function _run_fit_health!(cfg, chains, params::Params, summary::Dict;
         # Full-circle angles are relabelled into that window before the rail
         # check (src/circular.jl). A jitter can be zero: its lower bound is not
         # a rail (`jitter_names`).
-        report = assess_fit(chains; limits..., prior_bounds = prior_bounds,
+        report = assess_fit(chains; limits..., prior_bounds = prior_bounds, walls,
                              ensemble = is_ensemble,
                              n_walkers = hasproperty(chains.info, :n_walkers) ?
                                  chains.info.n_walkers : _ensemble_n_walkers(cfg, params),

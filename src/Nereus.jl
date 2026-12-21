@@ -242,7 +242,7 @@ export
     prior_transform, prior_transform!,
     logpdf_sum, prior_to_dict, prior_from_dict,
     # Physical validation
-    PHYSICAL_BOUNDS, extract_base_name, physical_bounds, at_physical_floor, validate_physical,
+    PHYSICAL_BOUNDS, extract_base_name, physical_bounds, at_physical_floor, rail_window, validate_physical,
     # Model configuration
     ExternalPrior, JointNormalPrior,
     CompanionLight, resolve_companion_light, companion_beta, companion_dG,
