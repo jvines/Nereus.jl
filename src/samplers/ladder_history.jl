@@ -27,8 +27,8 @@ is the adjacent rungs `(k, k + 1)`.
 # Fields
 - `betas::AbstractMatrix{Float64}` — `(n_steps, n_temps)`. The ladder at the END of
   each step, i.e. after that step's adaptation, so the last row is
-  `result.betas`. Constant unless `adapt_ladder = true`, and then only up to
-  `n_burnin`.
+  `result.betas`. Constant for a fixed ladder; an adapted one changes only up
+  to `n_burnin`.
 - `swap_rate::AbstractMatrix{Float64}` — `(n_steps, n_temps - 1)`. Fraction of the
   step's swap proposals for each pair that were accepted. Every step proposes
   the same number per pair, so the column means are `result.acceptance_swap`.

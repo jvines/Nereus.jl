@@ -49,7 +49,7 @@ using Test, Nereus, Random, Statistics
         target = mk_target()
         r = sample_pt_emcee(target, target.data; n_temps = n_temps, n_walkers = 20,
                             n_steps = n_steps, n_burnin = n_burnin, seed = 42,
-                            show_progress = false)
+                            adapt_ladder = false, show_progress = false)
         @test hasproperty(r, :ladder)
         L = r.ladder
         @test L isa Nereus.LadderHistory

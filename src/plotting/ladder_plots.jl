@@ -56,8 +56,9 @@ logarithmic axis. `result` is what `sample_pt_emcee` or
 
 Three panels, one line per rung, coloured cold to hot:
 
-  - `T` — the temperatures `1/β`. Flat unless `adapt_ladder = true`, and then
-    they move only during burn-in.
+  - `T` — the temperatures `1/β`. Flat when the ladder is fixed (`adapt_ladder =
+    false`, or explicit `betas` in pt_emcee); adapted rungs move only during
+    burn-in.
   - `T_swap` — the fraction of swap proposals accepted between each pair of
     adjacent rungs. A pair that sinks toward zero has stopped exchanging: the
     rungs below it are sampling on their own, and the cold chain can be

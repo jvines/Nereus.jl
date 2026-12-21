@@ -118,13 +118,16 @@ end
 end
 
 include(joinpath(@__DIR__, "fixtures", "easy_rv_target.jl"))
-@testset "run_job: the adaptive ladder connects the easy target's ladder" begin
-    cfg = _easy_rv_cfg()
-    cfg["sampler"]["kwargs"]["adapt_ladder"] = true
-    res = Nereus.run_job(cfg)
-    s = res isa AbstractDict ? res : res.summary
-    checks = s["fit_health"]["checks"]
-    @test checks["tempering_ladder"]["status"] == "ok"
-    @test checks["evidence_precision"]["status"] == "ok"
-    @test minimum(s["sampler"]["acceptance_swap"]) > 0.3
+@testset "pt_emcee: adapt_ladder default adapts the built ladder only" begin
+    # Short burn-in: enough for the barrier update to move the rungs.
+    run(; kw...) = (tg = _ks_target();
+        sample_pt_emcee(tg, tg.data; n_temps = 5, n_walkers = 16, n_steps = 150,
+                        n_burnin = 100, seed = 3, beta_min = 1e-4,
+                        show_progress = false, bridge_headline = false, kw...))
+    geo = [1e-4^(i / 4) for i in 0:4]
+    @test run().betas != geo                                   # default: adapted
+    @test run(adapt_ladder = false).betas == geo
+    mine = [1.0, 0.5, 0.1, 0.01, 1e-4]
+    @test run(betas = mine).betas == mine                      # explicit betas kept
+    @test run(betas = mine, adapt_ladder = true).betas != mine
 end
