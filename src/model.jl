@@ -1445,27 +1445,39 @@ eccentricity derived from √e sin ω / √e cos ω).
 - `:ecc`   — eccentricity (per-planet, evaluated for each active planet)
 - `:rho_s` — stellar density in SOLAR units, ρ★/ρ☉ with ρ☉ = `RHO_SUN_CGS` ≈ 1.4098 g/cm³, as
   `rho_s` is sampled (global, evaluated once)
+- `:K`     — the primary's RV semi-amplitude K₁ in m/s (per planet), as `planet_K`
+  derives it from M₂, M₁, P, e and sin i under `:M_sec_driven` / `:a_driven`. A
+  published spectroscopic K₁ sets the mass function of an astrometry-only fit
+  (Gaia DR4 epochs, no RVs), where M₁ and M₂ are otherwise degenerate along the
+  photocentre amplitude. Refused under `:K_driven` and on an SB2 block, where K is
+  sampled: put its prior in `priors`.
+- `:q`     — the mass ratio q = M₂/M₁ = K₁/K₂ (per planet): `planet_M_sec / M_pri`,
+  or `K_A / K_B` on an SB2 block. A published SB2 orbit's q, without the RVs.
 
 # Fields
 - `quantity::Symbol`  — which derived quantity
 - `prior::PriorSpec`  — the prior distribution (reuses existing prior system)
-- `per_planet::Bool`  — `true` for per-planet quantities (:ecc), `false` for global (:rho_s)
+- `per_planet::Bool`  — `true` for per-planet quantities (:ecc, :K, :q), `false` for global (:rho_s)
+- `planet::Int`       — the one planet a per-planet prior acts on; 0 (default) for every planet
 
 # Examples
 ```julia
 ExternalPrior(:ecc,   BetaPrior(0.867, 3.03), true)   # Kipping 2013
 ExternalPrior(:rho_s, NormalPrior(1.4, 0.1),  false)   # ρ★ = 1.4 ± 0.1 ρ☉
+ExternalPrior(:K, NormalPrior(21.3, 0.4, 0.0, Inf), true, 1)   # K₁ of companion 1
 ```
 """
 struct ExternalPrior
     quantity::Symbol
     prior::Union{PriorSpec, JointNormalPrior}
     per_planet::Bool
+    planet::Int
 end
 
-ExternalPrior(jp::JointNormalPrior) = ExternalPrior(:joint_normal, jp, false)
+ExternalPrior(q::Symbol, prior, per_planet::Bool) = ExternalPrior(q, prior, per_planet, 0)
+ExternalPrior(jp::JointNormalPrior) = ExternalPrior(:joint_normal, jp, false, 0)
 
-const _VALID_EXTERNAL_QUANTITIES = (:ecc, :rho_s, :joint_normal)
+const _VALID_EXTERNAL_QUANTITIES = (:ecc, :rho_s, :joint_normal, :K, :q)
 
 # =====================================================================
 # CompanionLight — the light of a single-lined astrometric companion
