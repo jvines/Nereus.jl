@@ -3,7 +3,8 @@
 # `output.plot_kwargs` in a job config. A part not set keeps the figure's size.
 
 using Nereus, Test
-using CairoMakie: Axis, Text
+using CairoMakie: CairoMakie, Axis, Text
+include(joinpath(@__DIR__, "fixtures", "ppc_fixture.jl"))
 
 const _PARTS = (:labelsize, :ticklabelsize, :legendsize, :titlesize, :annotationsize)
 
@@ -99,20 +100,59 @@ end
     @test all(==(13.0), _text_sizes(ax2))
 end
 
-# A label's height is a share of the axis: a larger label needs more room, or
-# the FAP labels (stacked at the left edge) and staggered peak labels overprint.
-@testset "font sizes: periodogram label spacing grows with the labels" begin
+# FAP labels sit on the lines they name; where two lines are closer than a
+# label's height the labels stand side by side. Bumping them up instead moved
+# a label off its line (at 22 pt "1%" landed on the 0.1% line), and the
+# spacing was estimated from the spectrum, not the axis, so they still
+# overprinted at the default size.
+@testset "font sizes: FAP labels on their lines, never overprinted" begin
     pg = _fs_pgram()
-    function fap_gaps(ax)
-        ys = sort([Float64(p[1][][1][2]) for p in ax.scene.plots
-                   if p isa Text && endswith(only(vcat(p.text[])), "%")])
-        return diff(ys), ax.limits[][2][2]
+    for kw in ((;), (; annotationsize = 22), (; annotationsize = 30))
+        ax = _axis(plot_periodogram(pg; kw...))
+        labs = [p for p in ax.scene.plots
+                if p isa Text && endswith(only(vcat(p.text[])), "%")]
+        @test length(labs) == 2
+        ys = [Float64(p[1][][1][2]) for p in labs]
+        @test sort(ys) ≈ sort(pg.fap_thresholds)      # on their own lines
+        lims = ax.finallimits[]; hpx = ax.scene.viewport[].widths[2]
+        ypx = (ys .- lims.origin[2]) ./ lims.widths[2] .* hpx
+        fs = Float64(only(unique(vcat(labs[1].fontsize[]))))
+        x0 = [Float64(p.offset[][1]) for p in labs]
+        w = [Nereus._text_width(only(vcat(p.text[])), fs) for p in labs]
+        clash = abs(ypx[1] - ypx[2]) < fs &&
+                x0[1] < x0[2] + w[2] && x0[2] < x0[1] + w[1]
+        @test !clash
     end
-    g0, top0 = fap_gaps(_axis(plot_periodogram(pg)))
-    g1, top1 = fap_gaps(_axis(plot_periodogram(pg; annotationsize = 22)))
-    @test length(g0) == length(g1) == 1
-    @test minimum(g1) / top1 >= 1.9 * minimum(g0) / top0 - 1e-12   # 2x the label, 2x the room
-    @test top1 > top0                                # headroom for the bigger peak labels
+    # far-apart lines keep the labels at the edge
+    @test Nereus._fap_label_xoffsets([0.1, 0.5], [30.0, 30.0], 0.0, 1.0, 200.0, 11) == [3.0, 3.0]
+    xs = Nereus._fap_label_xoffsets([0.30, 0.31, 0.315], [30.0, 20.0, 25.0], 0.0, 1.0, 200.0, 11)
+    @test xs == [3.0, 39.0, 65.0]
+end
+
+# Larger fonts grow the PPC figure instead of overflowing it: every y-label
+# fits along its axis and inside the figure, and no tick label hangs past the
+# figure edge (the last x tick label was cut, and the top y-label clipped, at
+# the default sizes too).
+@testset "font sizes: ppc labels inside the figure" begin
+
+    ppc = _ppc_fixture(; t0 = 2459000.0)
+    for kw in ((;), (; labelsize = 30, ticklabelsize = 26), (; labelsize = 40, ticklabelsize = 34))
+        tmp = tempname() * ".png"
+        fig = plot_ppc(ppc; filename = tmp, kw...)
+        rm(tmp; force = true)
+        W, H = fig.scene.viewport[].widths
+        for ax in filter(c -> c isa Axis, fig.content)
+            ylab = only(p for p in ax.blockscene.plots
+                        if p isa Text && vcat(p.text[]) == [ax.ylabel[]])
+            bb = CairoMakie.Makie.boundingbox(ylab)
+            @test bb.origin[2] >= 0 && bb.origin[2] + bb.widths[2] <= H
+            @test bb.widths[2] <= ax.scene.viewport[].widths[2] + 1   # along its own axis
+            for axis in (ax.xaxis, ax.yaxis)
+                tb = CairoMakie.Makie.boundingbox(axis.elements[:ticklabels])
+                @test tb.origin[1] >= 0 && tb.origin[1] + tb.widths[1] <= W
+            end
+        end
+    end
 end
 
 @testset "font sizes: job config output.plot_kwargs" begin

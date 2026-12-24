@@ -112,6 +112,45 @@ Makie.get_minor_tickvalues(::_LogMinorTicks, ::Any, ::Any, lo, hi) =
 _period_ticks(lo::Real, hi::Real) = _log_ticks(lo, hi)
 
 """
+    _keep_ticklabels_in_figure!(fig) -> fig
+
+Widen the figure padding by however far any axis's tick labels stick out of
+the figure. Makie centres a tick label on its tick, so the label at the end of
+an axis that reaches the figure edge (the last x tick of every full-width
+panel) hangs half outside the image and was cut, at any font size. Measured on
+the laid-out labels, so it holds for any `ticklabelsize`; a figure whose
+labels fit is left exactly as it was.
+"""
+function _keep_ticklabels_in_figure!(fig)
+    fig isa Figure || return fig
+    axes = [b for b in fig.content if b isa Axis]
+    isempty(axes) && return fig
+    for _ in 1:3                         # the axes narrow, and ticks may move
+        W, H = fig.scene.viewport[].widths
+        l = r = b = t = 0.0
+        for ax in axes, axis in (ax.xaxis, ax.yaxis)
+            tl = axis.elements[:ticklabels]
+            (tl.visible[] && !isempty(tl[1][])) || continue
+            bb = Makie.boundingbox(tl)
+            x0, y0 = bb.origin[1], bb.origin[2]
+            x1, y1 = x0 + bb.widths[1], y0 + bb.widths[2]
+            l = max(l, -x0); r = max(r, x1 - W)
+            b = max(b, -y0); t = max(t, y1 - H)
+        end
+        max(l, r, b, t) <= 0.5 && break
+        am = fig.layout.alignmode[]
+        am isa Makie.Outside || break
+        p = am.padding
+        grow(x) = x > 0.5 ? ceil(x) + 2 : 0.0
+        fig.layout.alignmode[] = Makie.Outside(p.left + grow(l), p.right + grow(r),
+                                               p.bottom + grow(b), p.top + grow(t))
+        # a new alignmode alone does not lay the figure out again
+        notify(fig.layout.layoutobservables.suggestedbbox)
+    end
+    return fig
+end
+
+"""
     _save_plot(filename, fig; save_pdf=false, save_kwargs...)
 
 Save `fig` to `filename`. If `save_pdf` is `true` AND `filename` ends
@@ -133,6 +172,7 @@ function _save_plot(filename::AbstractString, fig;
     # pixel buffers (235 MB apiece for the 23-parameter corner). Collect first
     # if due, so the two do not stack.
     _RELEASE_MEMORY[] && _release_memory_if_due()
+    _keep_ticklabels_in_figure!(fig)
     if lowercase(splitext(filename)[2]) == ".png"
         _save_png(filename, fig; save_kwargs...)    # without the image's copies
     else
