@@ -112,37 +112,18 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
     # labels at the left edge with a per-label vertical offset that
     # prevents overlap when adjacent FAP values fall in a tight band
     # (very common at large N_obs).
+    # The labels are placed once the y-limits are set (below).
+    fap_labels = Tuple{Float64,String,Any}[]
     if show_faps && pgram isa GLSPgram && !isempty(pgram.fap_levels)
         # Sort FAP levels by threshold ascending so labels can stagger
         # upward without colliding.
         order = sortperm(pgram.fap_thresholds)
-        # Per-label vertical pixel offset; later labels need extra
-        # offset only when they'd collide. We compute that at draw time
-        # using the axis's pixel-area heuristic: ~14 px per label row.
-        prev_thr = -Inf
-        # The y-axis is ultimately set by `ylims!` further down; use a
-        # rough heuristic — `y_max_data` = max power — for the collision
-        # test. FAP thresholds typically fall within (0, y_max_data×0.3).
-        y_top_est = maximum(pwr) * 1.18
-        # Convert "~16 pixel" label height to a data-y delta via the
-        # axis height. We don't know the axis pixel height inside this
-        # function, so use a fraction of the data range: 4% of full y.
-        min_dy = 0.05 * y_top_est
-        last_lbl_y = -Inf
         for ix in order
             lvl = pgram.fap_levels[ix]
             thr = pgram.fap_thresholds[ix]
             ls, col = _fap_style(lvl)
             hlines!(ax, [thr]; color = col, linestyle = ls, linewidth = 1.0)
-            fap_text_labels || continue
-            # Bump label y up if it would collide with the previous one.
-            y_label = max(thr, last_lbl_y + min_dy)
-            text!(ax, log_f[1], y_label;
-                   text = _fap_label_string(lvl),
-                   align = (:left, :center), color = col,
-                   fontsize = _fs(:annotationsize, _FAP_LABEL_FONTSIZE),
-                   offset = (3.0, 0.0))
-            last_lbl_y = y_label
+            fap_text_labels && push!(fap_labels, (thr, _fap_label_string(lvl), col))
         end
     end
 
@@ -180,7 +161,11 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
         peak_cap = is_long_label ? ref * 1.28 : Inf
         ordered = sort(view(labelable, 1:npk);
                         by = p -> log10(p.frequency))
-        x_min_sep = 0.06 * (log_f[end] - log_f[1])
+        # Stagger and headroom scale with the label size (`annotationsize`);
+        # the fractions below fit the default 14 pt.
+        pk_fs = _fs(:annotationsize, _PERIODOGRAM_PEAK_FONTSIZE)
+        grow = pk_fs / _PERIODOGRAM_PEAK_FONTSIZE
+        x_min_sep = 0.06 * grow * (log_f[end] - log_f[1])
         last_x = -Inf
         last_y = ref * 1.08           # label baseline above data and FAPs
         y_hi = last_y
@@ -195,7 +180,7 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
                 (rel < skip_label_edge_frac || rel > 1 - skip_label_edge_frac) && continue
             end
             y_lbl = if x - last_x < x_min_sep
-                last_y + ref * 0.12
+                last_y + ref * 0.12 * grow
             else
                 ref * 1.08
             end
@@ -208,13 +193,33 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
             text!(ax, x, y_lbl;
                    text = @sprintf("%.2f", pk.period),
                    align = (:center, :bottom),
-                   fontsize = _fs(:annotationsize, _PERIODOGRAM_PEAK_FONTSIZE))
+                   fontsize = pk_fs)
             last_x = x; last_y = y_lbl
             y_hi = max(y_hi, y_lbl)
         end
-        ylims!(ax, 0.0, is_long_label ? ref * 1.80 : max(ref * 1.30, y_hi + ref * 0.22))
+        y_top = is_long_label ? ref * 1.80 : max(ref * 1.30, y_hi + ref * 0.22 * grow)
     else
-        ylims!(ax, 0.0, ref * (is_long_label ? 1.40 : 1.08))
+        y_top = ref * (is_long_label ? 1.40 : 1.08)
+    end
+    ylims!(ax, 0.0, y_top)
+
+    # FAP labels: a label that would collide with the one below is bumped up
+    # by one label height. At the default 11 pt that height is 5% of
+    # 1.18 × the highest power; a larger `annotationsize` also grows the axis
+    # (the peak-label headroom above), so a larger label is spaced against the
+    # axis top it is drawn in.
+    if !isempty(fap_labels)
+        fap_fs = _fs(:annotationsize, _FAP_LABEL_FONTSIZE)
+        min_dy = fap_fs == _FAP_LABEL_FONTSIZE ? 0.05 * (maximum(pwr) * 1.18) :
+                 0.05 * y_top * (fap_fs / _FAP_LABEL_FONTSIZE)
+        last_lbl_y = -Inf
+        for (thr, lbl, col) in fap_labels
+            y_label = max(thr, last_lbl_y + min_dy)
+            text!(ax, log_f[1], y_label;
+                   text = lbl, align = (:left, :center), color = col,
+                   fontsize = fap_fs, offset = (3.0, 0.0))
+            last_lbl_y = y_label
+        end
     end
 
     # Channel-name annotation (upper-left, in-axis text). Long labels park in

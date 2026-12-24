@@ -16,7 +16,7 @@ function _fs_pgram()
         pwr[i] = h
         push!(pk, PgramPeak(1 / f[i], f[i], h, 1e-4))
     end
-    GLSPgram(f, 1 ./ f, pwr, [0.1, 0.01], [0.3, 0.4], 36, pk)
+    GLSPgram(f, 1 ./ f, pwr, [0.1, 0.01], [0.30, 0.31], 36, pk)   # FAP lines close: labels collide
 end
 
 _axis(fig) = first(filter(c -> c isa Axis, fig.content))
@@ -97,6 +97,22 @@ end
 
     ax2 = _axis(with_fontsizes(() -> plot_periodogram(pg); annotationsize = 13))
     @test all(==(13.0), _text_sizes(ax2))
+end
+
+# A label's height is a share of the axis: a larger label needs more room, or
+# the FAP labels (stacked at the left edge) and staggered peak labels overprint.
+@testset "font sizes: periodogram label spacing grows with the labels" begin
+    pg = _fs_pgram()
+    function fap_gaps(ax)
+        ys = sort([Float64(p[1][][1][2]) for p in ax.scene.plots
+                   if p isa Text && endswith(only(vcat(p.text[])), "%")])
+        return diff(ys), ax.limits[][2][2]
+    end
+    g0, top0 = fap_gaps(_axis(plot_periodogram(pg)))
+    g1, top1 = fap_gaps(_axis(plot_periodogram(pg; annotationsize = 22)))
+    @test length(g0) == length(g1) == 1
+    @test minimum(g1) / top1 >= 1.9 * minimum(g0) / top0 - 1e-12   # 2x the label, 2x the room
+    @test top1 > top0                                # headroom for the bigger peak labels
 end
 
 @testset "font sizes: job config output.plot_kwargs" begin
