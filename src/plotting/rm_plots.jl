@@ -45,7 +45,7 @@ Rossiter-McLaughlin in-transit RV anomaly for an RM-enabled fit. Picks the first
 planet whose mode carries RM (override with `planet`). Throws if none.
 Saved as `models/rm_anomaly_K<k>.<fmt>`.
 """
-function plot_rm(chains, params, data;
+@fontsizes function plot_rm(chains, params, data;
                   planet::Union{Nothing, Int} = nothing,
                   output::Union{Nothing, String} = nothing,
                   fmt::Symbol = :png, save_pdf::Bool = false,

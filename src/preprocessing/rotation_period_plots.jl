@@ -21,7 +21,7 @@ When `show_pacf=true` AND `result.pacf !== nothing`, draws two glued
 panels (ACF top, PACF bottom). When `show_pacf=false` or PACF wasn't
 computed, draws a single panel.
 """
-function plot_acf(result::NamedTuple;
+@fontsizes function plot_acf(result::NamedTuple;
                    filename::Union{Nothing, AbstractString} = nothing,
                    save_pdf::Bool = false,
                    figsize::Union{Nothing, Tuple{Int, Int}} = nothing,
@@ -56,7 +56,7 @@ function plot_acf(result::NamedTuple;
     _plot_acf_data!(ax_acf, result; max_peak_labels = max_peak_labels)
     text!(ax_acf, 0.012, 0.95;
            text = "ACF", align = (:left, :top),
-           space = :relative, fontsize = _ACF_CHANNEL_FONTSIZE)
+           space = :relative, fontsize = _fs(:annotationsize, _ACF_CHANNEL_FONTSIZE))
 
     # ---- PACF panel --------------------------------------------------
     if has_pacf
@@ -70,7 +70,7 @@ function plot_acf(result::NamedTuple;
         _plot_pacf_data!(ax_pacf, result)
         text!(ax_pacf, 0.012, 0.95;
                text = "PACF", align = (:left, :top),
-               space = :relative, fontsize = _ACF_CHANNEL_FONTSIZE)
+               space = :relative, fontsize = _fs(:annotationsize, _ACF_CHANNEL_FONTSIZE))
         linkxaxes!(axes...)
         rowgap!(fig.layout, 0)
     end
@@ -91,7 +91,7 @@ ACF by design (see `find_rotation_period_sectors`). `max_lag` sets the
 shared lag window [d]; defaults to the shortest sector's baseline so no
 panel shows empty space. Pass `save_pdf=true` for a `.pdf` companion.
 """
-function plot_acf_sectors(res::NamedTuple;
+@fontsizes function plot_acf_sectors(res::NamedTuple;
                            filename::Union{Nothing, AbstractString} = nothing,
                            save_pdf::Bool = false,
                            panel_height::Int = 160,
@@ -131,11 +131,11 @@ function plot_acf_sectors(res::NamedTuple;
               @sprintf("%s   P = %.2f d", names[i], results[i].P_rot) :
               "$(names[i])   (no significant peak)"
         text!(ax, 0.012, 0.95; text = lbl, align = (:left, :top),
-               space = :relative, fontsize = _ACF_CHANNEL_FONTSIZE)
+               space = :relative, fontsize = _fs(:annotationsize, _ACF_CHANNEL_FONTSIZE))
         push!(axes, ax)
     end
     rowgap!(fig.layout, 0)
-    Label(fig[1:n, 0], "ACF"; rotation = π/2, fontsize = 22,
+    Label(fig[1:n, 0], "ACF"; rotation = π/2, fontsize = _fs(:labelsize, 22),
            padding = (0, 8, 0, 0), tellheight = false)
     colgap!(fig.layout, 0)
 
@@ -154,7 +154,7 @@ sector, glued, shared lag x-axis). `res` is the output of
 `:pacf`) so the PACF is available. The PACF disambiguates AR-noise from
 genuine rotation. Pass `save_pdf=true` for a `.pdf` companion.
 """
-function plot_pacf_sectors(res::NamedTuple;
+@fontsizes function plot_pacf_sectors(res::NamedTuple;
                             filename::Union{Nothing, AbstractString} = nothing,
                             save_pdf::Bool = false,
                             panel_height::Int = 160,
@@ -196,11 +196,11 @@ function plot_pacf_sectors(res::NamedTuple;
               @sprintf("%s   P = %.2f d", names[i], results[i].P_rot) :
               "$(names[i])   (no significant peak)"
         text!(ax, 0.012, 0.95; text = lbl, align = (:left, :top),
-               space = :relative, fontsize = _ACF_CHANNEL_FONTSIZE)
+               space = :relative, fontsize = _fs(:annotationsize, _ACF_CHANNEL_FONTSIZE))
         push!(axes, ax)
     end
     rowgap!(fig.layout, 0)
-    Label(fig[1:n, 0], "PACF"; rotation = π/2, fontsize = 22,
+    Label(fig[1:n, 0], "PACF"; rotation = π/2, fontsize = _fs(:labelsize, 22),
            padding = (0, 8, 0, 0), tellheight = false)
     colgap!(fig.layout, 0)
 
@@ -254,7 +254,7 @@ function _plot_acf_data!(ax::Axis, result::NamedTuple;
         for pk in ordered
             text!(ax, pk.lag, min(pk.value + 0.08, 1.06);
                    text = @sprintf("%.2f", pk.lag),
-                   align = (:center, :bottom), fontsize = _ACF_PEAK_FONTSIZE)
+                   align = (:center, :bottom), fontsize = _fs(:annotationsize, _ACF_PEAK_FONTSIZE))
         end
     end
 end

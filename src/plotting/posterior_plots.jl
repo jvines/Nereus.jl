@@ -19,7 +19,7 @@ shared params use all samples. Samples are stride-thinned to `max_points` for
 rendering. Files go to `output/models/posteriors/lp_<param>.<fmt>`. `only` restricts to a subset
 of parameter names.
 """
-function plot_posteriors_lp(chains, params;
+@fontsizes function plot_posteriors_lp(chains, params;
                              output::Union{Nothing, String} = nothing,
                              fmt::Symbol = :png,
                              save_pdf::Bool = false,
@@ -103,7 +103,7 @@ function plot_posteriors_lp(chains, params;
             vlines!(ax, [vmean]; color = :black, linestyle = :dash,
                      linewidth = 1.6,
                      label = "mean = $(round(_shown_value(vmean, nm, params), sigdigits = 7))")
-            _inside_legend!(ax, v, lps; framevisible = false, labelsize = 12)
+            _inside_legend!(ax, v, lps; framevisible = false, labelsize = _fs(:legendsize, 12))
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
                 _save_plot(joinpath(outdir, "lp_$(nm).$fmt"), fig;

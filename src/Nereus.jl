@@ -157,6 +157,7 @@ include("preprocessing/transit_window.jl")  # near-transit masking (native caden
 include("preprocessing/rotation_period.jl")
 include("preprocessing/locor.jl")  # LOCoR detrender (needs find_segments, find_rotation_period, detrend_notch)
 include("preprocessing/lightcurve.jl")  # LightCurve container + clean_lightcurve (needs all detrend_*)
+include("plotting/fontsizes.jl")    # per-part font sizes (@fontsizes, with_fontsizes); before every plot file
 include("periodogram/periodogram.jl")
 include("diagnostics/ppc.jl")  # posterior predictive checks (needs Theta + GLSPgram + rv_predictions)
 include("diagnostics/detection_limits.jl")  # Bayesian K_lim(P) from posterior chains
@@ -405,7 +406,7 @@ export
     plot_periodogram, plot_periodograms_stacked, plot_gls_sectors_stacked,
     plot_sbgls_heatmap,
     # Plotting
-    nereus_theme,
+    nereus_theme, with_fontsizes, FONT_SIZE_KEYS,
     plot_rv_timeseries, plot_rv_phasefold, plot_rv_activity_corr,
     plot_pm_timeseries, plot_pm_phasefold,
     plot_trace, plot_posteriors, plot_histograms, plot_corner, plot_corners,

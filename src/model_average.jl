@@ -604,7 +604,7 @@ run), the menu marginal. Each entry shows the median with its 68% (thick) and
 95% (thin) intervals, the label carrying the model weight. Tc is in minutes from
 the stacking median.
 """
-function plot_model_average(r::ModelAverageResult; menu = nothing,
+@fontsizes function plot_model_average(r::ModelAverageResult; menu = nothing,
                             file::Union{Nothing,AbstractString} = nothing,
                             save_pdf::Bool = false, planet_names = nothing)
     planets = sort(unique(parse(Int, split(k, "_k")[2]) for k in keys(r.bma_draws)))

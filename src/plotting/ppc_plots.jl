@@ -24,7 +24,7 @@ Standard PPC diagnostic figure. Pass the result of
 [`posterior_predictive_check`](@ref) and either save to disk via
 `filename = "ppc.png"` or display the returned Figure.
 """
-function plot_ppc(ppc::PPCResult;
+@fontsizes function plot_ppc(ppc::PPCResult;
                    filename::Union{Nothing, AbstractString} = nothing,
                    save_pdf::Bool = false,
                    figwidth::Int = 900,
@@ -136,7 +136,7 @@ function _ppc_pgram_axis!(fig, row::Int, pg::GLSPgram;
                      label = string(round(100 * lvl; digits = 2), "% FAP"))
         end
         axislegend(ax; position = :rt, framevisible = false,
-                    labelsize = 14, padding = (4, 4, 2, 2))
+                    labelsize = _fs(:legendsize, 14), padding = (4, 4, 2, 2))
     end
 
     n_labels = 0
@@ -146,7 +146,7 @@ function _ppc_pgram_axis!(fig, row::Int, pg::GLSPgram;
         text!(ax, log10(pk.frequency), pk.power;
                text = @sprintf("%.2f d", pk.period),
                align = (:center, :bottom),
-               fontsize = 14, color = :black, offset = (0, 4))
+               fontsize = _fs(:annotationsize, 14), color = :black, offset = (0, 4))
         n_labels += 1
     end
     return ax

@@ -165,17 +165,28 @@ end
 
 Publication-quality theme matching astroEMPEROR's visual style.
 Apply with `set_theme!(nereus_theme())` or `with_theme(nereus_theme()) do ... end`.
+
+The font sizes in force (`with_fontsizes`, or the `labelsize`, `ticklabelsize`,
+`legendsize`, `titlesize` and `annotationsize` keywords of a plot function) are
+built in: axis and colorbar labels, tick labels, legends, axis titles and
+in-panel text. A part not set keeps the theme's own size.
 """
 function nereus_theme()
-    Theme(
+    fs = _PLOT_FONTSIZES[]
+    lab, tick = _fs(:labelsize, 22), _fs(:ticklabelsize, 20)
+    # Parts the theme leaves to Makie's inheritance (from `fontsize`) are added
+    # only when set, so a figure with no sizes set is built exactly as before.
+    set(k, names...) = haskey(fs, k) ? NamedTuple{names}(ntuple(_ -> fs[k], length(names))) : (;)
+    Theme(;
         fontsize = 22,
         fonts = _serif_family(),
         figure_padding = 10,
         Axis = (;
-            xlabelsize = 22,
-            ylabelsize = 22,
-            xticklabelsize = 20,
-            yticklabelsize = 20,
+            xlabelsize = lab,
+            ylabelsize = lab,
+            xticklabelsize = tick,
+            yticklabelsize = tick,
+            set(:titlesize, :titlesize, :subtitlesize)...,
             xminorticksvisible = true,
             yminorticksvisible = true,
             xgridvisible = false,
@@ -191,6 +202,9 @@ function nereus_theme()
         # With `Band = (; alpha = 0.25)` here those became 0.055 / 0.11 / 0.18 —
         # i.e. the CI bands were being drawn and were effectively invisible.
         Errorbars = (; linewidth = ERRBAR_LW, whiskerwidth = 0),
+        Colorbar = (; set(:labelsize, :labelsize)..., set(:ticklabelsize, :ticklabelsize)...),
+        Legend = set(:legendsize, :labelsize, :titlesize),
+        Text = set(:annotationsize, :fontsize),
     )
 end
 

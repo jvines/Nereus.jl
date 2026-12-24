@@ -454,7 +454,7 @@ the axes are read in mas or μas from the final extent (`_sky_units!`).
 
 Returns the `Figure`.
 """
-function plot_orbit_skyplane(chains, params, data;
+@fontsizes function plot_orbit_skyplane(chains, params, data;
                               n_draws::Int = 0,        # no fan by default
                               planet_idx::Int = 1,
                               output::Union{Nothing, String} = nothing,
@@ -589,7 +589,7 @@ function plot_orbit_skyplane(chains, params, data;
                   strokecolor = :black,
                   label = reflex ? "Barycentre" : "Host star")
 
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
+        _inside_legend!(ax; labelsize = _fs(:legendsize, 13), nbanks = 2)
 
         # The sky-plane axis uses DataAspect() (equal RA/Dec so the orbit is
         # geometrically true); on a wide-short orbit a square frame then wastes
@@ -652,7 +652,7 @@ Returns the `Figure`. No-op (returns empty Figure) if `data.iad` is
 nothing or has no more transits than the marginalisation has parameters
 (4 for one instrument, 6 for two) — the likelihood's own requirement.
 """
-function plot_iad_residuals(chains, params, data;
+@fontsizes function plot_iad_residuals(chains, params, data;
                              output::Union{Nothing, String} = nothing,
                              fmt::Symbol = :png,
                              save_pdf::Bool = false,
@@ -713,7 +713,7 @@ function plot_iad_residuals(chains, params, data;
         rms = sqrt(sum(ps.bands.chi2.median) / n)
         text!(ax_psi, 0.02, 0.95;
                text = "χ²/N = $(round(rms^2; digits=2))",
-               align = (:left, :top), space = :relative, fontsize = 16)
+               align = (:left, :top), space = :relative, fontsize = _fs(:annotationsize, 16))
 
         # Time is a third quantity only in the scan-angle panel.
         t_min_iad = minimum(iad.t); t_span_iad = maximum(iad.t) - t_min_iad
@@ -721,7 +721,7 @@ function plot_iad_residuals(chains, params, data;
                   colormap = NEREUS_CMAP,
                   limits = (0.0, t_span_iad),
                   label = "BJD − $(round(Int, t_min_iad)) (d)",
-                  labelsize = 16, ticklabelsize = 14)
+                  labelsize = _fs(:labelsize, 16), ticklabelsize = _fs(:ticklabelsize, 14))
 
         _angle_units!([ax_psi, ax_t]; dims = :y, label = _abscissa_label)
 
@@ -848,7 +848,7 @@ The residuals are those of the whole model, so with several companions the
 
 Requires `data.hgca` to be non-`nothing`.
 """
-function plot_pm_residuals(chains, params, data;
+@fontsizes function plot_pm_residuals(chains, params, data;
                             planet_idx::Int = 1,
                             output::Union{Nothing, String} = nothing,
                             fmt::Symbol = :png,
@@ -904,14 +904,14 @@ function plot_pm_residuals(chains, params, data;
         for k in 1:3
             text!(ax_ra, ts_ep[k], res_ra[k];
                    text = " " * labels[k], align = (:left, :center),
-                   fontsize = 13)
+                   fontsize = _fs(:annotationsize, 13))
         end
 
         # χ² annotation lower-left of top panel
         if med_ok
             text!(ax_ra, 0.02, 0.05;
                    text = "marginalized χ² = $(round(chi2_total; digits=2))",
-                   align = (:left, :bottom), space = :relative, fontsize = 14)
+                   align = (:left, :bottom), space = :relative, fontsize = _fs(:annotationsize, 14))
         end
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
@@ -983,7 +983,7 @@ shown as faint orchid lines.
 
 Returns a `Figure`. No-op if `data.relastrom` is `nothing`.
 """
-function plot_relastrom_timeseries(chains, params, data;
+@fontsizes function plot_relastrom_timeseries(chains, params, data;
                                      n_draws::Int = 100,
                                      planet_idx::Int = 1,
                                      output::Union{Nothing, String} = nothing,
@@ -1091,7 +1091,7 @@ function plot_relastrom_timeseries(chains, params, data;
         end
 
         axislegend(ax_sep; position = :rt, framevisible = false,
-                    labelsize = 14)
+                    labelsize = _fs(:legendsize, 14))
 
         _angle_units!([ax_sep]; dims = :y, label = _sep_label)
 
@@ -1123,7 +1123,7 @@ Posterior-median orbit is used to compute the model `ρ_med`, `PA_med`
 at each observed epoch. Errorbars from per-epoch RA/Dec uncertainty
 propagation. Dashed zero reference per panel.
 """
-function plot_relastrom_residuals(chains, params, data;
+@fontsizes function plot_relastrom_residuals(chains, params, data;
                                     n_draws::Int = 100,
                                     planet_idx::Int = 1,
                                     output::Union{Nothing, String} = nothing,
@@ -1181,7 +1181,7 @@ function plot_relastrom_residuals(chains, params, data;
                           label = g.label)
             end
         end
-        axislegend(ax_sep; position = :rt, framevisible = false, labelsize = 14)
+        axislegend(ax_sep; position = :rt, framevisible = false, labelsize = _fs(:legendsize, 14))
 
         _angle_units!([ax_sep]; dims = :y, label = _dsep_label)
 
@@ -1216,7 +1216,7 @@ Hipparcos scans (`data.hip_scans`) and the DR2 / DR3 GOST windows, and the
 Hipparcos→Gaia and DR3−DR2 positional differences between them. Errorbars
 from the diagonal of the G23H 10×10 within-epoch covariance.
 """
-function plot_g23h_residuals(chains, params, data;
+@fontsizes function plot_g23h_residuals(chains, params, data;
                               output::Union{Nothing, String} = nothing,
                               fmt::Symbol = :png,
                               save_pdf::Bool = false,
@@ -1288,7 +1288,7 @@ function plot_g23h_residuals(chains, params, data;
         # Epoch legend in the top-right of the upper panel. Avoids the
         # per-point text-overlap at the Gaia cluster.
         axislegend(ax_ra; position = :rt, framevisible = false,
-                    labelsize = 13, nbanks = 5,
+                    labelsize = _fs(:legendsize, 13), nbanks = 5,
                     orientation = :horizontal)
 
         _angle_units!((ax_ra, :y, u -> _dmu_ra_label(u * "/yr")),
@@ -1382,7 +1382,7 @@ its release's colour; every planned scan is rugged along the bottom.
 
 Requires `data.gost`.
 """
-function plot_pm_anomaly(chains, params, data;
+@fontsizes function plot_pm_anomaly(chains, params, data;
                           n_draws::Int = 80,
                           planet_idx::Int = 1,
                           output::Union{Nothing, String} = nothing,
@@ -1500,7 +1500,7 @@ function plot_pm_anomaly(chains, params, data;
             end
         end
 
-        axislegend(ax_ra; position = :rt, framevisible = false, labelsize = 14)
+        axislegend(ax_ra; position = :rt, framevisible = false, labelsize = _fs(:legendsize, 14))
 
         _angle_units!((ax_ra, :y, u -> _reflex_ra_label(u * "/yr")),
                       (ax_dec, :y, u -> _reflex_dec_label(u * "/yr")))

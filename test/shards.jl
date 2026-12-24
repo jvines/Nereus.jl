@@ -291,6 +291,7 @@ const TEST_UNITS = [
     (name = "test_ladder_adapt.jl", seconds = 30, files = ["test_ladder_adapt.jl"]),
     (name = "test_ladder_kept_swaps.jl", seconds = 120, files = ["test_ladder_kept_swaps.jl"]),
     (name = "test_rail_window.jl", seconds = 10, files = ["test_rail_window.jl"]),
+    (name = "test_plot_fontsizes.jl", seconds = 30, files = ["test_plot_fontsizes.jl"]),
     (name = "test_external_K_q.jl", seconds = 20, files = ["test_external_K_q.jl"]),
     # Planet-count report, one convergence verdict, evidence reliability flag.
     (name = "test_transdim_k_report.jl", seconds = 120, files = ["test_transdim_k_report.jl"]),
