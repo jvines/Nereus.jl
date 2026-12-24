@@ -70,6 +70,40 @@ function _fap_label_string(level::Real)
            @sprintf("%.2f%%", pct)
 end
 
+
+"""
+    _fap_label_xoffsets(thrs, widths, ylo, yhi, height_px, fontsize) -> Vector{Float64}
+
+Horizontal pixel offsets of the FAP labels drawn at the left edge, each
+centred on its own line (`thrs`, ascending, data units on an axis spanning
+`ylo..yhi` over `height_px` pixels; `widths` in pixels). A label that would
+overprint one already placed (lines closer than one label height,
+`fontsize`) moves right past it, so every label stays on the line it names.
+"""
+function _fap_label_xoffsets(thrs::AbstractVector{<:Real}, widths::AbstractVector{<:Real},
+                             ylo::Real, yhi::Real, height_px::Real, fontsize::Real;
+                             pad::Real = 3.0, gap::Real = 6.0)
+    n = length(thrs)
+    xs = fill(Float64(pad), n)
+    (n < 2 || height_px <= 0 || !(yhi > ylo)) && return xs
+    ypx = [(t - ylo) / (yhi - ylo) * height_px for t in thrs]
+    hgt = Float64(fontsize)   # digits and "%" have no descenders
+    for i in 2:n
+        moved = true
+        while moved
+            moved = false
+            for j in 1:i-1
+                abs(ypx[i] - ypx[j]) < hgt || continue
+                if xs[i] < xs[j] + widths[j] + gap && xs[j] < xs[i] + widths[i] + gap
+                    xs[i] = xs[j] + widths[j] + gap
+                    moved = true
+                end
+            end
+        end
+    end
+    return xs
+end
+
 _periodogram_axis_label(::GLSPgram)   = "Power"
 _periodogram_axis_label(::BGLSPgram)  = "Probability"
 _periodogram_axis_label(::SBGLSPgram) = "Power"
@@ -203,22 +237,23 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
     end
     ylims!(ax, 0.0, y_top)
 
-    # FAP labels: a label that would collide with the one below is bumped up
-    # by one label height. At the default 11 pt that height is 5% of
-    # 1.18 × the highest power; a larger `annotationsize` also grows the axis
-    # (the peak-label headroom above), so a larger label is spaced against the
-    # axis top it is drawn in.
+    # FAP labels at the left edge, each centred on its own line. Where lines are
+    # closer than a label's height the labels sit side by side instead of being
+    # bumped up off their lines (a bumped "1%" ended on the 0.1% line). Measured
+    # on the axis as laid out, so it holds at any `annotationsize` and panel.
     if !isempty(fap_labels)
         fap_fs = _fs(:annotationsize, _FAP_LABEL_FONTSIZE)
-        min_dy = fap_fs == _FAP_LABEL_FONTSIZE ? 0.05 * (maximum(pwr) * 1.18) :
-                 0.05 * y_top * (fap_fs / _FAP_LABEL_FONTSIZE)
-        last_lbl_y = -Inf
-        for (thr, lbl, col) in fap_labels
-            y_label = max(thr, last_lbl_y + min_dy)
-            text!(ax, log_f[1], y_label;
+        thrs = [Float64(l[1]) for l in fap_labels]
+        wids = [_text_width(l[2], fap_fs) for l in fap_labels]
+        xoff = lift(ax.finallimits, ax.scene.viewport) do lims, vp
+            _fap_label_xoffsets(thrs, wids, Float64(lims.origin[2]),
+                                Float64(lims.origin[2] + lims.widths[2]),
+                                Float64(vp.widths[2]), fap_fs)
+        end
+        for (i, (thr, lbl, col)) in enumerate(fap_labels)
+            text!(ax, log_f[1], thr;
                    text = lbl, align = (:left, :center), color = col,
-                   fontsize = fap_fs, offset = (3.0, 0.0))
-            last_lbl_y = y_label
+                   fontsize = fap_fs, offset = lift(x -> Vec2f(x[i], 0), xoff))
         end
     end
 

@@ -3,6 +3,12 @@
 Changes that matter to someone fitting with Nereus. Older releases are in the
 git history (`git log --first-parent develop`).
 
+## Unreleased
+
+- **Labels inside the figure at every size.** The last x tick label of a panel that reaches the figure edge was cut off (half of "0.0" on every periodogram, "2459200" on BJD axes), and the PPC's top y-label ("RV residual [m/s]") was clipped, at the default sizes too. A saved figure now widens its padding by however far a tick label sticks out, and each PPC panel is tall enough for its own y-label at the `labelsize` given (larger fonts grow the figure instead of overflowing it).
+- **FAP labels stay on their lines.** Labels of FAP lines closer than a label's height were bumped up, off the line they name (at 22 pt "1%" sat on the 0.1% line), and the spacing was estimated from the spectrum's height rather than the axis, so they still overprinted at the default size. They now sit side by side, each on its own line, spaced from the axis as drawn.
+- **The PPC periodogram is drawn like every other periodogram.** It had its own legend in the top-right corner, over the FAP lines and the spectrum, and its own colours. It now uses the routine the periodogram figures use (FAP levels labelled at the left edge, significant peaks labelled above the lines). Units are in parentheses: "RV residual (m/s)", "Lag (d)".
+
 ## 0.9.21
 
 - **Font sizes per part of a figure.** `labelsize` (axis and colorbar labels), `ticklabelsize`, `legendsize`, `titlesize` (axis titles) and `annotationsize` (in-panel text: panel tags, peak and FAP labels, transit numbers, statistics boxes), in points. Every exported `plot_*` takes them as keywords, `with_fontsizes(f; ...)` sets them for a block of calls, and a job config sets them in `output.plot_kwargs`, where they reach every figure the run draws, the PPC and detection-limit figures included. Before, the sizes were fixed (22/20 pt, and 11–22 pt hardcoded in-panel text) and each plot function reset the theme, so a caller's Makie theme was ignored. A part not set draws as before.

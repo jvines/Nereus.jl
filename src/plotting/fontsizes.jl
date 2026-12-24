@@ -105,3 +105,9 @@ macro fontsizes(def)
     def.args[2] = :(return _with_fontsizes(() -> $body, $sizes))
     return esc(:(Base.@__doc__ $def))
 end
+
+# Width in pixels of `s` in the theme's regular font at `fontsize`, for
+# layouts that must make room for a label before Makie draws it.
+_text_width(s::AbstractString, fontsize::Real) =
+    Float64(Makie.widths(Makie.text_bb(s, Makie.to_font(Makie.theme(:fonts)[:regular][]),
+                                        fontsize))[1])
