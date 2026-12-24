@@ -115,7 +115,7 @@ like the rows above with the same line and band. Since the term of that draw is
 should be flat.
 the data carry no indicators. Files: `models/RV_activity_corr_<instrument>.<fmt>`.
 """
-function plot_rv_activity_corr(chains, params, data;
+@fontsizes function plot_rv_activity_corr(chains, params, data;
                                output::Union{Nothing, String} = nothing,
                                fmt::Symbol = :png,
                                save_pdf::Bool = false,
@@ -277,7 +277,7 @@ function plot_rv_activity_corr(chains, params, data;
                     isfinite(bsl / sdb) &&
                         (rtxt *= replace(@sprintf(", b/σ = %.1f", bsl / sdb), "-" => "−"))
                     text!(ax, 0.05, 0.95; text = rtxt, space = :relative,
-                          align = (:left, :top), fontsize = 20)
+                          align = (:left, :top), fontsize = _fs(:annotationsize, 20))
                     xlims!(ax, xs[1], xs[end])
                 end
             end
@@ -294,7 +294,7 @@ function plot_rv_activity_corr(chains, params, data;
             end
 
             Colorbar(ga[1:nrow, ncol + 1]; colormap = NEREUS_CMAP, limits = (0, span_t),
-                     label = "BJD - $(round(Int, tmin)) (d)", labelsize = 20, ticklabelsize = 16)
+                     label = "BJD - $(round(Int, tmin)) (d)", labelsize = _fs(:labelsize, 20), ticklabelsize = _fs(:ticklabelsize, 16))
 
             if output !== nothing
                 mkpath(joinpath(output, "models"))

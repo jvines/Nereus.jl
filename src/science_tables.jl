@@ -379,16 +379,18 @@ end
 # Measured linearly, every period under 30 d on LogUniform(0.1, 3000) railed.
 #
 # `floor_ok` exempts the lower bound: a jitter can be zero, so a CI down to its
-# floor is a value, not a prior-dominated one (see `jitter_names`).
-function _railed(ci3, lo, hi, shift = nothing; floor_ok::Bool = false)
+# floor is a value, not a prior-dominated one (see `jitter_names`). `walls` and a
+# `[lo, hi]` from `rail_window`: a Gaussian's bound far in its tail is no wall.
+function _railed(ci3, lo, hi, shift = nothing; floor_ok::Bool = false,
+                 walls::Tuple{Bool, Bool} = (true, true))
     (isfinite(lo) && isfinite(hi) && hi > lo) || return (false, "")
     if shift !== nothing && lo + shift > 0
         g(x) = log(max(x, lo) + shift)
         ci3, lo, hi = (g(ci3[1]), g(ci3[2])), g(lo), g(hi)
     end
     tol = 0.01 * (hi - lo)
-    !floor_ok && (ci3[1] - lo) < tol && return (true, "lower")
-    (hi - ci3[2]) < tol && return (true, "upper")
+    walls[1] && !floor_ok && (ci3[1] - lo) < tol && return (true, "lower")
+    walls[2] && (hi - ci3[2]) < tol && return (true, "upper")
     return (false, "")
 end
 
@@ -451,11 +453,13 @@ function science_fitted(chains, params::Params)
         _, is_ang = sci_param_unit(name, params)
         if !(name in circ) && !(name in cinc) && !is_density_reparam_name(name)
             ps = params.config.priors[name]
-            lo, hi = bounds(ps)
+            lo, hi, wlo, whi = rail_window(ps)
             is_ang && ((lo, hi) = (e.to_unit(lo), e.to_unit(hi)))
             rail, side = _railed(d["ci3"], lo, hi,
                                  is_ang ? nothing : log_scale_shift(ps);
-                                 floor_ok = name in jit)
+                                 floor_ok = name in jit ||
+                                            at_physical_floor(name, bounds(ps)[1]),
+                                 walls = (wlo, whi))
             d["railed"] = rail
             rail && (d["railed_bound"] = side)
             # An angle whose prior covers only part of its range: the rail is

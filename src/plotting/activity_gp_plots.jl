@@ -36,7 +36,7 @@ the hood and draws the standard band + median line. Saves to
 Throws `ArgumentError` if no `ActivityGP` is in the params noise
 model list.
 """
-function plot_activity_gp_latent(chains, params::Params, data::Data;
+@fontsizes function plot_activity_gp_latent(chains, params::Params, data::Data;
                                    filename::Union{Nothing, AbstractString} = nothing,
                                    save_pdf::Bool = false,
                                    n_draws::Int = 100,
@@ -79,7 +79,7 @@ Two-panel RV activity decomposition figure:
   activity uncertainties). What's left should look like noise +
   any Keplerian signal that survives the activity removal.
 """
-function plot_activity_gp_decomposition(chains, params::Params, data::Data;
+@fontsizes function plot_activity_gp_decomposition(chains, params::Params, data::Data;
                                           filename::Union{Nothing, AbstractString} = nothing,
                                           save_pdf::Bool = false,
                                           n_draws::Int = 100,

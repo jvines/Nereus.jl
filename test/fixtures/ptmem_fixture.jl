@@ -21,7 +21,8 @@ function ptmem_fixture()
         tg = ptmem_target()
         r = sample_pt_emcee(tg, tg.data; n_temps = 4, n_walkers = 12,
             n_steps = 460, n_burnin = 60, seed = 23, thin, show_progress = false,
-            bridge_headline = false)
+            bridge_headline = false,
+            adapt_ladder = false)  # the 49adbe7 pattern ran the then-default fixed ladder
         append!(out, [ptmem_digest(r.chains.value.data), ptmem_digest(ptmem_report(r.evidence)),
                       ptmem_digest([r.log_evidence, r.log_evidence_laplace, r.log_evidence_bridge]),
                       ptmem_digest(r.ladder.betas), ptmem_digest(r.ladder.swap_rate),

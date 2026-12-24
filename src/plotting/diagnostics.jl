@@ -118,7 +118,7 @@ exports: one axis-sized bitmap per figure, rather than one per walker. PNG
 output draws the same lines directly. The plotted data are bounded by
 `max_points` per walker, independent of the chain's iteration count.
 """
-function plot_trace(chains, params;
+@fontsizes function plot_trace(chains, params;
                      output::Union{Nothing, String}=nothing,
                      fmt::Symbol=:png,
                      save_pdf::Bool=false,
@@ -192,7 +192,7 @@ the full sample, scaled to the bars' retained-sample density, without treating
 the clip edges as support boundaries. Angles use the science tables' degree conversion and unit labels.
 Returns one figure per parameter (empty during batch rendering).
 """
-function plot_histograms(chains, params;
+@fontsizes function plot_histograms(chains, params;
                           output::Union{Nothing, String}=nothing,
                           fmt::Symbol=:png,
                           save_pdf::Bool=false,
@@ -236,9 +236,9 @@ function plot_histograms(chains, params;
                          "-$(round(d.median - d.q16; digits=4))"
             text!(ax, 0.95, 0.95; text=stats_text,
                    align=(:right, :top), space=:relative,
-                   fontsize=16)
+                   fontsize=_fs(:annotationsize, 16))
             text!(ax, 0.02, 0.97; text=d.clipped_text,
-                  align=(:left, :top), space=:relative, fontsize=12)
+                  align=(:left, :top), space=:relative, fontsize=_fs(:annotationsize, 12))
 
             if output !== nothing
                 mkpath(joinpath(output, "histograms"))
@@ -298,7 +298,7 @@ for every parameter. Unthinned, 100 walkers x 47000 steps put 4.7M points in
 each of 32 figures and took 25 minutes; at a few hundred thousand draws the
 density looks the same.
 """
-function plot_posteriors(chains, params;
+@fontsizes function plot_posteriors(chains, params;
                           output::Union{Nothing, String}=nothing,
                           fmt::Symbol=:png,
                           save_pdf::Bool=false,
@@ -563,7 +563,36 @@ function PairPlots.bodyplot(ax::Makie.Axis, viz::_CornerContour, series,
 end
 
 
-# A corner panel's limits from the full sample: its finite extrema padded 5%, as
+# A corner column's window: its 0.5-99.5% quantile range (the histograms' central
+# 99%, `_histogram_data`), widened by 10% of that range on each side so a smooth
+# tail is kept and only outliers fall outside. `nothing` for a constant or empty
+# column, which clips nothing. One column at a time, so at most one copy.
+function _corner_window(x::AbstractVector)
+    v = filter(isfinite, x)
+    isempty(v) && return nothing
+    lo, hi = quantile!(v, (0.005, 0.995))
+    hi > lo || return nothing
+    w = 0.1 * (hi - lo)
+    return (lo - w, hi + w)
+end
+
+# The draws a corner shows: those inside every column's `_corner_window`. All of
+# them when that would leave none.
+function _corner_kept(cols)
+    n = isempty(cols) ? 0 : length(first(cols))
+    inside = trues(n)
+    for c in cols
+        w = _corner_window(c)
+        w === nothing && continue
+        @inbounds for i in eachindex(inside)
+            inside[i] && !(w[1] <= c[i] <= w[2]) && (inside[i] = false)
+        end
+    end
+    m = count(inside)
+    return (m == n || m == 0) ? (1:n) : findall(inside)
+end
+
+# A corner panel's limits: the extrema of the draws it shows, padded 5% as
 # Makie's autolimits pad. No limits (`(;)`) for a constant or empty column. `f`
 # is the increasing map the panel draws the column through (degree conversion
 # and one whole-turn shift for an angle), applied to the extrema without a copy.
@@ -620,13 +649,20 @@ draws (on a heavy-tailed test parameter the cloud reached about 100 with every
 draw and about 75 thinned, inside the same pinned limits). Pass a larger
 `max_draws`, or `typemax(Int)`, to keep them. Below the cap nothing is thinned.
 
+Draws outside any column's window are left out of every panel: the window is
+that column's 0.5-99.5% quantile range widened by 10% on each side
+(`_corner_window`), so a smooth tail stays and only outliers go. The hexbin and
+the contours span the drawn extrema, so a few draws far out -- LTT 9779's K2
+corner ran P to 1e6 d and K to 80 m/s -- collapsed the posterior into one bin.
+The histograms clip to the same central 99%.
+
 Thinning was measured and rejected as the fix for `:scatter` at 10,000 of
 150,000 draws: the cloud all but vanishes at the same alpha, and the panel limits
 moved with the thinned extrema (now pinned, as above). `rasterize` is not the fix
 either — `PairPlots.Scatter` drops the keyword, and setting it on the plot
 objects after `pairplot` returns produces a byte-identical PNG.
 """
-function plot_corner(chains, params;
+@fontsizes function plot_corner(chains, params;
                       output::Union{Nothing, String}=nothing,
                       fmt::Symbol=:png,
                       save_pdf::Bool=false,
@@ -663,12 +699,16 @@ function plot_corner(chains, params;
                  draws === nothing ? c : view(c, draws)) for name in pnames]
         to_unit = [_sci_value_transform(c, name, params) for (c, name) in zip(cols, pnames)]
         n_draws = isempty(cols) ? 0 : length(first(cols))
-        keep = 1:max(1, cld(n_draws, max_draws)):n_draws     # every k-th draw
+        # Outliers out (`_corner_window`): the hexbin and the contour grid span
+        # the drawn extrema, so a handful of draws far out squash the posterior
+        # into one bin. LTT 9779's K2 corner ran P to 1e6 d and K to 80 m/s.
+        kept = _corner_kept(cols)
+        keep = kept[1:max(1, cld(length(kept), max_draws)):end]   # every k-th draw
         syms = Tuple(Symbol.(pnames))
         data_nt = NamedTuple{syms}(Tuple(f.(view(c, keep)) for (c, f) in zip(cols, to_unit)))
-        # Thinned: pin each panel to the full sample's range (see docstring).
-        thinned = length(keep) < n_draws
-        axis_kw = Tuple(merge(thinned ? _corner_lims(c, f) : (;),
+        # Pin each panel to the range of the draws inside the window, all of
+        # them, not the thinned ones (see docstring).
+        axis_kw = Tuple(merge(_corner_lims(view(c, kept), f),
                               first(_display_angle(name, params)) ?
                                   (; ticks = _angle_ticks, tickformat = _angle_ticklabels) : (;))
                         for (c, f, name) in zip(cols, to_unit, pnames))
@@ -826,7 +866,7 @@ parameters) at 1M and at 6M draws: the all-parameter corner raised the peak
 RSS by 0.69 GB and allocated 3.9 GB in 13 s; the four corners that replace it
 raise it by 0.28 GB and allocate 1.25 GB in 5 s.
 """
-function plot_corners(chains, params;
+@fontsizes function plot_corners(chains, params;
                       output::Union{Nothing, String}=nothing,
                       fmt::Symbol=:png,
                       save_pdf::Bool=false,

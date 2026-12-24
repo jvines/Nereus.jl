@@ -176,8 +176,11 @@ end
     r = sample_pt_emcee(tu, data; merge(kw, (; n_walkers = 32, n_steps = 8000,
                                               n_burnin = 4000))...)
     @test isfinite(r.log_evidence_bridge) && r.log_evidence == r.log_evidence_bridge
+    # The refused case needs a chain short of R-hat: on the fixed ladder 800
+    # steps are; the adapted default ladder converges here and bridge reads
+    # -92.75 (so it is kept).
     rs = @test_logs (:warn, r"dropping bridge.*R-hat") match_mode = :any sample_pt_emcee(
-        tu, data; kw...)
+        tu, data; merge(kw, (; adapt_ladder = false))...)
     @test isnan(rs.log_evidence_bridge)
     @test rs.log_evidence == (abs(rs.evidence.hybrid[1]-rs.log_evidence_laplace)<=50 ?
                                rs.evidence.hybrid[1] : rs.log_evidence_laplace)

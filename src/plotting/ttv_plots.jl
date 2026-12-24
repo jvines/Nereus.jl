@@ -28,7 +28,7 @@ O − C (observed-minus-computed) diagram.
 
 Values internally converted to minutes for display.
 """
-function plot_ttv_diagram(transit_idx::AbstractVector{<:Integer},
+@fontsizes function plot_ttv_diagram(transit_idx::AbstractVector{<:Integer},
                             δts_med::AbstractVector{<:Real},
                             δts_lo::Union{AbstractVector{<:Real}, Nothing} = nothing,
                             δts_hi::Union{AbstractVector{<:Real}, Nothing} = nothing;
@@ -103,7 +103,7 @@ function plot_ttv_diagram(transit_idx::AbstractVector{<:Integer},
     end
 
     if epoch_groups !== nothing || predicted !== nothing
-        axislegend(ax; position = :rt, framevisible = false, labelsize = 18)
+        axislegend(ax; position = :rt, framevisible = false, labelsize = _fs(:legendsize, 18))
     end
 
     ylim === nothing || ylims!(ax, ylim[1], ylim[2])
@@ -146,7 +146,7 @@ No fiddling required by the user: one call, publication-ready plot.
 - `tcs_predicted` — linear-ephemeris Tc grid; if `nothing`, computed
   from `P_k\$(planet_a_k)` and `Tc_k\$(planet_a_k)` posterior medians
 """
-function plot_ttv_oc(chains, data::Data, params::Params;
+@fontsizes function plot_ttv_oc(chains, data::Data, params::Params;
                        planet_a_k::Int = 1, planet_b_k::Int = 2,
                        tcs_predicted::Union{Vector{Float64}, Nothing} = nothing,
                        filename::Union{Nothing, AbstractString} = nothing,
@@ -276,7 +276,7 @@ O−C diagram with one panel per epoch. `epoch_groups[k]` selects indices
 into `δt_med` that belong to epoch `k`. Per-panel subtitle uses
 `epoch_labels[k]` (e.g. "K2_c03", "TESS_s42"). No overall figure title.
 """
-function plot_ttv_diagram_multipanel(transit_idx::AbstractVector{<:Integer},
+@fontsizes function plot_ttv_diagram_multipanel(transit_idx::AbstractVector{<:Integer},
                                         δt_med::AbstractVector{<:Real},
                                         δt_lo::AbstractVector{<:Real},
                                         δt_hi::AbstractVector{<:Real},
@@ -298,7 +298,7 @@ function plot_ttv_diagram_multipanel(transit_idx::AbstractVector{<:Integer},
                    xlabel = "Transit number",
                    ylabel = k == 1 ? "O − C (min)" : "")
         text!(ax, 0.04, 0.96; text = epoch_labels[k],
-               align = (:left, :top), space = :relative, fontsize = 16)
+               align = (:left, :top), space = :relative, fontsize = _fs(:annotationsize, 16))
         xs = collect(transit_idx[grp])
         y_min = 24 * 60 .* collect(δt_med[grp])
         lo_min = 24 * 60 .* (collect(δt_med[grp]) .- collect(δt_lo[grp]))
@@ -332,7 +332,7 @@ Per-transit panels: data + best-fit model. `t_segments` etc are vectors
 of vectors (one per transit). Per-panel subtitle is "transit N", N from
 `transit_idx`; no overall figure title.
 """
-function plot_transit_overlay(t_segs::AbstractVector{<:AbstractVector{<:Real}},
+@fontsizes function plot_transit_overlay(t_segs::AbstractVector{<:AbstractVector{<:Real}},
                                 flux_segs::AbstractVector{<:AbstractVector{<:Real}},
                                 err_segs::AbstractVector{<:AbstractVector{<:Real}},
                                 model_segs::AbstractVector{<:AbstractVector{<:Real}};
@@ -354,7 +354,7 @@ function plot_transit_overlay(t_segs::AbstractVector{<:AbstractVector{<:Real}},
         # Bottom-left corner — out-of-transit + low-flux region is empty there,
         # so the label never overlaps the baseline data or the transit dip.
         text!(ax, 0.04, 0.05; text = "transit $idx",
-               align = (:left, :bottom), space = :relative, fontsize = 12)
+               align = (:left, :bottom), space = :relative, fontsize = _fs(:annotationsize, 12))
         ts = collect(t_segs[k])
         fs = collect(flux_segs[k])
         es = collect(err_segs[k])
@@ -390,7 +390,7 @@ observed transit (the offsets are numbered from it, src/ttv.jl;
 `ttv_slot_epochs` lists each slot's transit).
 Saved as `models/transit_overlay_K<k>.<fmt>`.
 """
-function plot_transit_overlay_fit(chains, params, data;
+@fontsizes function plot_transit_overlay_fit(chains, params, data;
                                    planet::Union{Nothing, Int} = nothing,
                                    half_window::Real = 0.18,
                                    min_pts::Int = 5,

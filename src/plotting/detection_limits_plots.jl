@@ -53,7 +53,7 @@ function _limit_legend!(ax, elements, labels, periods, values;
                                     alpha = _LIMIT_SPARSE_ALPHA))
         push!(labels, "limit from < $sparse_threshold posterior draws")
     end
-    return _inside_legend!(ax, periods, values, elements, labels; labelsize = 13)
+    return _inside_legend!(ax, periods, values, elements, labels; labelsize = _fs(:legendsize, 13))
 end
 
 """
@@ -76,7 +76,7 @@ each curve's style and colour. All keys share one legend inside the axes,
 clear of samples, limit segments and shading boundaries. Corners and mid-edges
 are tried before adding y-axis space below the data when necessary.
 """
-function plot_detection_limits(res::DetectionLimitResult;
+@fontsizes function plot_detection_limits(res::DetectionLimitResult;
                                 filename::Union{Nothing, AbstractString} = nothing,
                                 save_pdf::Bool = false,
                                 figsize::Tuple{Int, Int} = (900, 500),
@@ -200,7 +200,7 @@ The mass axis is the true mass when the fit carries an inclination and
 `M sin i` otherwise (`res.quantity`), so a joint RV + astrometry run and an
 RV-only run can be compared directly on the same axes.
 """
-function plot_detectability(res::DetectabilityResult;
+@fontsizes function plot_detectability(res::DetectabilityResult;
                              filename::Union{Nothing, AbstractString} = nothing,
                              save_pdf::Bool = false,
                              figsize::Tuple{Int, Int} = (950, 560),

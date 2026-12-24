@@ -76,7 +76,7 @@ function plot_transdim_occupancy(chains, params=nothing;
             hlines!(ax, 0.5; color=(:gray, 0.7), linestyle=:dash, linewidth=1.5)
             for (i, p) in enumerate(nprobs)
                 text!(ax, i, p; text=lbl(p), align=(:center, :bottom),
-                      fontsize=14, offset=(0, 3))
+                      fontsize=_fs(:annotationsize, 14), offset=(0, 3))
             end
             ax.xticks = (1:length(ncols), labels)
             ax.xticklabelrotation = π / 6
@@ -101,7 +101,7 @@ function plot_transdim_occupancy(chains, params=nothing;
                          strokecolor=:black, strokewidth=1)
                 for (k, p) in zip(ks0, probs0)
                     p > 0.005 && text!(ax, k, p; text=lbl(p), align=(:center,:bottom),
-                                       fontsize=14, offset=(0,3))
+                                       fontsize=_fs(:annotationsize, 14), offset=(0,3))
                 end
                 ylims!(ax, 0, min(1.0, maximum(probs0)*1.18 + 0.02))
                 _save_plot(base*"_planets"*ext, f; save_pdf=save_pdf, px_per_unit=2)
@@ -158,7 +158,7 @@ function plot_transdim_occupancy(chains, params=nothing;
                  strokecolor=:black, strokewidth=1)
         for (k, p) in zip(ks, probs)
             p > 0.005 && text!(ax_npb, k, p; text=lbl(p), align=(:center, :bottom),
-                               fontsize=14, offset=(0, 3))
+                               fontsize=_fs(:annotationsize, 14), offset=(0, 3))
         end
         ylims!(ax_npb, 0, min(1.0, maximum(probs) * 1.18 + 0.02))
 

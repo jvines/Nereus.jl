@@ -414,7 +414,15 @@ rather than a single number trusted.
     // them, so they cannot be expressed there.
     //   quantity: "ecc"    — eccentricity, per planet
     //             "rho_s"  — stellar density, global
-    //   per_planet defaults from the quantity (true for ecc, false for rho_s).
+    //             "K"      — K₁ in m/s, per planet, derived from M₂, M₁, P, e and
+    //                        sin i under mass = "M_sec_driven" / "a_driven" (refused
+    //                        under K_driven, where K_k<k> is sampled: use `priors`).
+    //                        A published K₁ sets the mass function of a Gaia-epoch,
+    //                        astrometry-only fit, where M₁ and M₂ are otherwise
+    //                        degenerate along the photocentre amplitude.
+    //             "q"      — mass ratio M₂/M₁ (= K₁/K₂), per planet; K_A/K_B on an SB2
+    //   per_planet defaults from the quantity (true for ecc, K and q, false for
+    //   rho_s); "planet": k restricts a per-planet prior to planet k (default all).
     // The ecc prior is not cosmetic on a sparse, activity-contaminated RV:
     // uniform sesinw/secosw implies p(e) ∝ e, which rails e → 1.
     //             "joint_normal" — a correlated Gaussian over SAMPLED parameters,
@@ -428,6 +436,10 @@ rather than a single number trusted.
       { "quantity": "ecc",
         "prior": { "type": "NormalPrior", "args": [0.0, 0.3] },
         "per_planet": true },
+      { "quantity": "K", "planet": 1,
+        "prior": { "type": "NormalPrior", "args": [21.3, 0.4, 0.0, 1e4] } },
+      { "quantity": "q", "planet": 1,
+        "prior": { "type": "NormalPrior", "args": [0.62, 0.02, 0.0, 1.0] } },
       { "quantity": "joint_normal",
         "names": ["P_k1", "K_k1", "sesinw_k1", "secosw_k1", "phic_k1"],
         "mean":  [360.2, 41.3, 0.12, -0.31, 1.05],
@@ -655,6 +667,11 @@ rather than a single number trusted.
     ],
     "plot_kwargs": {                       // shared; each plotter gets the keys it accepts
       "bf_cutoff": 10.0,                   // best-fit cluster filter: lp within ln(bf_cutoff) of max
+      "labelsize": 22,                     // font sizes (points), every figure incl. ppc and
+      "ticklabelsize": 20,                 // detection limits: axis/colorbar labels, tick labels,
+      "legendsize": 14,                    // legends, axis titles, in-panel text. A part left out
+      "titlesize": 22,                     // keeps the figure's own size (legends and in-panel
+      "annotationsize": 16,                // text vary by figure). docs/src/plotting.md "Font sizes"
       "subtract_gp": true,
       "inst_palette": "cool",              // RV fold + time series instrument colors: "cool" (pastel
                                            // cool samples) or "classical" (categorical:

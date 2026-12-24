@@ -419,13 +419,15 @@ end
         # sigma_HARPS sits at 0 here (the errors are exact): a jitter can be
         # zero, and fit_health must not cry FAIL over it.
         @test checks["prior_rail"]["status"] == "ok"
-        # The cold posterior converges, but the chronological SS/head error
-        # exposes imprecise tempered evidence. Preserve the evidence warning
-        # without accepting any other health regression.
-        @test checks["evidence_precision"]["status"] == "warn"
-        @test occursin("hybrid ln Z error", checks["evidence_precision"]["message"])
-        @test all(check["status"] == "ok" for (name, check) in checks if name != "evidence_precision")
-        @test s["fit_health"]["overall"] == "warn"
+        # Until 0.9.21 the default fixed geometric ladder stopped swapping
+        # between rungs 2 and 3 here once the cold rungs settled on the planet
+        # (0.0 after burn-in), and the hybrid ln Z carried ±24.5. The default
+        # now adapts the ladder: every pair swaps and the evidence is precise.
+        @test checks["tempering_ladder"]["status"] == "ok"
+        @test checks["evidence_precision"]["status"] == "ok"
+        @test minimum(s["sampler"]["acceptance_swap"]) > 0.3
+        @test all(check["status"] == "ok" for (name, check) in checks)
+        @test s["fit_health"]["overall"] == "ok"
         ch, _ = Nereus.load_chains(joinpath(cfg["output_dir"], "chains.nc"))
         @test :phic_k1 in names(ch)                     # the default is the transit phase now
         Pd = vec(Array(ch[:P_k1]))

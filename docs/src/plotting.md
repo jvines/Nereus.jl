@@ -98,6 +98,36 @@ is reported in one warning after plotting.
 when `true`, every plot writes a `.pdf` next to its `.png`. An explicit
 `plot_kwargs.save_pdf` overrides it per-run. Default is PNG only.
 
+### Font sizes
+
+Text sizes are set per part of the figure, in points:
+
+| key              | sets                                                         | default |
+|------------------|--------------------------------------------------------------|---------|
+| `labelsize`      | axis and colorbar labels, the shared y label of a stack      | 22      |
+| `ticklabelsize`  | tick labels of axes and colorbars                            | 20      |
+| `legendsize`     | legend entries and legend titles                             | 11–18, by figure |
+| `titlesize`      | axis titles                                                  | 22      |
+| `annotationsize` | text inside a panel: panel tags, peak and FAP labels, transit numbers, statistics boxes | 11–22, by figure |
+
+In a job config they go in `output.plot_kwargs`
+(`"plot_kwargs": {"labelsize": 28, "ticklabelsize": 24}`) and apply to every
+figure the run draws, `ppc.png` and `detection_limits.png` included. Every
+exported `plot_*` function takes them as keywords, and `with_fontsizes` sets
+them for a block of calls:
+
+```julia
+plot_rv_phasefold(chains, params, data; labelsize = 28, legendsize = 18)
+with_fontsizes(labelsize = 28, annotationsize = 18) do
+    plot_corner(chains, params; output = "out")
+    plot_orbit_skyplane(chains, params, data; output = "out")
+end
+```
+
+A part not set keeps the figure's own size. A size that is not a positive
+number is refused (a job config fails validation before sampling). In Python
+the same five are keywords of every `fit_*` and `replot`.
+
 `transdim_occupancy` and the `posteriors_*`/`traces_grouped` plots only
 honour `save_pdf`; `ttv_oc` also honours an explicit
 `plot_kwargs.planet_b_k`.

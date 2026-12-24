@@ -20,7 +20,7 @@ dip, so no transit floor is clipped.
 by [`plot_pm_phasefold`](@ref)), e.g.
 `Dict("TESS_Sector_5_S5_QLP" => "TESS S5")`; a key not in it shows as given.
 """
-function plot_pm_timeseries(chains, params, data;
+@fontsizes function plot_pm_timeseries(chains, params, data;
                              output::Union{Nothing, String}=nothing,
                              fmt::Symbol=:png,
                              save_pdf::Bool=false,
@@ -85,7 +85,7 @@ function plot_pm_timeseries(chains, params, data;
                         ytickformat = vs -> [string(round(Int, v)) for v in vs])
             text!(ax, 0.035, 0.92; text = _pm_label(ins, instrument_labels), align = (:left, :top),
                    space = :relative,
-                   fontsize = clamp(figsize[2] / 22, 12, 22))
+                   fontsize = _fs(:annotationsize, clamp(figsize[2] / 22, 12, 22)))
             rowsize!(ga, 1, Relative(3/4))
             rowsize!(ga, 2, Relative(1/4))
             linkxaxes!(ax, ax_r)
@@ -109,7 +109,7 @@ function plot_pm_timeseries(chains, params, data;
             tl, ml = _with_breaks(tg, model_line, brk)
             lines!(ax, tl, ml; color = NEREUS_COLORS.model, linewidth = MODEL_LW)
             has_marks && flims !== nothing &&
-                _mark_transits!(ax, epochs, flims; fontsize = clamp(figsize[2] / 30, 10, 18))
+                _mark_transits!(ax, epochs, flims; fontsize = _fs(:annotationsize, clamp(figsize[2] / 30, 10, 18)))
 
             scatter!(ax_r, t_i, res_ppm;
                       color=(NEREUS_COLORS.pm_marker, alpha),
@@ -144,7 +144,7 @@ the orbit. Pass a wider tuple for longer-duration grazing transits.
 
 `instrument_labels` maps instrument keys to panel text, as in [`plot_pm_timeseries`](@ref).
 """
-function plot_pm_phasefold(chains, params, data;
+@fontsizes function plot_pm_phasefold(chains, params, data;
                             planet::Int=1,
                             output::Union{Nothing, String}=nothing,
                             fmt::Symbol=:png,
@@ -264,7 +264,7 @@ function plot_pm_phasefold(chains, params, data;
             # the panels are indistinguishable once they are in a paper.
             text!(ax, 0.035, 0.92; text = _pm_label(ins, instrument_labels), align = (:left, :top),
                   space = :relative,
-                  fontsize = clamp(figsize[2] / 22, 12, 22))
+                  fontsize = _fs(:annotationsize, clamp(figsize[2] / 22, 12, 22)))
             rowsize!(ga, 1, Relative(3/4))
             rowsize!(ga, 2, Relative(1/4))
             linkxaxes!(ax, ax_r)

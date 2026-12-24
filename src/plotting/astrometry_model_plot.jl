@@ -280,7 +280,7 @@ function _am_sky_axis(pos; kw...)
     return ax
 end
 
-_am_legend!(ax; kw...) = _inside_legend!(ax; labelsize = 13, kw...)
+_am_legend!(ax; kw...) = _inside_legend!(ax; labelsize = _fs(:legendsize, 13), kw...)
 
 """
 Draw a sky panel into `ax`: the orbit, and for each instrument in `insts` its
@@ -380,7 +380,7 @@ function _am_draw_sky!(ax, S, insts; frame, box = nothing, tag = nothing,
     _sky_limits!(ax, frame...)
     _sky_units!(ax)
     tag === nothing || text!(ax, 0.04, 0.97; text = tag, space = :relative,
-                             align = (:left, :top), font = :bold, fontsize = 18)
+                             align = (:left, :top), font = :bold, fontsize = _fs(:annotationsize, 18))
     return ax
 end
 
@@ -415,9 +415,9 @@ function _am_draw_oc!(ax, S, m::Int; x::Symbol = :epoch, tag = nothing)
     x === :phase && xlims!(ax, 0, 1)
     χ2 = sum(S.chi2[raw]) / length(raw)
     text!(ax, 0.98, 0.04; text = @sprintf("χ²/N = %.2f", χ2), space = :relative,
-          align = (:right, :bottom), fontsize = 15)
+          align = (:right, :bottom), fontsize = _fs(:annotationsize, 15))
     tag === nothing || text!(ax, 0.02, 0.96; text = tag, space = :relative,
-                             align = (:left, :top), font = :bold, fontsize = 18)
+                             align = (:left, :top), font = :bold, fontsize = _fs(:annotationsize, 18))
     _angle_units!([ax]; dims = :y, label = _am_oc_label)
     return ax
 end
@@ -474,7 +474,7 @@ as its own figure beside it: `..._sky`, `..._sky_<mission>` (the zoom) and
 `..._oc_<mission>`. Returns the combined `Figure`; an empty one, with nothing
 saved, when there is nothing to picture (`_astrometry_model_scene`).
 """
-function plot_astrometry_model(chains, params, data;
+@fontsizes function plot_astrometry_model(chains, params, data;
                                planet_idx::Int = 1,
                                output::Union{Nothing, String} = nothing,
                                fmt::Symbol = :png,
@@ -588,7 +588,7 @@ more missions, `..._K<k>_<mission>` with the bottom panel zoomed on the most
 precise one (as `astrometry_model_K<k>_sky_<mission>`). Needs RV data and IAD;
 returns an empty `Figure`, saving nothing, without them.
 """
-function plot_rv_phasefold_astrom_sky(chains, params, data;
+@fontsizes function plot_rv_phasefold_astrom_sky(chains, params, data;
                                       planet_idx::Int = 1,
                                       color_by = :instrument,
                                       output::Union{Nothing, String} = nothing,
@@ -716,7 +716,7 @@ Saves `models/epoch_astrometry_orbit_K<planet_idx>.<fmt>`. Returns the
 for the marginalisation, planet `planet_idx` carries no astrometric orbit, or
 a trans-dim chain never has it active.
 """
-function plot_epoch_astrometry_orbit(chains, params, data;
+@fontsizes function plot_epoch_astrometry_orbit(chains, params, data;
                                      planet_idx::Int = 1,
                                      output::Union{Nothing, String} = nothing,
                                      fmt::Symbol = :png,

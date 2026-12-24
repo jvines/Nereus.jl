@@ -56,8 +56,9 @@ logarithmic axis. `result` is what `sample_pt_emcee` or
 
 Three panels, one line per rung, coloured cold to hot:
 
-  - `T` — the temperatures `1/β`. Flat unless `adapt_ladder = true`, and then
-    they move only during burn-in.
+  - `T` — the temperatures `1/β`. Flat when the ladder is fixed (`adapt_ladder =
+    false`, or explicit `betas` in pt_emcee); adapted rungs move only during
+    burn-in.
   - `T_swap` — the fraction of swap proposals accepted between each pair of
     adjacent rungs. A pair that sinks toward zero has stopped exchanging: the
     rungs below it are sampling on their own, and the cold chain can be
@@ -76,7 +77,7 @@ step as recorded.
 Saves `betas/rates.<fmt>`. Returns the `Figure` — an empty one, with nothing
 saved, when `result` has no ladder history or fewer than two rungs or steps.
 """
-function plot_ladder_rates(result;
+@fontsizes function plot_ladder_rates(result;
                            output::Union{Nothing, String} = nothing,
                            fmt::Symbol = :png,
                            save_pdf::Bool = false,
@@ -178,7 +179,7 @@ Saves `betas/beta_ladder.<fmt>`. Returns the `Figure` — an empty one, with
 nothing saved, when `result` has no ladder history or fewer than two rungs
 with a finite `⟨log L⟩` (a run with no post-burn-in steps).
 """
-function plot_beta_ladder(result;
+@fontsizes function plot_beta_ladder(result;
                           output::Union{Nothing, String} = nothing,
                           fmt::Symbol = :png,
                           save_pdf::Bool = false,
@@ -245,7 +246,7 @@ function plot_beta_ladder(result;
         end
         isempty(txt) || text!(ax, 0.97, 0.04; text = replace(join(txt, "\n"), "-" => "−"),
                               space = :relative, align = (:right, :bottom),
-                              fontsize = 18)
+                              fontsize = _fs(:annotationsize, 18))
 
         if output !== nothing
             mkpath(joinpath(output, "betas"))

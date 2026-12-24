@@ -2181,6 +2181,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
     propose_within = zeros(Int,     n_temps)
     accept_swap    = zeros(Float64, n_temps - 1)
     propose_swap   = zeros(Int,     n_temps - 1)
+    # the same over the kept draws (steps after burn-in; src/samplers/ladder_adapt.jl)
+    accept_swap_s  = zeros(Float64, n_temps - 1)
+    propose_swap_s = zeros(Int,     n_temps - 1)
     # Ladder history, as in sample_pt_emcee (src/samplers/ladder_history.jl).
     β_hist    = DiskHistoryMatrix(n_steps, n_temps; checkpoint = ck_path)
     swap_hist = DiskHistoryMatrix(n_steps, n_temps - 1; checkpoint = ck_path)
@@ -3359,6 +3362,8 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
         _restore_windows!(params, ck.windows, (target.transform,))
         merge!(recut_moved, ck.recut_moved)
         b_end, b_last, b_passes = _burnin_resume(ck, step0, n_burnin, b_cap, ext_on)
+        _swap_kept_restore!(accept_swap_s, propose_swap_s, ck, swap_hist, b_end, step0,
+                            n_walkers_eff)
         _evidence_blocks_restore!(ev_blocks, ck, evidence_acc, b_end)
         # The spin-flip axis the saved walkers were canonicalised by (src/circular.jl).
         hasproperty(ck, :spin_axis) && (params.layout.spin_axis .= ck.spin_axis)
@@ -3543,6 +3548,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 log_ratio = Δβ * (ll2 - ll1)
                 propose_swap[t] += 1
                 window_props[t] += 1
+                step > b_end && (propose_swap_s[t] += 1)
                 if log(rand(rng_master)) < log_ratio
                     if t == 1
                         for key in ("noise_switch","planet_switch")
@@ -3598,6 +3604,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                     observe_state(:swap, t + 1, w2)
                     accept_swap[t] += 1
                     window_accs[t] += 1
+                    step > b_end && (accept_swap_s[t] += 1)
                 end
             end
             # A rejected proposal moved nothing: it counts as zero distance.
@@ -3824,6 +3831,7 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
                 moms_off_values = strategy.off_values, moms_scales = strategy.scales,
                 adapt_n_attempts, adapt_n_accepts, noise_refine_budget,
                 accept_within, propose_within, accept_swap, propose_swap,
+                accept_swap_s, propose_swap_s,
                 accept_transdim, propose_transdim, accept_noise_transdim,
                 propose_noise_transdim, planet_birth_proposed, planet_birth_accepted,
                 planet_death_proposed, planet_death_accepted, flip_proposed,
@@ -3985,7 +3993,9 @@ _ll_off(ll::Real) = isfinite(ll) ? 0.0 : Float64(ll)
             ev_report.ti[1]
 
     acc_within = accept_within ./ max.(propose_within, 1)
-    acc_swap   = accept_swap   ./ max.(propose_swap,   1)
+    # over the kept draws: the ladder the posterior was sampled with
+    acc_swap   = _swap_rates(_swap_phase(accept_swap, propose_swap,
+                                         accept_swap_s, propose_swap_s)...)
     acc_td     = accept_transdim ./ max.(propose_transdim, 1)
 
     # The tempered value is this sampler's only log Z (bridge sampling needs a

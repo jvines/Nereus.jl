@@ -164,7 +164,9 @@ checks means no red flag was raised, not that the posterior is correct.
    name to `(lo, hi)`), flags any parameter whose posterior piles up
    against a bound: median within `edge_eps` (fraction of the bound
    span) of a bound, or more than `edge_mass_frac` of draws within that
-   margin. `:fail`. Parameters in `log_scale` are measured on
+   margin. `:fail`. `walls` (name => `(lo_is_wall, hi_is_wall)`, from
+   `rail_window`) leaves a side that is no wall unchecked: a Gaussian
+   truncated far in its own tail. Parameters in `log_scale` are measured on
    `log(x + s)` — bounds, margin and draws alike — so the 1% is 1% of a
    log-uniform prior's decades, not of its linear span. Parameters named
    in `circular` are full-circle
@@ -237,6 +239,7 @@ function assess_fit(
     active = nothing,
     jitter = nothing,
     angle_range = nothing,
+    walls = nothing,
     n_walkers = nothing,
     max_k = nothing,
     check_occupancy = nothing,
@@ -265,7 +268,7 @@ function assess_fit(
                                     circular = circular,
                                     log_scale = log_scale, active = masks,
                                     angle_range = angle_range,
-                                    jitter = jitter))
+                                    jitter = jitter, walls = walls))
     push!(checks, _check_logpost(chains; lp_floor = lp_floor))
 
     overall = _worst(c.status for c in checks)
@@ -621,6 +624,16 @@ end
 # is a value, never a pathology. It is named in the `:ok` message instead. Its
 # upper bound is still checked: a jitter railing high is a real noise excess
 # the prior truncated.
+#
+# So is any parameter piled at a lower bound of 0 that is its physical floor
+# (`at_physical_floor`: b, e, K, Rp/R★, dilution, ...): a central transit, a
+# circular orbit or an undiluted light curve is a value, not the prior's doing.
+# Also named in the message. A nonzero lower bound is the user's and is checked.
+#
+# A Gaussian's bound far in its own tail is no wall (`rail_window`): the runner
+# passes the prior's bulk as the bound and `walls` marks the side unchecked.
+# Measured over N(36.4, σ) on [0, 1e10], a 1% margin was 10⁸ and a median of
+# 36.4 d "railed at lower bound 0.0" (HIP 7143, astrometry-only).
 
 _sym_set(::Nothing) = Set{Symbol}()
 _sym_set(xs) = Set{Symbol}(_to_sym(x) for x in xs)
@@ -629,7 +642,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
                            edge_eps::Float64, edge_mass_frac::Float64,
                            circular = nothing, log_scale = nothing,
                            active::Dict{Symbol, BitVector} = Dict{Symbol, BitVector}(),
-                           jitter = nothing, angle_range = nothing)
+                           jitter = nothing, angle_range = nothing, walls = nothing)
     if prior_bounds === nothing
         return FitHealthCheck(:prior_rail, :ok,
             "no prior_bounds given — rail check skipped")
@@ -653,6 +666,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
     jit = _sym_set(jitter)
     seam_msgs = String[]
     at_zero = String[]                    # jitters consistent with zero
+    at_floor = String[]                   # others at a physical floor of 0 (`at_physical_floor`)
     jit_hi = String[]                     # jitters piled at their upper bound
     # Angles whose prior covers only part of their range (`angle_range`:
     # name => the full range, "[0, 2π)" or "[0, π]"). A rail there is the
@@ -662,6 +676,12 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
         arange[_to_sym(k)] = String(v)
     end
     restricted = String[]
+    # Which bounds are walls (`rail_window`): a Gaussian's bound far in its own
+    # tail is not one, and `prior_bounds` then carries the prior's bulk.
+    wall = Dict{Symbol, Tuple{Bool, Bool}}()
+    walls === nothing || for (k, v) in walls
+        wall[_to_sym(k)] = (Bool(v[1]), Bool(v[2]))
+    end
 
     for p in names_to_check
         haskey(bounds_sym, p) || continue
@@ -690,6 +710,9 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
 
         med_rail_lo = (med - lo) <= margin
         med_rail_hi = (hi - med) <= margin
+        wlo, whi = get(wall, p, (true, true))
+        wlo || (med_rail_lo = false; frac_lo = 0.0)
+        whi || (med_rail_hi = false; frac_hi = 0.0)
 
         if p in jit && !is_circ && (med_rail_lo || frac_lo > edge_mass_frac)
             push!(at_zero, string(p))
@@ -699,6 +722,13 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
 
         (p in jit && !is_circ && (med_rail_hi || frac_hi > edge_mass_frac)) &&
             push!(jit_hi, string(p))
+
+        if !(p in jit) && !is_circ && at_physical_floor(string(p), lo0) &&
+           (med_rail_lo || frac_lo > edge_mass_frac)
+            push!(at_floor, string(p))
+            med_rail_lo = false
+            frac_lo = 0.0
+        end
 
         if is_circ && (med_rail_lo || med_rail_hi ||
                        frac_lo > edge_mass_frac || frac_hi > edge_mass_frac)
@@ -734,11 +764,14 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
         "needs, and the other parameters (the orbit, the other jitters) absorb the " *
         "excess. Widen the prior (e.g. sigma_<inst> ~ LogUniform(0.1, 2e4) m/s)."
 
+    floor_note = isempty(at_floor) ? "" :
+        "; at a physical floor of 0 (a value the parameter takes, not a rail): " *
+        join(at_floor, ", ")
     if isempty(offenders)
         return FitHealthCheck(:prior_rail, :ok,
             "no parameter railed against a prior bound" *
             (isempty(at_zero) ? "" : "; jitter at zero (a jitter can be zero; " *
-                                     "not a rail): " * join(at_zero, ", ")))
+                                     "not a rail): " * join(at_zero, ", ")) * floor_note)
     else
         parts = String[]
         isempty(rail_msgs) || push!(parts, "prior-edge rail: " * join(rail_msgs, "; "))
@@ -755,7 +788,7 @@ function _check_prior_rail(chains, names_to_check, prior_bounds;
             "engine that moves the seam (pt_emcee, pt_whitening, " *
             "transdim_pt_emcee, pt) or write the prior window so the posterior " *
             "is interior (e.g. U(-π, π) for an angle near 0)")
-        msg = join(parts, "; ")
+        msg = join(parts, "; ") * floor_note
         return FitHealthCheck(:prior_rail, :fail, msg,
                               sort(offenders; by = x -> -x[2]))
     end

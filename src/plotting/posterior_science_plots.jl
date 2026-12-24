@@ -346,7 +346,7 @@ function plot_posteriors_raw(chains, params; credmass::Real=0.85,
             vlines!(ax, [med];  color=_POST_LINE, linewidth=1.8, label="median")
             vlines!(ax, [vmax]; color=_POST_LINE, linewidth=1.8, linestyle=:dash,
                     label="max lp")
-            axislegend(ax; position=:rb, framevisible=false, labelsize=11)
+            axislegend(ax; position=:rb, framevisible=false, labelsize=_fs(:legendsize, 11))
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
                 gd = joinpath(outdir, _param_group(nm, owner, noise_set)); mkpath(gd)
@@ -395,7 +395,7 @@ function plot_posteriors_parameters(chains, params; credmass::Real=0.85,
             vlines!(ax, [med];  color=_POST_LINE, linewidth=1.8, label="median")
             vlines!(ax, [vmax]; color=_POST_LINE, linewidth=1.8, linestyle=:dash,
                     label="max lp")
-            axislegend(ax; position=:rb, framevisible=false, labelsize=11)
+            axislegend(ax; position=:rb, framevisible=false, labelsize=_fs(:legendsize, 11))
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
                 gd = joinpath(outdir, _param_group(nm, owner, noise_set)); mkpath(gd)
@@ -448,7 +448,7 @@ function plot_posteriors_histograms(chains, params; credmass::Real=0.85,
             txt = "μ = $(round(_shown_value(μ, nm, params),sigdigits=5))\nσ = $(round(σ,sigdigits=4))\n" *
                   "skew = $(round(skew,sigdigits=3))\nkurt = $(round(kurt,sigdigits=3))"
             text!(ax, 0.97, 0.97; text=txt, align=(:right,:top), space=:relative,
-                  fontsize=13, color=:black)
+                  fontsize=_fs(:annotationsize, 13), color=:black)
             _keep_fig!(figs, nm, fig)
             if outdir !== nothing
                 gd = joinpath(outdir, _param_group(nm, owner, noise_set)); mkpath(gd)

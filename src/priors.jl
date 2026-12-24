@@ -1414,6 +1414,47 @@ function physical_bounds(param_name::AbstractString)
 end
 
 """
+    at_physical_floor(param_name, lo) -> Bool
+
+Whether a prior's lower bound `lo` is the parameter's physical floor of zero
+(`PHYSICAL_BOUNDS`): b ≥ 0, e ≥ 0, K ≥ 0, Rp/R★ ≥ 0, dilution ≥ 0, a GP
+amplitude ≥ 0, ... A posterior piled there is at a value the quantity takes (a
+central transit, a circular orbit, an undiluted light curve, no signal), not
+held by the prior, so no rail check flags it: fit_health's `prior_rail`, the
+science tables' `railed`, as the MAP's `railed` already did not
+(src/samplers/map.jl). A nonzero lower bound is the user's choice and stays
+checked. TIC 275647095: a dilution at 0.003 on U(0, 1) and a circular fit's
+b_k1 with 25% of its draws within 1% of 0 each failed the fit's health.
+"""
+function at_physical_floor(param_name::AbstractString, lo::Real)
+    plo = physical_bounds(param_name)[1]
+    return plo == 0 && lo == 0
+end
+
+"""
+    rail_window(ps, lo = bounds(ps)[1], hi = bounds(ps)[2]) -> (lo_eff, hi_eff, wall_lo, wall_hi)
+
+The part of `[lo, hi]` a prior puts its mass on, and which of `lo`, `hi` are
+walls a posterior can rail against. A Gaussian truncated far in its own tail
+(`N(83.6, 0.04)` on `[0, 1e10]`, the usual "positive" guard) has no wall at a
+bound past 6σ of its mean: the prior's own fall-off, not the bound, ends the
+range. The rail checks (fit_health's `prior_rail`, the science tables,
+the MAP) measure their margin on `[lo_eff, hi_eff]` and test only a side
+that is a wall. Measured on the full `[0, 1e10]`, a 1% margin was 10⁸, so a
+period at 36.4 d and an M₁ at 1.30 M☉ "railed at lower bound 0.0" (HIP 7143,
+astrometry-only, 0.9.20). Every other prior: `(lo, hi, true, true)`.
+"""
+function rail_window(ps::PriorSpec, lo::Real = ps.lo, hi::Real = ps.hi)
+    d = ps.dist
+    g = d isa Distributions.Truncated{<:Distributions.Normal} ? d.untruncated :
+        d isa Distributions.Normal ? d : nothing
+    g === nothing && return (float(lo), float(hi), true, true)
+    blo, bhi = g.μ - 6g.σ, g.μ + 6g.σ
+    return (max(float(lo), blo), min(float(hi), bhi), lo >= blo, hi <= bhi)
+end
+rail_window(ps, lo, hi) = (float(lo), float(hi), true, true)
+
+"""
     validate_physical(param_name::AbstractString, ps::PriorSpec)
 
 Assert that `ps` is physically consistent with the named parameter.

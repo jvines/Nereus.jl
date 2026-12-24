@@ -168,6 +168,7 @@ function provenance_block(engine::AbstractString, params)
             let o = _ODict()
                 o["quantity"] = String(e.quantity)
                 o["per_planet"] = e.per_planet
+                e.planet == 0 || (o["planet"] = e.planet)
                 if e.prior isa JointNormalPrior
                     o["names"] = copy(e.prior.names)
                     o["mean"] = copy(e.prior.mean)
