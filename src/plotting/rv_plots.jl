@@ -57,7 +57,7 @@ indexes) the instruments that set them. Named instruments always set them, howev
 otherwise an instrument whose median error is over 10x the best one's does not.
 Points outside the limits are not drawn.
 """
-function plot_rv_timeseries(chains, params, data;
+@fontsizes function plot_rv_timeseries(chains, params, data;
                              output::Union{Nothing, String}=nothing,
                              fmt::Symbol=:png,
                              save_pdf::Bool=false,
@@ -272,7 +272,7 @@ function plot_rv_timeseries(chains, params, data;
                               extra = vcat(frame_raw, frame_model), keep = keep)
         end
 
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
+        _inside_legend!(ax; labelsize = _fs(:legendsize, 13), nbanks = 2)
         if output !== nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "rv_timeseries.$fmt"), fig;
@@ -457,7 +457,7 @@ function plot_rv_sb2_timeseries(chains, params, data; output=nothing, fmt::Symbo
             _frame_all_ylims!(ax, ax_r, (data.rv .- g_at)[drawn], residuals[drawn],
                               data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
+        _inside_legend!(ax; labelsize = _fs(:legendsize, 13), nbanks = 2)
         if output !== nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "rv_sb2_timeseries.$fmt"), fig;
@@ -532,7 +532,7 @@ function plot_rv_sb2_binary_fold(chains, params, data; binary_k::Int=1, output=n
             _frame_all_ylims!(ax, ax_r, rv_folded[drawn], residuals[drawn],
                               data.rv_err[drawn]; extra = vcat(curve_pri, curve_sec))
         end
-        _inside_legend!(ax; labelsize = 13, nbanks = 2)
+        _inside_legend!(ax; labelsize = _fs(:legendsize, 13), nbanks = 2)
         if output !== nothing
             mkpath(joinpath(output, "models"))
             _save_plot(joinpath(output, "models", "rv_sb2_binary_fold_K$binary_k.$fmt"), fig;
@@ -579,7 +579,7 @@ instruments named in `ylim_instruments`, however imprecise.
 `robust_ylim=true` zooms on the signal instead, and leaves outliers --
 including a point the model misses -- outside the axes.
 """
-function plot_rv_phasefold(chains, params, data;
+@fontsizes function plot_rv_phasefold(chains, params, data;
                             planet::Int=1,
                             output::Union{Nothing, String}=nothing,
                             fmt::Symbol=:png,
@@ -857,7 +857,7 @@ function plot_rv_phasefold(chains, params, data;
         # Keep the measured legend clear of observations, model curves and bands.
         n_inst = length(inst_names)
         _inside_legend!(ax, phases_data, rv_folded, leg_elems, leg_names;
-                    labelsize = 12,
+                    labelsize = _fs(:legendsize, 12),
                     patchsize = (18, 12),
                     nbanks = n_inst > 4 ? 2 : 1)
 

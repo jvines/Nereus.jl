@@ -667,6 +667,11 @@ rather than a single number trusted.
     ],
     "plot_kwargs": {                       // shared; each plotter gets the keys it accepts
       "bf_cutoff": 10.0,                   // best-fit cluster filter: lp within ln(bf_cutoff) of max
+      "labelsize": 22,                     // font sizes (points), every figure incl. ppc and
+      "ticklabelsize": 20,                 // detection limits: axis/colorbar labels, tick labels,
+      "legendsize": 14,                    // legends, axis titles, in-panel text. A part left out
+      "titlesize": 22,                     // keeps the figure's own size (legends and in-panel
+      "annotationsize": 16,                // text vary by figure). docs/src/plotting.md "Font sizes"
       "subtract_gp": true,
       "inst_palette": "cool",              // RV fold + time series instrument colors: "cool" (pastel
                                            // cool samples) or "classical" (categorical:

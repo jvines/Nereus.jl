@@ -765,6 +765,12 @@ function _validate_config(cfg::AbstractDict)
                     "unknown output.plot=`$p` (known: $(join(_KNOWN_PLOTS, ", ")))")
             end
         end
+        try
+            _job_fontsizes(cfg)
+        catch err
+            err isa ArgumentError || rethrow()
+            push!(errs, "output.plot_kwargs: " * err.msg)
+        end
     end
 
     if !isempty(errs)
@@ -3069,11 +3075,40 @@ function _occupancy_noise_labels(cfg, params, data)
     return String[lab_of(j) for j in tog_idx]
 end
 
+"""
+    _job_fontsizes(cfg) -> NamedTuple
+
+The font sizes a job config sets: the `FONT_SIZE_KEYS` (`labelsize`,
+`ticklabelsize`, `legendsize`, `titlesize`, `annotationsize`) present in
+`output.plot_kwargs`, in points. They apply to every figure the job draws,
+the post-fit PPC and detection-limit figures included. A size that is not a
+positive number throws `ArgumentError`.
+"""
+function _job_fontsizes(cfg)
+    pk = _get(_get(cfg, :output; default = Dict()), :plot_kwargs; default = Dict())
+    pk isa AbstractDict || return NamedTuple()
+    set = Pair{Symbol,Float64}[]
+    for k in FONT_SIZE_KEYS
+        v = _get(pk, k; default = nothing)
+        s = _check_fontsize(k, v)
+        s === nothing || push!(set, k => s)
+    end
+    return NamedTuple(set)
+end
+
 function _make_plots(cfg, chains, params, data, out_dir; result = nothing)
+    return _with_fontsizes(_job_fontsizes(cfg)) do
+        _make_plots_sized(cfg, chains, params, data, out_dir; result)
+    end
+end
+
+function _make_plots_sized(cfg, chains, params, data, out_dir; result = nothing)
     out_cfg = _get(cfg, :output; default = Dict())
     plot_list = _get(out_cfg, :plots; default = String[])
     plot_kwargs_raw = _get(out_cfg, :plot_kwargs; default = Dict())
-    plot_kwargs = Dict{Symbol, Any}(Symbol(k) => v for (k, v) in plot_kwargs_raw)
+    # Font sizes are in force for the whole set (`_make_plots`), not passed on.
+    plot_kwargs = Dict{Symbol, Any}(Symbol(k) => v for (k, v) in plot_kwargs_raw
+                                    if !(Symbol(k) in FONT_SIZE_KEYS))
 
     # Top-level `output.save_pdf` toggle: when true, every plot saves a
     # `.pdf` companion next to its `.png`. Default is PNG only — PDF is
@@ -3584,7 +3619,7 @@ function _run_ppc!(cfg, chains, params::Params, data::Data,
                                           rng = MersenneTwister(seed))
         # Figure
         fig_path = joinpath(out_dir, "ppc.png")
-        plot_ppc(ppc; filename = fig_path, save_pdf = save_pdf)
+        plot_ppc(ppc; filename = fig_path, save_pdf = save_pdf, _job_fontsizes(cfg)...)
         plots = get(summary, "plots", String[])
         push!(plots, fig_path)
         summary["plots"] = plots
@@ -3964,13 +3999,13 @@ function _run_detection_limits!(cfg, chains, params::Params, data::Data,
                                 planet = planet, n_bins = n_bins,
                                 confidence = confidence)
         fig_path = joinpath(out_dir, "detection_limits.png")
-        plot_detection_limits(res; filename = fig_path, save_pdf = save_pdf)
+        plot_detection_limits(res; filename = fig_path, save_pdf = save_pdf, _job_fontsizes(cfg)...)
         plots = get(summary, "plots", String[])
         push!(plots, fig_path)
         if res.M_limit_95 !== nothing
             mass_path = joinpath(out_dir, "detection_limits_mass.png")
             plot_detection_limits(res; quantity = :mass, filename = mass_path,
-                                  save_pdf = save_pdf)
+                                  save_pdf = save_pdf, _job_fontsizes(cfg)...)
             push!(plots, mass_path)
         end
         summary["plots"] = plots

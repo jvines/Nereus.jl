@@ -118,7 +118,7 @@ exports: one axis-sized bitmap per figure, rather than one per walker. PNG
 output draws the same lines directly. The plotted data are bounded by
 `max_points` per walker, independent of the chain's iteration count.
 """
-function plot_trace(chains, params;
+@fontsizes function plot_trace(chains, params;
                      output::Union{Nothing, String}=nothing,
                      fmt::Symbol=:png,
                      save_pdf::Bool=false,
@@ -192,7 +192,7 @@ the full sample, scaled to the bars' retained-sample density, without treating
 the clip edges as support boundaries. Angles use the science tables' degree conversion and unit labels.
 Returns one figure per parameter (empty during batch rendering).
 """
-function plot_histograms(chains, params;
+@fontsizes function plot_histograms(chains, params;
                           output::Union{Nothing, String}=nothing,
                           fmt::Symbol=:png,
                           save_pdf::Bool=false,
@@ -236,9 +236,9 @@ function plot_histograms(chains, params;
                          "-$(round(d.median - d.q16; digits=4))"
             text!(ax, 0.95, 0.95; text=stats_text,
                    align=(:right, :top), space=:relative,
-                   fontsize=16)
+                   fontsize=_fs(:annotationsize, 16))
             text!(ax, 0.02, 0.97; text=d.clipped_text,
-                  align=(:left, :top), space=:relative, fontsize=12)
+                  align=(:left, :top), space=:relative, fontsize=_fs(:annotationsize, 12))
 
             if output !== nothing
                 mkpath(joinpath(output, "histograms"))
@@ -298,7 +298,7 @@ for every parameter. Unthinned, 100 walkers x 47000 steps put 4.7M points in
 each of 32 figures and took 25 minutes; at a few hundred thousand draws the
 density looks the same.
 """
-function plot_posteriors(chains, params;
+@fontsizes function plot_posteriors(chains, params;
                           output::Union{Nothing, String}=nothing,
                           fmt::Symbol=:png,
                           save_pdf::Bool=false,
@@ -662,7 +662,7 @@ moved with the thinned extrema (now pinned, as above). `rasterize` is not the fi
 either — `PairPlots.Scatter` drops the keyword, and setting it on the plot
 objects after `pairplot` returns produces a byte-identical PNG.
 """
-function plot_corner(chains, params;
+@fontsizes function plot_corner(chains, params;
                       output::Union{Nothing, String}=nothing,
                       fmt::Symbol=:png,
                       save_pdf::Bool=false,
@@ -866,7 +866,7 @@ parameters) at 1M and at 6M draws: the all-parameter corner raised the peak
 RSS by 0.69 GB and allocated 3.9 GB in 13 s; the four corners that replace it
 raise it by 0.28 GB and allocate 1.25 GB in 5 s.
 """
-function plot_corners(chains, params;
+@fontsizes function plot_corners(chains, params;
                       output::Union{Nothing, String}=nothing,
                       fmt::Symbol=:png,
                       save_pdf::Bool=false,

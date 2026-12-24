@@ -51,7 +51,7 @@ for TESS data spanning multiple sectors with downlink gaps.
 When the figure has more than one segment pane and `output` is set,
 per-segment zoom-in figures are also written.
 """
-function plot_detrending(t::AbstractVector{<:Real},
+@fontsizes function plot_detrending(t::AbstractVector{<:Real},
                           flux::AbstractVector{<:Real},
                           flux_err::AbstractVector{<:Real},
                           result;
@@ -318,7 +318,7 @@ function _plot_detrend_broken(t::Vector{Float64}, flux::Vector{Float64},
         # under the middle subplot) — matches publication convention
         # for broken-axis figures and stays centered regardless of how
         # many panes there are.
-        Label(ga[3, :], x_label; fontsize=22, tellwidth=false,
+        Label(ga[3, :], x_label; fontsize=_fs(:labelsize, 22), tellwidth=false,
               padding=(0, 0, 6, 0))
         rowsize!(ga, 3, Auto())
 
@@ -462,7 +462,7 @@ and labels its period/SNR in-axis. Robust y-limits keep the dip visible.
   the PDF stays small while axes/text remain vector. Set `save_pdf=false`
   for PNG only.
 """
-function plot_transit_phasefold(t::AbstractVector{<:Real}, result;
+@fontsizes function plot_transit_phasefold(t::AbstractVector{<:Real}, result;
                                 sector_id::Union{Nothing,AbstractVector} = nothing,
                                 sector_names::Union{Nothing,AbstractVector} = nothing,
                                 n_bins::Union{Nothing,Int} = nothing,
@@ -582,7 +582,7 @@ function plot_transit_phasefold(t::AbstractVector{<:Real}, result;
             # in-axis period (+ SNR) label
             text!(ax, 0.02, 0.05;
                   text = "P = $(round(P[i], digits = 4)) d\nSNR = $(round(snr[i], digits = 1))",
-                  align = (:left, :bottom), space = :relative, fontsize = 16)
+                  align = (:left, :bottom), space = :relative, fontsize = _fs(:annotationsize, 16))
 
             xlims!(ax, -xwin, xwin)
             # glue panels: hide x-decorations AND their reserved protrusion
@@ -598,10 +598,10 @@ function plot_transit_phasefold(t::AbstractVector{<:Real}, result;
                                     markersize = 10) for si in eachindex(sectors)]
             labels = [sec_label(si) for si in eachindex(sectors)]
             axislegend(axs[1], elems, labels; position = :rt,
-                       framevisible = false, labelsize = 14)
+                       framevisible = false, labelsize = _fs(:legendsize, 14))
         end
         # single shared y-label spanning all panels (they're identical)
-        Label(fig[1:ncand, 0], "Normalized flux"; rotation = π/2, fontsize = 22)
+        Label(fig[1:ncand, 0], "Normalized flux"; rotation = π/2, fontsize = _fs(:labelsize, 22))
         rowgap!(fig.layout, 0)
         colgap!(fig.layout, 1, 8)
         output !== nothing && _save_fig(fig, String(output), fmt; save_pdf = save_pdf)

@@ -140,7 +140,7 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
             text!(ax, log_f[1], y_label;
                    text = _fap_label_string(lvl),
                    align = (:left, :center), color = col,
-                   fontsize = _FAP_LABEL_FONTSIZE,
+                   fontsize = _fs(:annotationsize, _FAP_LABEL_FONTSIZE),
                    offset = (3.0, 0.0))
             last_lbl_y = y_label
         end
@@ -208,7 +208,7 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
             text!(ax, x, y_lbl;
                    text = @sprintf("%.2f", pk.period),
                    align = (:center, :bottom),
-                   fontsize = _PERIODOGRAM_PEAK_FONTSIZE)
+                   fontsize = _fs(:annotationsize, _PERIODOGRAM_PEAK_FONTSIZE))
             last_x = x; last_y = y_lbl
             y_hi = max(y_hi, y_lbl)
         end
@@ -223,7 +223,7 @@ function _periodogram_plot_to_axis!(ax::Axis, pgram::Periodogram;
     if channel_label !== nothing
         text!(ax, 0.012, is_long_label ? 0.99 : 0.95;
                text = channel_label, align = (:left, :top), space = :relative,
-               fontsize = is_long_label ? 13 : _PERIODOGRAM_CHANNEL_FONTSIZE)
+               fontsize = _fs(:annotationsize, is_long_label ? 13 : _PERIODOGRAM_CHANNEL_FONTSIZE))
     end
 
     return ax
@@ -237,7 +237,7 @@ end
 
 Single-panel periodogram. Tight axes, no padding.
 """
-function plot_periodogram(pgram::Periodogram;
+@fontsizes function plot_periodogram(pgram::Periodogram;
                            filename::Union{Nothing, AbstractString} = nothing,
                            save_pdf::Bool = false,
                            figsize::Tuple{Int, Int} = (900, 360),
@@ -270,7 +270,7 @@ end
 
 Stacked, shared-x, glued-row periodogram. Order: RV → indicators → Window.
 """
-function plot_periodograms_stacked(set::PgramSet;
+@fontsizes function plot_periodograms_stacked(set::PgramSet;
                                      filename::Union{Nothing, AbstractString} = nothing,
                                      save_pdf::Bool = false,
                                      series_order::Union{Nothing, Vector{String}} = nothing,
@@ -348,7 +348,7 @@ function plot_periodograms_stacked(set::PgramSet;
     # Single shared Y label spanning every panel — replaces the
     # five identical "Power" axis labels.
     Label(fig[1:n_panels, 1], _periodogram_axis_label(set.rv);
-           rotation = π/2, fontsize = 22, padding = (0, 8, 0, 0),
+           rotation = π/2, fontsize = _fs(:labelsize, 22), padding = (0, 8, 0, 0),
            tellheight = false)
     colgap!(fig.layout, 0)
 
@@ -370,7 +370,7 @@ periodogram conventions as `plot_periodograms_stacked` (glued short
 panels, 4 FAP lines, `log₁₀(Frequency)` x-axis, shared y-label, no
 titles). Pass `save_pdf=true` for a publication-quality `.pdf` companion.
 """
-function plot_gls_sectors_stacked(set::GLSSectorSet;
+@fontsizes function plot_gls_sectors_stacked(set::GLSSectorSet;
                                     filename::Union{Nothing, AbstractString} = nothing,
                                     save_pdf::Bool = false,
                                     panel_height::Int = 140,
@@ -426,7 +426,7 @@ function plot_gls_sectors_stacked(set::GLSSectorSet;
     linkxaxes!(axes...)
     rowgap!(fig.layout, 0)
     Label(fig[1:n_panels, 1], _periodogram_axis_label(set.stitched);
-           rotation = π/2, fontsize = 22, padding = (0, 8, 0, 0),
+           rotation = π/2, fontsize = _fs(:labelsize, 22), padding = (0, 8, 0, 0),
            tellheight = false)
     colgap!(fig.layout, 0)
 
@@ -441,7 +441,7 @@ end
 
 Stacked-BGLS heatmap (Mortier & Collier Cameron 2017).
 """
-function plot_sbgls_heatmap(pgram::SBGLSPgram;
+@fontsizes function plot_sbgls_heatmap(pgram::SBGLSPgram;
                              filename::Union{Nothing, AbstractString} = nothing,
                              save_pdf::Bool = false,
                              figsize::Tuple{Int, Int} = (900, 480),
@@ -466,7 +466,7 @@ function plot_sbgls_heatmap(pgram::SBGLSPgram;
         text!(ax, x, n_rows * 0.94;
                text = @sprintf("%.2f", pk.period),
                align = (:center, :bottom), color = :white,
-               fontsize = _PERIODOGRAM_PEAK_FONTSIZE)
+               fontsize = _fs(:annotationsize, _PERIODOGRAM_PEAK_FONTSIZE))
     end
 
     filename === nothing || _save_plot(filename, fig; save_pdf=save_pdf)
